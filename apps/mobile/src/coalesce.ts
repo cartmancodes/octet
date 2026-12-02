@@ -27,6 +27,10 @@ export interface Coalescer {
   /** Forgets what `mac` has waiting from the feed `sink` (that feed stopped); with no `sink`,
    * from pushes that named none. A newer feed of the same Mac keeps its batches. */
   drop(mac: string, sink?: Sink): void;
+  /** Commits at once what `mac` has waiting from the feed `sink` (that feed stopped, and its
+   * frames are counted already: a newer feed resumes after them). Everything else waiting goes in
+   * that commit too. With nothing waiting from it, does nothing. */
+  flush(mac: string, sink?: Sink): void;
 }
 
 export interface CoalescerOptions {
@@ -110,6 +114,9 @@ export function createCoalescer(commit: (batches: Batch[]) => (string[] | null)[
         cancel();
         cancel = null;
       }
+    },
+    flush(mac, sink) {
+      if (waiting.get(sink ?? mac)?.mac === mac) run();
     },
   };
 }

@@ -81,6 +81,16 @@ export function connectStore(store: OctetStore, client: HubClient, options: Conn
     const raw = rawOf(session);
     if (raw !== null) client.forget(raw);
   };
+  /** Holds the ended view of `session` for `ENDED_KEPT_MS`, then releases it and forgets it. */
+  const keepEnded = (session: string) => {
+    timers.set(
+      session,
+      schedule(() => {
+        timers.delete(session);
+        if (store.getState().release(session)) forget(session);
+      }, ENDED_KEPT_MS),
+    );
+  };
   // The failed views of this Mac when a list came: only a list can end a failure.
   let failed: string[] = [];
   const sink: Sink = {
@@ -97,13 +107,7 @@ export function connectStore(store: OctetStore, client: HubClient, options: Conn
           forget(session);
           continue;
         }
-        timers.set(
-          session,
-          schedule(() => {
-            timers.delete(session);
-            if (store.getState().release(session)) forget(session);
-          }, ENDED_KEPT_MS),
-        );
+        keepEnded(session);
       }
       // A session listed again is live: its timer goes.
       for (const [session] of timers) if (store.getState().bySession.get(session)?.ended === false) cancel(session);
@@ -140,13 +144,22 @@ export function connectStore(store: OctetStore, client: HubClient, options: Conn
     forget(session);
     store.getState().subscribeFailed(session, refusal.message);
   });
+  // A feed that replaces another of the same Mac (a pairing again) finds the views the old one
+  // was holding as ended: its timers went with it, and its client's list never named them, so
+  // none of the new feed's lists would end them again. They are held from here, for a fresh
+  // `ENDED_KEPT_MS`.
+  for (const [session, view] of store.getState().bySession) if (view.ended && mine(session)) keepEnded(session);
   // As the feed begins, nothing of the run is heard yet.
   store.getState().setHub(mac, client.state, false);
   return () => {
     offBatch();
     offState();
     offFailed();
-    coalescer.drop(mac, sink); // a newer feed of the same Mac keeps what it has waiting
+    // What this feed has waiting is committed, not dropped: its client's cursors count those
+    // frames already, and a newer feed of the same Mac (a pairing again) resumes after them. A
+    // Mac let go has its slice reset next, so the commit costs it nothing. A newer feed of the
+    // same Mac keeps what it has waiting apart from this one's.
+    coalescer.flush(mac, sink);
     for (const session of [...timers.keys()]) cancel(session);
   };
 }

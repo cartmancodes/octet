@@ -291,6 +291,31 @@ describe("the relay", () => {
     expect(again.commandsOf("subscribe")).toEqual([expect.objectContaining({ session: "1-2", after: { journal: "j", seq: 4 } })]);
   });
 
+  it("a_repair_keeps_the_events_still_waiting_to_be_committed", async () => {
+    const r = rig();
+    r.fleet.setForeground(true);
+    await r.fleet.init();
+    const old = await pairWith(r, "studio", "aa".repeat(32));
+    old.receive({ type: "sessions", sessions: [info("1-2")] });
+    r.fleet.links.client("m00000001")?.subscribe("1-2");
+    old.receive({ type: "subscribed", session: "1-2", from: "start", journals: ["j"] });
+    r.clock.advance(200);
+    old.receive({ type: "event", session: "1-2", journal: "j", seq: 5, event: { type: "text", data: "committed" } });
+    r.clock.advance(1);
+    // One more event, inside the window of that commit: the client holds it, and as the old link
+    // stops it hands it to the coalescer, which then holds it for its own 50 ms mark.
+    old.receive({ type: "event", session: "1-2", journal: "j", seq: 6, event: { type: "text", data: "waiting" } });
+    const key = keyOf("m00000001", "1-2");
+    expect(JSON.stringify(r.store.getState().bySession.get(key))).not.toContain("waiting");
+
+    // The old client's cursor counts that event, and the new link resumes after it: the store must
+    // hold it by then, or nothing sends it again.
+    const again = await pairWith(r, "studio", "ee".repeat(32));
+    expect(JSON.stringify(r.store.getState().bySession.get(key))).toContain("waiting");
+    r.fleet.links.client("m00000001")?.subscribe("1-2");
+    expect(again.commandsOf("subscribe")).toEqual([expect.objectContaining({ session: "1-2", after: { journal: "j", seq: 6 } })]);
+  });
+
   it("a_repair_sends_the_name_already_paired_not_the_one_typed", async () => {
     const r = rig();
     r.fleet.setForeground(true);

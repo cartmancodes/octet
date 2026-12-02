@@ -139,4 +139,33 @@ describe("the coalescer", () => {
     c.drop("m1");
     expect(clock.pending).toBe(0);
   });
+
+  it("flushes what a feed has waiting at once, with whatever else waits, and leaves no timer", () => {
+    const clock = new FakeClock();
+    const commits: Batch[][] = [];
+    const c = createCoalescer((list) => (commits.push(list), list.map(() => [])), { now: clock.now, schedule: clock.schedule });
+    const feed = {};
+    c.push("m1", [text("m1/a", 1)]); // commits at once: the window opens
+    c.push("m1", [text("m1/a", 2)], feed);
+    c.push("m2", [text("m2/a", 1)]);
+    expect(commits).toHaveLength(1);
+    c.flush("m1", feed);
+    expect(commits[1]?.map((b) => b.mac)).toEqual(["m1", "m2"]);
+    expect(clock.pending).toBe(0);
+  });
+
+  it("flushes nothing for a feed with nothing waiting, nor for another feed's batch", () => {
+    const clock = new FakeClock();
+    const commits: Batch[][] = [];
+    const c = createCoalescer((list) => (commits.push(list), list.map(() => [])), { now: clock.now, schedule: clock.schedule });
+    const oldFeed = {};
+    const newFeed = {};
+    c.push("m1", [text("m1/a", 1)]);
+    c.push("m1", [text("m1/b", 1)], newFeed);
+    c.flush("m1", oldFeed);
+    c.flush("m2");
+    expect(commits).toHaveLength(1);
+    clock.advance(50);
+    expect(commits).toHaveLength(2);
+  });
 });
