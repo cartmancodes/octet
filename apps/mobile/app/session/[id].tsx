@@ -249,7 +249,7 @@ export default function Session() {
             {status.ended ? <Notice text="This session ended" /> : null}
             {status.failed !== null ? <Notice text={status.failed} /> : null}
             <TaskStrip state={state} now={now} goal={info?.goal ?? null} open={taskOpen} onOpen={setTaskOpen} />
-            <View testID="transcript-area" style={[styles.transcript, offline && styles.greyed]}>
+            <View testID="transcript-area" onLayout={follow.onLayout} style={[styles.transcript, offline && styles.greyed]}>
               <FlashList
                 ref={list}
                 testID="transcript"

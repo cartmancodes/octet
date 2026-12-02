@@ -313,6 +313,38 @@ describe("the Session screen", () => {
       expect(screen.queryByRole("button", { name: "New output below" })).toBeNull();
     });
 
+    /** The transcript's area took a new height, as when the keyboard or a card takes room. */
+    const resized = async (height: number) => {
+      const area = screen.getByTestId("transcript-area");
+      await act(async () => {
+        area.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 400, height } } });
+        jest.runOnlyPendingTimers();
+      });
+    };
+
+    it("keeps the end in view when the area gets shorter (the keyboard opens, a card shows)", async () => {
+      const rig = await launch([info("a")]);
+      await open(rig, "a");
+      await feed(rig, subscribed(), ev({ type: "user", data: "go" }), ev({ type: "text", data: "a question?" }));
+      await grew(3_000);
+      await resized(900);
+      const spy = scrollToEnd();
+      await resized(560); // no new output, only less room
+      expect(spy).toHaveBeenCalled();
+    });
+
+    it("scrolled up, a shorter area moves nothing", async () => {
+      const rig = await launch([info("a")]);
+      await open(rig, "a");
+      await feed(rig, subscribed(), ev({ type: "user", data: "go" }), ev({ type: "text", data: "one" }));
+      await resized(900);
+      await scrolled(2_100);
+      await scrolled(400); // the user dragged up
+      const spy = scrollToEnd();
+      await resized(560);
+      expect(spy).not.toHaveBeenCalled();
+    });
+
     it("stays put when the user scrolled up, offers New output below, and the pill scrolls down", async () => {
       const rig = await launch([info("a")]);
       await open(rig, "a");
