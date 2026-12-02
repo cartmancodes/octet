@@ -179,6 +179,13 @@ describe("the approval toast", () => {
     expect(toastText()).toBe("b needs approval");
   });
 
+  it("shows for another session that gets an approval in the same list as the one on screen", async () => {
+    const rig = await openAt(sessionPath("a"), [info("a"), info("b")]);
+    // One frame, the session on screen first: b's approval is still news.
+    await hear(rig, [waiting("a", 1), waiting("b", 7)]);
+    expect(toastText()).toBe("b needs approval");
+  });
+
   it("shows from the New session and Recent screens too", async () => {
     const rig = await openAt("/new", [info("b")]);
     await hear(rig, [waiting("b", 1)]);
