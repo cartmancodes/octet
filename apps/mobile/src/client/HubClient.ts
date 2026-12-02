@@ -149,7 +149,6 @@ const defaultSchedule = (fn: () => void, ms: number): (() => void) => {
  * where a hook puts its summary. A scalar is at most two units, so the hub's words come whole. */
 export const COMMIT_WORDS_CHARS = 4_000;
 
-/** A refusal's words, as the user will read them: the hub's, cleaned and clipped to `limit`. */
 /** A command as the frame the hub reads. One past the hub's MAX_MESSAGE would make it end the
  * whole channel, so it is refused here instead (`TooLarge`), never sent. The prompt limit counts
  * the text's bytes, and JSON escaping can grow them (a control character is six bytes). */
@@ -162,6 +161,18 @@ const frameOf = (cmd: Record<string, unknown>, req: number): string => {
 /** Thrown by `frameOf` for a command too big to send. */
 class TooLarge extends Error {}
 
+/** Whether `cmd` would go as one frame within the hub's MAX_MESSAGE (with the largest `req`), for
+ * a caller that must know before doing anything else (Deny, then the prompt). */
+export function fitsFrame(cmd: Record<string, unknown>): boolean {
+  try {
+    frameOf(cmd, Number.MAX_SAFE_INTEGER);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** A refusal's words, as the user will read them: the hub's, cleaned and clipped to `limit`. */
 const refusalOf = (frame: RefusedFrame, limit = SHORT_CHARS): Refusal => new Refusal(frame.code ?? "invalid", field(frame.reason, limit));
 
 const isUnpaired = (code: RefusalCode | null | undefined): boolean =>
@@ -430,7 +441,7 @@ export class HubClient {
         cancel();
         reject(
           error instanceof TooLarge
-            ? new Refusal("too_large", "That's too long to send")
+            ? new Refusal("too_large", "That's too long to send.")
             : new Refusal("unsent", "Can't reach your Mac"),
         );
       }

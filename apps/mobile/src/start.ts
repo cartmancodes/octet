@@ -115,7 +115,10 @@ export function useStartSession(onListed: (sessionId: string) => void, mac?: str
     if (!found) return;
     opened.current = true;
     listed.current(found.id);
-  }, [tmux, launchMac, sessions]);
+    // Its watch is done: a start screen still mounted (covered by another) is ready for the next,
+    // with no notice that the session hasn't appeared. (After this effect, and only this launch.)
+    queueMicrotask(() => setLaunch((l) => (l === launch ? null : l)));
+  }, [launch, tmux, launchMac, sessions]);
 
   return { start, busy, failed, fail, waiting, locked, notice: launchNotice(launch) };
 }
@@ -127,9 +130,11 @@ export const STARTED_TOAST = "Your new session started";
  * What a start screen (New, Recent) does with its launched session once it is listed: it takes the
  * start screen's place while that screen is in front. When another screen covers it by then (a
  * toast's View, a notification), that screen is left alone, never replaced under the user, and a
- * toast offers the new session instead.
+ * toast offers the new session instead. `outcome`, of a first prompt sent with the start, settles
+ * to a note for the user (it was refused) or null: a note is a toast, and while the start screen
+ * is covered it keeps the View that offers the session.
  */
-export function useOpenStarted(): (sessionId: string) => void {
+export function useOpenStarted(): (sessionId: string, outcome?: Promise<string | null>) => void {
   const router = useRouter();
   const nav = useNavigationContainerRef();
   const pathname = usePathname();
@@ -139,12 +144,19 @@ export function useOpenStarted(): (sessionId: string) => void {
     here.current = { focused, pathname };
   });
   return useCallback(
-    (id: string) => {
+    (id: string, outcome: Promise<string | null> = Promise.resolve(null)) => {
       if (here.current.focused) {
         router.replace({ pathname: "/session/[id]", params: { id } });
+        void outcome.then((note) => {
+          if (note !== null) showToast(note);
+        });
         return;
       }
-      showToast(STARTED_TOAST, () => openSession(router, nav.getRootState(), here.current.pathname, id), "View");
+      const view = () => openSession(router, nav.getRootState(), here.current.pathname, id);
+      showToast(STARTED_TOAST, view, "View");
+      void outcome.then((note) => {
+        if (note !== null) showToast(note, view, "View");
+      });
     },
     [router, nav],
   );

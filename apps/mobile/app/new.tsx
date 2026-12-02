@@ -74,15 +74,17 @@ export default function NewSession() {
   // The prompt to send when the session shows: what the user started with.
   const pending = useRef("");
 
-  const sendPrompt = useRef<(id: string, text: string) => void>(() => undefined);
+  const sendPrompt = useRef<(id: string, text: string) => Promise<string | null>>(() => Promise.resolve(null));
   // The first prompt goes to the launched session, and the conversation opens whether or not the
   // Mac takes it. A refusal is a toast in the hub's words, and the text goes back to that
   // session's prompt box.
   const openStarted = useOpenStarted();
   const listed = useCallback(
     (id: string) => {
-      sendPrompt.current(id, pending.current);
-      openStarted(id);
+      openStarted(id, sendPrompt.current(id, pending.current));
+      // Sent: a New still mounted under another screen does not offer it again.
+      pending.current = "";
+      setText("");
     },
     [openStarted],
   );
@@ -91,12 +93,14 @@ export default function NewSession() {
   // by the time it is listed.
   const sendToSession = useSend();
   useEffect(() => {
-    sendPrompt.current = (id, prompt) => {
-      sendToSession({ type: "prompt", session: id, text: prompt }).catch((error: unknown) => {
-        octetStore.getState().setDraft(id, prompt);
-        showToast(`${failure(error).text.replace(/\.$/, "")}. ${KEPT_TEXT}`);
-      });
-    };
+    sendPrompt.current = (id, prompt) =>
+      sendToSession({ type: "prompt", session: id, text: prompt }).then(
+        () => null,
+        (error: unknown) => {
+          octetStore.getState().setDraft(id, prompt);
+          return `${failure(error).text.replace(/\.$/, "")}. ${KEPT_TEXT}`;
+        },
+      );
   }, [sendToSession]);
 
   // A refused start (or a phone with no Face ID) is a toast.

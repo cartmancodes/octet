@@ -484,6 +484,43 @@ describe("New session", () => {
       expect(rig.view.getPathname()).toBe(`/session/${k("fresh")}`);
     });
 
+    it("back on a New that was covered, its start is done: no 'hasn't appeared', no text, Start ready", async () => {
+      const rig = await open();
+      await write("go");
+      await start();
+      await ack(rig, "start", "Starting octet-0a1b2c in /w");
+      await act(async () => router.push(sessionPath("live") as never));
+      await flush();
+      await hear(rig, [info("live"), info("fresh", { tmux: "octet-0a1b2c", from_phone: true })]);
+      await flush();
+      await act(async () => void jest.advanceTimersByTime(60_000)); // past APPEAR_MS
+      await act(async () => router.back());
+      await flush();
+      expect(rig.view.getPathname()).toBe("/new");
+      expect(screen.queryByText(/hasn't appeared yet/)).toBeNull();
+      expect(field().props.value).toBe("");
+      await write("again");
+      await start();
+      expect(starts(rig)).toHaveLength(2); // not locked by the old launch
+      expect(prompts(rig)).toHaveLength(1); // and nothing sent twice
+    });
+
+    it("a covered New whose first prompt is refused says so in the toast, and View still opens it", async () => {
+      const rig = await open();
+      await write("go");
+      await start();
+      await ack(rig, "start", "Starting octet-0a1b2c in /w");
+      await act(async () => router.push(sessionPath("live") as never));
+      await flush();
+      await hear(rig, [info("live"), info("fresh", { tmux: "octet-0a1b2c", from_phone: true })]);
+      await flush();
+      await refuse(rig, "prompt", "The session is busy", "busy");
+      await flush();
+      expect(toastStore.getState().toast?.text).toBe("The session is busy. Your text is in the prompt.");
+      await press("View");
+      expect(rig.view.getPathname()).toBe(`/session/${k("fresh")}`);
+    });
+
     it("refuses a slash command here: it runs only on the desk", async () => {
       const rig = await open();
       await write("/compact");
