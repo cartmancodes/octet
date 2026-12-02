@@ -8,7 +8,9 @@ import Recent from "../app/recent";
 import Session from "../app/session/[id]";
 import { hear, info, launch, pairedStorage, type Rig } from "./screenRig";
 import type { CatalogInfo, RecentInfo } from "./protocol";
+import { STARTED_TOAST } from "./start";
 import { octetStore } from "./store";
+import { hideToast, toastStore } from "./toast";
 import { dark, light } from "./theme";
 import { applyM, k, sessionPath } from "./testKeys";
 
@@ -21,7 +23,10 @@ beforeEach(async () => {
   auth.authenticateAsync.mockResolvedValue({ success: true });
   auth.authenticateAsync.mockClear();
 });
-afterEach(() => jest.restoreAllMocks());
+afterEach(() => {
+  hideToast();
+  jest.restoreAllMocks();
+});
 
 const flush = () => act(async () => void jest.advanceTimersByTime(60));
 const requests = (rig: Rig, type: string) => rig.sockets.last.commandsOf(type);
@@ -460,6 +465,23 @@ describe("New session", () => {
       await act(async () => void jest.advanceTimersByTime(60_000));
       expect(prompts(rig)).toHaveLength(0);
       expect(rig.view.getPathname()).toBe("/");
+    });
+
+    it("a session listed while another screen covers New leaves that screen: a toast offers it", async () => {
+      const rig = await open();
+      await write("go");
+      await start();
+      await ack(rig, "start", "Starting octet-0a1b2c in /w");
+      // A toast's View (or a notification) opens another conversation over New meanwhile.
+      await act(async () => router.push(sessionPath("live") as never));
+      await flush();
+      await hear(rig, [info("live"), info("fresh", { tmux: "octet-0a1b2c", from_phone: true })]);
+      await flush();
+      expect(prompts(rig)).toEqual([expect.objectContaining({ session: "fresh", text: "go" })]);
+      expect(rig.view.getPathname()).toBe(`/session/${k("live")}`); // not replaced under the user
+      expect(toastStore.getState().toast?.text).toBe(STARTED_TOAST);
+      await press("View");
+      expect(rig.view.getPathname()).toBe(`/session/${k("fresh")}`);
     });
 
     it("refuses a slash command here: it runs only on the desk", async () => {

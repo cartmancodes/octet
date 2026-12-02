@@ -14,7 +14,7 @@ import { macStatus } from "../src/macs";
 import type { Engine, Mode } from "../src/protocol";
 import { modelsFor } from "../src/recent";
 import { sessionName } from "../src/sessions";
-import { NO_WORKSPACE, useStartSession, useWorkspaceChoices, type StartBody } from "../src/start";
+import { NO_WORKSPACE, useOpenStarted, useStartSession, useWorkspaceChoices, type StartBody } from "../src/start";
 import { octetStore, useCatalogs, useHub, useReadyMacs, useTried } from "../src/store";
 import { spacing, type, useTheme } from "../src/theme";
 import { showToast } from "../src/toast";
@@ -78,12 +78,13 @@ export default function NewSession() {
   // The first prompt goes to the launched session, and the conversation opens whether or not the
   // Mac takes it. A refusal is a toast in the hub's words, and the text goes back to that
   // session's prompt box.
+  const openStarted = useOpenStarted();
   const listed = useCallback(
     (id: string) => {
       sendPrompt.current(id, pending.current);
-      router.replace({ pathname: "/session/[id]", params: { id } });
+      openStarted(id);
     },
-    [router],
+    [openStarted],
   );
   const { start, failed, fail, locked, notice } = useStartSession(listed, targetId);
   // The first prompt goes to the launched session's own Mac, by its key: whatever the chip says
