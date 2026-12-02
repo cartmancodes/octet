@@ -81,10 +81,12 @@ export default function NewSession() {
   const openStarted = useOpenStarted();
   const listed = useCallback(
     (id: string) => {
-      openStarted(id, sendPrompt.current(id, pending.current));
-      // Sent: a New still mounted under another screen does not offer it again.
+      const sent = pending.current;
+      openStarted(id, sendPrompt.current(id, sent));
+      // Sent: a New still mounted under another screen does not offer it again. Words typed
+      // since are the user's: only an unchanged field is cleared.
       pending.current = "";
-      setText("");
+      setText((current) => (current === sent ? "" : current));
     },
     [openStarted],
   );

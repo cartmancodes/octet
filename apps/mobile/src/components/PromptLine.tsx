@@ -358,7 +358,7 @@ export const PromptLine = memo(function PromptLine({
     // The bytes, then the frame they make: JSON escaping can grow a text within the limit past
     // what the hub takes. Checked before anything goes, so no approval is denied for a prompt
     // that can't follow it.
-    if (utf8Bytes(sent) > PROMPT_LIMIT || !fitsFrame({ type: steers ? "steer" : "prompt", session, text: sent })) {
+    if (utf8Bytes(sent) > PROMPT_LIMIT || !fitsFrame({ type: front || !steers ? "prompt" : "steer", session, text: sent })) {
       failPrompt({ text: TOO_LONG, retry: false });
       return;
     }

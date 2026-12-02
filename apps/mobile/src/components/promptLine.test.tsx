@@ -565,7 +565,7 @@ describe("the prompt line", () => {
       expect(screen.getByText("That's too long to send (64 KB max).")).toBeTruthy();
     });
 
-        it("before the 400 ms arm, sends nothing at all: neither the deny nor the prompt", async () => {
+    it("before the 400 ms arm, sends nothing at all: neither the deny nor the prompt", async () => {
       const r = rig();
       await render(controls(r.send, { phase: "running", approvals: [approval(3)] }));
       await fireEvent.changeText(input(), "do something else");
