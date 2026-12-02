@@ -92,8 +92,12 @@ export const ApprovalToasts = memo(function ApprovalToasts() {
     const known = (mac: string) => listed.has(mac) && before.listed.has(mac);
     const news = freshApprovals(before.sessions, sessions, memory).filter((x) => known(x.mac));
     for (const x of sessions) if (x.approvals > 0 && x.approval) memory.set(x.id, x.approval.id);
-    const fresh = news[0];
-    if (!fresh || here.current === "/" || onScreen(here.current) === fresh.id) return;
+    if (here.current === "/") return;
+    // The first that is not the Conversation on screen: that one shows its Permission card, and
+    // another session's news in the same list must not be lost behind it.
+    const shown = onScreen(here.current);
+    const fresh = news.find((x) => x.id !== shown);
+    if (!fresh) return;
     const id = fresh.id;
     // View opens it as the drawer does: back to it when it is in the stack already.
     showToast(`${sessionName(fresh.workspace)}${APPROVAL_TOAST}`, () => openSession(router, nav.getRootState(), here.current, id), VIEW, fresh.mac);

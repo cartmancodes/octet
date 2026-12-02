@@ -1,5 +1,5 @@
 import { FlashList, type ListRenderItem } from "@shopify/flash-list";
-import { Stack, useIsFocused, useRouter } from "expo-router";
+import { Stack, useIsFocused } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
@@ -10,7 +10,7 @@ import { failure, sendTo, useAlive, type Failure } from "../src/components/send"
 import { useLinks, useMacNames } from "../src/hub";
 import type { RecentInfo } from "../src/protocol";
 import { mergeRecent, recentItems, recentKey, type RecentItem } from "../src/recent";
-import { useStartSession } from "../src/start";
+import { useOpenStarted, useStartSession } from "../src/start";
 import { useConnecting, useHub, useReadyMacs } from "../src/store";
 import { radius, spacing, type, useTheme } from "../src/theme";
 
@@ -40,7 +40,6 @@ const BAD_ANSWER: Failure = { text: "Something went wrong. Try again.", retry: t
  * says so on its own line, and the others still show. */
 export default function Recent() {
   const theme = useTheme();
-  const router = useRouter();
   const alive = useAlive();
   const links = useLinks();
   const names = useMacNames();
@@ -54,7 +53,7 @@ export default function Recent() {
   // The newest request to each Mac: only its answer is kept. And the Macs still to answer.
   const loadIds = useRef(new Map<string, number>());
   const out = useRef(new Set<string>());
-  const open = useCallback((id: string) => router.replace({ pathname: "/session/[id]", params: { id } }), [router]);
+  const open = useOpenStarted();
   const { start, failed, locked, notice } = useStartSession(open, only);
 
   const answer = useCallback((mac: string, change: (a: Answer) => Answer) => {

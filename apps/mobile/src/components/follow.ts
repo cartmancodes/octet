@@ -2,16 +2,17 @@
 //
 // The list follows the output until the user drags it away from the bottom; while it follows,
 // every change of the content's size (a new row, a streaming row getting taller, or an old row
-// dropped at the entry limit, reported by the scroll view's onContentSizeChange after layout)
-// scrolls to the end without animation. Scrolled
-// up, nothing moves. Only new output shows the "New output below" pill: the list's last entry
+// dropped at the entry limit, reported by the scroll view's onContentSizeChange after layout),
+// and every change of the list's own height (the keyboard or a card taking room, reported by
+// onLayout of the view it fills), scrolls to the end without animation. Scrolled up, nothing
+// moves. Only new output shows the "New output below" pill: the list's last entry
 // changed (a new one, or the streaming one grew). Content that merely got taller (a group
 // opened, FlashList replacing estimated sizes with measured ones) does not. The pill, or the
 // user scrolling back down, follows again. Only a drag or a fling can stop following, so the
 // list's own scrolling (to the end, or keeping the visible rows in place as old ones are dropped
 // above) never does.
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
-import type { NativeScrollEvent, NativeSyntheticEvent } from "react-native";
+import type { LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEvent } from "react-native";
 
 /** Within this many points of the bottom counts as at the bottom. */
 export const NEAR_BOTTOM = 64;
@@ -31,6 +32,8 @@ export interface Follow {
   onMomentumScrollBegin: () => void;
   onMomentumScrollEnd: () => void;
   onContentSizeChange: (width: number, height: number) => void;
+  /** For the view the list fills: its height changed (the keyboard, a card, a menu took room). */
+  onLayout: (e: LayoutChangeEvent) => void;
 }
 
 /** `last` is the list's last entry: a different one while scrolled up is new output, and shows
@@ -85,6 +88,20 @@ export function useFollow(list: RefObject<Scrollable | null>, last: unknown): Fo
     [toEnd],
   );
 
+  // The list's room changed with no new content (the keyboard opened, the Permission card or a
+  // note showed): FlashList keeps its offset, so the last lines would slide under what took the
+  // room. Following, the end stays in view.
+  const area = useRef(0);
+  const onLayout = useCallback(
+    (e: LayoutChangeEvent) => {
+      const h = e.nativeEvent.layout.height;
+      const changed = h !== area.current;
+      area.current = h;
+      if (changed && following.current) toEnd(false);
+    },
+    [toEnd],
+  );
+
   // New output while scrolled up: the pill. (The first render is not news.)
   const first = useRef(true);
   useEffect(() => {
@@ -112,5 +129,6 @@ export function useFollow(list: RefObject<Scrollable | null>, last: unknown): Fo
     onMomentumScrollBegin,
     onMomentumScrollEnd: onScrollEndDrag,
     onContentSizeChange,
+    onLayout,
   };
 }

@@ -553,6 +553,18 @@ describe("the prompt line", () => {
       expect(input().props.value).toBe("do something else");
     });
 
+    it("a text within 64 KiB whose frame would be too big denies nothing: it says so first", async () => {
+      const r = rig();
+      await render(controls(r.send, { phase: "running", approvals: [approval(3)] }));
+      await settle(400);
+      // 20,000 ESCs: 20 KB of text, but 120 KB once escaped in the frame the hub would refuse.
+      await fireEvent.changeText(input(), "\u001b".repeat(20_000));
+      await submit();
+      await flush();
+      expect(r.sent).toHaveLength(0); // no deny for a prompt that can't follow it
+      expect(screen.getByText("That's too long to send (64 KB max).")).toBeTruthy();
+    });
+
     it("before the 400 ms arm, sends nothing at all: neither the deny nor the prompt", async () => {
       const r = rig();
       await render(controls(r.send, { phase: "running", approvals: [approval(3)] }));

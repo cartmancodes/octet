@@ -978,6 +978,38 @@ describe("with a client", () => {
     off();
   });
 
+  it("a new feed of the Mac (a pairing again) still lets an ended session go after ten minutes", () => {
+    const { sockets, clock, off } = rig();
+    sockets.last.receive({ type: "sessions", sessions: [info("a"), info("b")] });
+    watch(store, links, k("a"));
+    sockets.last.receive({ type: "subscribed", session: "a", from: "start", journals: ["j1"] });
+    sockets.last.receive({ type: "event", session: "a", journal: "j1", seq: 1, event: { type: "user", data: "x" } });
+    clock.advance(50);
+    sockets.last.receive({ type: "sessions", sessions: [info("b")] });
+    clock.advance(50);
+    expect(view("a").ended).toBe(true);
+    // The old feed goes with its timer, but the view stays; the new client never listed `a`.
+    off();
+    const sockets2 = new Sockets();
+    const client2 = new HubClient({ ...identityOf("mac"), factory: sockets2.factory, now: clock.now, schedule: clock.schedule, random: () => 1 });
+    links = linksOf(new Map([[M, client2]]));
+    const forget = jest.spyOn(client2, "forget");
+    const off2 = connectStore(store, client2, { mac: M, links, now: clock.now, schedule: clock.schedule });
+    client2.start();
+    sockets2.last.open();
+    sockets2.last.receive({ type: "welcome", device: "iPhone" });
+    sockets2.last.receive({ type: "sessions", sessions: [info("b")] });
+    clock.advance(50);
+    expect(view("a").ended).toBe(true);
+    clock.advance(10 * 60_000 - 100);
+    expect(store.getState().bySession.has(k("a"))).toBe(true);
+    clock.advance(200);
+    expect(store.getState().bySession.has(k("a"))).toBe(false);
+    expect(forget).toHaveBeenCalledWith("a");
+    expect(forget).not.toHaveBeenCalledWith("b");
+    off2();
+  });
+
   it("a session that leaves the list with no view is forgotten at once, with no timer", () => {
     const { sockets, clock, client, off } = rig();
     const forget = jest.spyOn(client, "forget");

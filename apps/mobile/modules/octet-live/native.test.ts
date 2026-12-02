@@ -313,6 +313,18 @@ describe("the widget's buttons and links", () => {
     expect(block(block(widgetSwift, /private struct Actions: View/), /Button\(intent: deny\)/)).toMatch(/\.contentShape\(Rectangle\(\)\)/);
   });
 
+  it("the app's starts and updates go stale when the hub's do: its STALE_AFTER on", () => {
+    // Without a stale-date an activity the app drove (and the hub can't push for) shows an old
+    // approval at full strength until iOS's own cap, and an app update clears the hub's date.
+    const hub = readFileSync(path.join(app, "..", "..", "crates", "octet-hub", "src", "activity.rs"), "utf8");
+    const hubSeconds = Number(/const STALE_AFTER: u64 = (\d+);/.exec(hub)?.[1]);
+    const appSeconds = /private let staleAfter: TimeInterval = (\d+)(?: \* (\d+))?\b/.exec(moduleSwift);
+    expect(appSeconds).not.toBeNull();
+    expect(Number(appSeconds?.[1]) * Number(appSeconds?.[2] ?? 1)).toBe(hubSeconds);
+    expect(moduleSwift).toMatch(/ActivityContent\(state: state, staleDate: Date\(\)\.addingTimeInterval\(staleAfter\)\)/);
+    expect(moduleSwift).not.toMatch(/staleDate: nil/);
+  });
+
   it("dims a stale activity and labels it Stale, muted, on the Lock Screen and in the Island", () => {
     // ActivityKit marks the activity stale past the stale-date the hub (and the app) set.
     expect([...widgetSwift.matchAll(/Shown\(context\.state, stale: context\.isStale\)/g)].length).toBe(2);

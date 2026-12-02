@@ -20,6 +20,10 @@ private let deniedPrefix = "denied."
 private let holdLimit: TimeInterval = 10
 /// A Deny older than this is dropped, not sent: its approval has long moved on.
 private let denyMaxAge: TimeInterval = 10 * 60
+/// How long a start or update shows before iOS marks it stale, unless another comes: the hub's
+/// STALE_AFTER (crates/octet-hub/src/activity.rs), so an activity the app drove dims like one
+/// the hub pushed when nobody can update it.
+private let staleAfter: TimeInterval = 15 * 60
 /// The activity ids remembered in the order first seen; past this many the oldest are forgotten.
 private let seenLimit = 32
 
@@ -37,7 +41,7 @@ extension ActivityStateRecord {
   var content: ActivityContent<OctetActivity.ContentState> {
     let state = OctetActivity.ContentState(
       kind: kind, session: session, mac: mac, since: since, approvals: approvals)
-    return ActivityContent(state: state, staleDate: nil)
+    return ActivityContent(state: state, staleDate: Date().addingTimeInterval(staleAfter))
   }
 }
 

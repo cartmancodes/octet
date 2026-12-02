@@ -14,7 +14,7 @@ import { macStatus } from "../src/macs";
 import type { Engine, Mode } from "../src/protocol";
 import { modelsFor } from "../src/recent";
 import { sessionName } from "../src/sessions";
-import { NO_WORKSPACE, useStartSession, useWorkspaceChoices, type StartBody } from "../src/start";
+import { NO_WORKSPACE, useOpenStarted, useStartSession, useWorkspaceChoices, type StartBody } from "../src/start";
 import { octetStore, useCatalogs, useHub, useReadyMacs, useTried } from "../src/store";
 import { spacing, type, useTheme } from "../src/theme";
 import { showToast } from "../src/toast";
@@ -74,28 +74,35 @@ export default function NewSession() {
   // The prompt to send when the session shows: what the user started with.
   const pending = useRef("");
 
-  const sendPrompt = useRef<(id: string, text: string) => void>(() => undefined);
+  const sendPrompt = useRef<(id: string, text: string) => Promise<string | null>>(() => Promise.resolve(null));
   // The first prompt goes to the launched session, and the conversation opens whether or not the
   // Mac takes it. A refusal is a toast in the hub's words, and the text goes back to that
   // session's prompt box.
+  const openStarted = useOpenStarted();
   const listed = useCallback(
     (id: string) => {
-      sendPrompt.current(id, pending.current);
-      router.replace({ pathname: "/session/[id]", params: { id } });
+      const sent = pending.current;
+      openStarted(id, sendPrompt.current(id, sent));
+      // Sent: a New still mounted under another screen does not offer it again. Words typed
+      // since are the user's: only an unchanged field is cleared.
+      pending.current = "";
+      setText((current) => (current === sent ? "" : current));
     },
-    [router],
+    [openStarted],
   );
   const { start, failed, fail, locked, notice } = useStartSession(listed, targetId);
   // The first prompt goes to the launched session's own Mac, by its key: whatever the chip says
   // by the time it is listed.
   const sendToSession = useSend();
   useEffect(() => {
-    sendPrompt.current = (id, prompt) => {
-      sendToSession({ type: "prompt", session: id, text: prompt }).catch((error: unknown) => {
-        octetStore.getState().setDraft(id, prompt);
-        showToast(`${failure(error).text.replace(/\.$/, "")}. ${KEPT_TEXT}`);
-      });
-    };
+    sendPrompt.current = (id, prompt) =>
+      sendToSession({ type: "prompt", session: id, text: prompt }).then(
+        () => null,
+        (error: unknown) => {
+          octetStore.getState().setDraft(id, prompt);
+          return `${failure(error).text.replace(/\.$/, "")}. ${KEPT_TEXT}`;
+        },
+      );
   }, [sendToSession]);
 
   // A refused start (or a phone with no Face ID) is a toast.

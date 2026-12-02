@@ -11,6 +11,7 @@ import { CommandSheet, FreshConfirm } from "./CommandSheet";
 import { useDeskCommand } from "./deskCommand";
 import { KeyBar } from "./KeyBar";
 import type { Permission } from "./PermissionCard";
+import { fitsFrame } from "../client/HubClient";
 import { PROMPT_LIMIT, SLASH_NOTE, TOO_LONG, isSlash, useAction, useAlive, utf8Bytes, type Send } from "./send";
 import { SlashMenu, slashMatches, type SlashCommand } from "./SlashMenu";
 
@@ -354,7 +355,10 @@ export const PromptLine = memo(function PromptLine({
       return;
     }
     if (isSlash(sent)) return; // the desk's; the note says so
-    if (utf8Bytes(sent) > PROMPT_LIMIT) {
+    // The bytes, then the frame they make: JSON escaping can grow a text within the limit past
+    // what the hub takes. Checked before anything goes, so no approval is denied for a prompt
+    // that can't follow it.
+    if (utf8Bytes(sent) > PROMPT_LIMIT || !fitsFrame({ type: front || !steers ? "prompt" : "steer", session, text: sent })) {
       failPrompt({ text: TOO_LONG, retry: false });
       return;
     }
@@ -371,7 +375,7 @@ export const PromptLine = memo(function PromptLine({
     }
     lightTap();
     sendText(steers ? "steer" : "prompt", sent);
-  }, [busy, blank, text, runSlash, failPrompt, front, canAnswer, armed, permission.look, denyThenPrompt, sendText, steers]);
+  }, [busy, blank, text, runSlash, failPrompt, session, front, canAnswer, armed, permission.look, denyThenPrompt, sendText, steers]);
 
   const cancel = useCallback(() => {
     if (down.current || busy || !running) return;
