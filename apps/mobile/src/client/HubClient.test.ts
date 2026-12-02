@@ -557,6 +557,22 @@ describe("requests", () => {
     expect(r.sockets.last.commandsOf("cancel")).toHaveLength(1);
   });
 
+  it("refuses as too_large, never sending, a command whose frame would pass the hub's MAX_MESSAGE, and keeps the link", async () => {
+    const r = rig();
+    ready(r);
+    // 20,000 ESCs are 20,000 bytes of text, within the prompt limit, but each is `\u001b` (6
+    // bytes) in the JSON: a 120 KB frame the hub would refuse by ending the channel.
+    const text = "\u001b".repeat(20_000);
+    expect(utf8Length(text)).toBeLessThan(65_536);
+    await expect(r.client.request({ type: "prompt", session: "s", text })).rejects.toMatchObject({ code: "too_large" });
+    expect(r.sockets.last.commandsOf("prompt")).toHaveLength(0);
+    expect(r.sockets.last.closed).toBe(false);
+    expect(r.states.at(-1)).toBe("ready");
+    // A command that fits still goes.
+    void r.client.request({ type: "prompt", session: "s", text: "hi" }).catch(() => undefined);
+    expect(r.sockets.last.commandsOf("prompt")).toHaveLength(1);
+  });
+
   it("a request is not sent before the hello is answered", async () => {
     const r = rig();
     r.client.start();

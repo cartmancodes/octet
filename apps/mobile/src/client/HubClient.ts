@@ -8,12 +8,12 @@ import type {
   RefusedFrame,
   ToPhone,
 } from "../protocol";
-import { PROTOCOL_VERSION } from "../protocol";
+import { MAX_MESSAGE, PROTOCOL_VERSION } from "../protocol";
 import { SHORT_CHARS, field } from "../model/text";
 import { cleanChanges, cleanDiff, type ChangesAnswer } from "./answers";
 import { Backoff } from "./backoff";
 import { Cursors } from "./cursors";
-import { parseFrame } from "./frames";
+import { parseFrame, utf8Length } from "./frames";
 import type { KeyPair } from "./noise";
 
 export type HubState = "connecting" | "authenticating" | "ready" | "offline" | "unpaired";
@@ -150,6 +150,18 @@ const defaultSchedule = (fn: () => void, ms: number): (() => void) => {
 export const COMMIT_WORDS_CHARS = 4_000;
 
 /** A refusal's words, as the user will read them: the hub's, cleaned and clipped to `limit`. */
+/** A command as the frame the hub reads. One past the hub's MAX_MESSAGE would make it end the
+ * whole channel, so it is refused here instead (`TooLarge`), never sent. The prompt limit counts
+ * the text's bytes, and JSON escaping can grow them (a control character is six bytes). */
+const frameOf = (cmd: Record<string, unknown>, req: number): string => {
+  const json = JSON.stringify({ ...cmd, v: PROTOCOL_VERSION, req });
+  if (json.length > MAX_MESSAGE / 3 && utf8Length(json) > MAX_MESSAGE) throw new TooLarge();
+  return json;
+};
+
+/** Thrown by `frameOf` for a command too big to send. */
+class TooLarge extends Error {}
+
 const refusalOf = (frame: RefusedFrame, limit = SHORT_CHARS): Refusal => new Refusal(frame.code ?? "invalid", field(frame.reason, limit));
 
 const isUnpaired = (code: RefusalCode | null | undefined): boolean =>
@@ -412,11 +424,15 @@ export class HubClient {
       const words = cmd.type === "commit" ? COMMIT_WORDS_CHARS : SHORT_CHARS;
       this.pending.set(req, { resolve, reject, cancel, words });
       try {
-        socket.send(JSON.stringify({ ...cmd, v: PROTOCOL_VERSION, req }));
-      } catch {
+        socket.send(frameOf(cmd, req));
+      } catch (error) {
         this.pending.delete(req);
         cancel();
-        reject(new Refusal("unsent", "Can't reach your Mac"));
+        reject(
+          error instanceof TooLarge
+            ? new Refusal("too_large", "That's too long to send")
+            : new Refusal("unsent", "Can't reach your Mac"),
+        );
       }
     });
   }
@@ -781,7 +797,7 @@ export class HubClient {
     if (!socket) return null;
     const req = this.nextReq++;
     try {
-      socket.send(JSON.stringify({ ...cmd, v: PROTOCOL_VERSION, req }));
+      socket.send(frameOf(cmd, req));
       return req;
     } catch {
       return null;
