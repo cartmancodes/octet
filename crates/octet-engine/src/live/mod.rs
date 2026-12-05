@@ -22,6 +22,7 @@ mod image;
 mod mode;
 mod opencode;
 mod protocol;
+mod redact;
 pub use activity::{APPROVAL_SCOPE, ApprovalSummary, ToolCall, ToolPhase};
 pub use antigravity::{
     ANTIGRAVITY_VERIFIED_VERSIONS, TrustedAtStart, WorkspaceConfig, antigravity_prepare,

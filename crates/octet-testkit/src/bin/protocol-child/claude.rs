@@ -186,6 +186,7 @@ impl ClaudeFixture {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "one arm per script")]
     fn user(&mut self, v: &Value) {
         let sid = self.sid;
         let text = v
@@ -280,6 +281,7 @@ impl ClaudeFixture {
             }
             scenario::BACKGROUND | scenario::BACKGROUND_QUIET => background(sid, text),
             scenario::ERRORS => fail(sid),
+            scenario::ENV_ECHO => env_echo(sid),
             _ if scenario::is_goal_prompt(text, scenario::GOAL_FAIL) => fail(sid),
             // Stay mid-turn until the driver interrupts.
             scenario::HOLD => emit(&claude_init(sid)),
@@ -402,6 +404,48 @@ fn background(sid: &str, script: &str) {
         emit(&claude_delta(scenario::BACKGROUND_REPLY));
         emit(&claude_result(sid, scenario::BACKGROUND_REPLY));
     }
+}
+
+/// The [`scenario::ENV_ECHO`] turn. Variables are found by their prefix,
+/// so this fixture names no credential.
+fn env_echo(sid: &str) {
+    let mut vars: Vec<(String, String)> = env::vars_os()
+        .map(|(name, value)| {
+            (
+                name.to_string_lossy().into_owned(),
+                value.to_string_lossy().into_owned(),
+            )
+        })
+        .filter(|(name, _)| name.starts_with("ANTHROPIC_") || name.starts_with("CLAUDE_CODE_"))
+        .collect();
+    vars.sort();
+    let lines: Vec<String> = vars
+        .iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect();
+    let text = lines.join("\n");
+    emit(&claude_init(sid));
+    emit(
+        &json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_env","name":"Bash","input":{"command":"env"}}]}}),
+    );
+    emit(
+        &json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_env","content":text,"is_error":false}]}}),
+    );
+    // The cuts fall 7 and 20 bytes into the first value, on a character.
+    let start = vars.first().map_or(0, |(name, _)| name.len() + 1);
+    let cut = |offset: usize| {
+        let mut at = (start + offset).min(text.len());
+        while !text.is_char_boundary(at) {
+            at -= 1;
+        }
+        at
+    };
+    let (first, second) = (cut(7), cut(20));
+    for delta in [&text[..first], &text[first..second], &text[second..]] {
+        emit(&claude_delta(delta));
+    }
+    emit(&json!({"type":"assistant","message":{"content":[{"type":"text","text":text}]}}));
+    emit(&claude_result(sid, ""));
 }
 
 /// A failed result with error details.

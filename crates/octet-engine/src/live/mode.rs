@@ -1,6 +1,5 @@
 //! Provider-neutral permission modes. Each vendor maps them in its own file.
-use super::{DriverError, Engine, Event, emit};
-use tokio::sync::mpsc;
+use super::{DriverError, Engine, Event, protocol::Core};
 
 /// Provider-neutral permission mode. The vendor mapping lives only in the
 /// functions below; `Auto` delegates to each vendor's own reviewer and
@@ -68,7 +67,7 @@ impl Mode {
 /// Adopt the mode the vendor confirmed. An unmapped report keeps the requested
 /// mode and says what the vendor actually uses; Octet never guesses.
 pub(super) fn confirm_mode(
-    tx: &mpsc::Sender<Event>,
+    core: &Core,
     vendor: &str,
     requested: Mode,
     reported: Option<(Option<Mode>, String)>,
@@ -77,14 +76,11 @@ pub(super) fn confirm_mode(
         None => Ok(requested),
         Some((Some(actual), _)) if actual == requested => Ok(requested),
         Some((Some(actual), _)) => {
-            emit(
-                tx,
-                Event::Notice(format!(
-                    "{vendor} reports {}; you asked for {}",
-                    actual.label(),
-                    requested.label()
-                )),
-            )?;
+            core.emit(Event::Notice(format!(
+                "{vendor} reports {}; you asked for {}",
+                actual.label(),
+                requested.label()
+            )))?;
             Ok(actual)
         }
         Some((None, raw)) => {
@@ -92,7 +88,7 @@ pub(super) fn confirm_mode(
                 "{vendor} reports a permission setting Octet does not map ({raw}); showing the requested {}",
                 requested.label()
             );
-            emit(tx, Event::Notice(notice))?;
+            core.emit(Event::Notice(notice))?;
             Ok(requested)
         }
     }

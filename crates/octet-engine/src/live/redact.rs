@@ -1,0 +1,363 @@
+//! Key mode's mask: the key in anything a session says is replaced by its
+//! redacted form (`sk-ant-usr…abcd`). Commands Claude runs inherit its
+//! environment, so a tool's output, a hook's or Claude's own reply can hold
+//! the key; the session passes everything it emits through one
+//! [`Redactor`], so the key reaches no journal, hub or phone.
+use super::{ApprovalSummary, Event, HookOutcome, ModelInfo, Outcome, SkillInfo, ToolCall};
+use crate::auth::Secret;
+use std::path::PathBuf;
+
+/// Masks one key in a session's output. Streamed text may split the key
+/// across deltas, so the end of the text seen so far that could begin the
+/// key is held back until the next delta, or until any other event comes.
+pub(crate) struct Redactor {
+    /// The key to hide.
+    key: Secret,
+    /// What shows in its place.
+    redacted: String,
+    /// Streamed text held back: a proper prefix of the key, at most.
+    pending: String,
+}
+
+impl Redactor {
+    /// A mask for `secret`.
+    pub(crate) fn new(secret: &Secret) -> Self {
+        Self {
+            key: secret.clone(),
+            redacted: secret.redacted(),
+            pending: String::new(),
+        }
+    }
+
+    /// The streamed `chunk` with the key masked, less any end that could be
+    /// the key's start, which is held back for the next chunk or [`flush`].
+    ///
+    /// [`flush`]: Redactor::flush
+    pub(crate) fn text(&mut self, chunk: String) -> String {
+        let mut text = if self.pending.is_empty() {
+            chunk
+        } else {
+            std::mem::take(&mut self.pending) + &chunk
+        };
+        text = self.string(text);
+        let held = self.held_back(&text);
+        self.pending = text.split_off(text.len() - held);
+        text
+    }
+
+    /// The text held back, released: it was not the key.
+    pub(crate) fn flush(&mut self) -> String {
+        std::mem::take(&mut self.pending)
+    }
+
+    /// `text` with every whole occurrence of the key masked.
+    pub(crate) fn line(&self, text: &str) -> String {
+        text.replace(self.key.expose(), &self.redacted)
+    }
+
+    /// `event` with the key masked in each of its texts, after any streamed
+    /// text held back (as its own [`Event::Text`]) when `event` is not text.
+    pub(crate) fn event(&mut self, event: Event) -> Vec<Event> {
+        if let Event::Text(chunk) = event {
+            let text = self.text(chunk);
+            return if text.is_empty() {
+                Vec::new()
+            } else {
+                vec![Event::Text(text)]
+            };
+        }
+        let held = self.flush();
+        let masked = self.masked(event);
+        if held.is_empty() {
+            vec![masked]
+        } else {
+            vec![Event::Text(held), masked]
+        }
+    }
+
+    /// The length of the longest end of `text` that is a proper prefix of
+    /// the key: what may be the key's start, cut off by the chunk's end.
+    fn held_back(&self, text: &str) -> usize {
+        let key = self.key.expose();
+        (1..key.len().min(text.len() + 1))
+            .rev()
+            .find(|&len| key.is_char_boundary(len) && text.ends_with(&key[..len]))
+            .unwrap_or(0)
+    }
+
+    /// [`Redactor::line`] for an owned text, which it keeps when the key is
+    /// not in it.
+    fn string(&self, text: String) -> String {
+        if text.contains(self.key.expose()) {
+            self.line(&text)
+        } else {
+            text
+        }
+    }
+
+    fn strings(&self, texts: Vec<String>) -> Vec<String> {
+        texts.into_iter().map(|text| self.string(text)).collect()
+    }
+
+    /// `event` with every text in it masked, streamed text included (whole,
+    /// with nothing held back). Every variant is listed, so a new one with
+    /// text cannot pass unmasked.
+    fn masked(&self, event: Event) -> Event {
+        let s = |text: String| self.string(text);
+        match event {
+            Event::Ready { session } => Event::Ready {
+                session: s(session),
+            },
+            Event::Models(models) => Event::Models(
+                models
+                    .into_iter()
+                    .map(|model| ModelInfo {
+                        selection: s(model.selection),
+                        id: model.id.map(s),
+                        name: s(model.name),
+                        description: s(model.description),
+                    })
+                    .collect(),
+            ),
+            Event::ModelSelected(model) => Event::ModelSelected(s(model)),
+            Event::Effort(effort) => Event::Effort(effort.map(s)),
+            Event::User(text) => Event::User(s(text)),
+            Event::Text(text) => Event::Text(s(text)),
+            Event::Tool(call) => Event::Tool(ToolCall {
+                id: s(call.id),
+                name: s(call.name),
+                target: s(call.target),
+                phase: call.phase,
+                detail: s(call.detail),
+            }),
+            Event::Approval {
+                id,
+                detail,
+                summary,
+            } => Event::Approval {
+                id,
+                detail: s(detail),
+                summary: ApprovalSummary {
+                    action: s(summary.action),
+                    command: summary.command.map(s),
+                    files: self.strings(summary.files),
+                    cwd: summary.cwd.map(s),
+                    scope: s(summary.scope),
+                },
+            },
+            Event::Usage(usage) => Event::Usage(s(usage)),
+            Event::Finished { outcome } => Event::Finished {
+                outcome: match outcome {
+                    Outcome::Other(status) => Outcome::Other(s(status)),
+                    outcome @ (Outcome::Completed | Outcome::Interrupted | Outcome::Failed) => {
+                        outcome
+                    }
+                },
+            },
+            Event::Skills(skills) => Event::Skills(
+                skills
+                    .into_iter()
+                    .map(|skill| SkillInfo {
+                        name: s(skill.name),
+                        description: s(skill.description),
+                        aliases: self.strings(skill.aliases),
+                        argument_hint: s(skill.argument_hint),
+                        path: skill.path.map(|path| self.path(path)),
+                    })
+                    .collect(),
+            ),
+            Event::Hook {
+                name,
+                event,
+                outcome,
+                detail,
+            } => Event::Hook {
+                name: s(name),
+                event: s(event),
+                outcome: match outcome {
+                    HookOutcome::Decided(decision) => HookOutcome::Decided(s(decision)),
+                    outcome @ (HookOutcome::Ran | HookOutcome::Failed | HookOutcome::Blocked) => {
+                        outcome
+                    }
+                },
+                detail: s(detail),
+            },
+            Event::Notice(notice) => Event::Notice(s(notice)),
+            Event::Error(error) => Event::Error(s(error)),
+            event @ (Event::ModeChanged(_)
+            | Event::Started
+            | Event::ApprovalClosed(_)
+            | Event::Background(_)
+            | Event::Stopped) => event,
+        }
+    }
+
+    /// A path with the key masked, when it is text.
+    fn path(&self, path: PathBuf) -> PathBuf {
+        match path.into_os_string().into_string() {
+            Ok(text) => PathBuf::from(self.string(text)),
+            Err(raw) => PathBuf::from(raw),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::live::ToolPhase;
+
+    const KEY: &str = "sk-ant-usr-0123456789abcdefghijklmnopqrstuvwxyz";
+    const SHOWN: &str = "sk-ant-usr…wxyz";
+
+    fn mask() -> Redactor {
+        Redactor::new(&crate::auth::check_key(KEY).unwrap())
+    }
+
+    /// Whether `text` holds any 8 characters of the key's hidden part.
+    fn leaks(text: &str) -> bool {
+        let hidden = &KEY[10..];
+        (0..=hidden.len() - 8).any(|start| text.contains(&hidden[start..start + 8]))
+    }
+
+    /// The text of `events`, joined.
+    fn joined(events: &[Event]) -> String {
+        events
+            .iter()
+            .map(|event| match event {
+                Event::Text(text) => text.as_str(),
+                _ => "",
+            })
+            .collect()
+    }
+
+    #[test]
+    fn whole_occurrences_are_masked() {
+        let redactor = mask();
+        assert_eq!(
+            redactor.line(&format!("a {KEY} b {KEY}{KEY}")),
+            format!("a {SHOWN} b {SHOWN}{SHOWN}")
+        );
+        assert_eq!(redactor.line("nothing here"), "nothing here");
+        assert_eq!(SHOWN, crate::auth::check_key(KEY).unwrap().redacted());
+    }
+
+    #[test]
+    fn a_key_split_across_deltas_is_masked() {
+        let mut redactor = mask();
+        let mut out = String::new();
+        for chunk in [
+            format!("before {}", &KEY[..7]),
+            KEY[7..20].to_owned(),
+            format!("{} after", &KEY[20..]),
+        ] {
+            out.push_str(&redactor.text(chunk));
+        }
+        out.push_str(&redactor.flush());
+        assert_eq!(out, format!("before {SHOWN} after"));
+        assert!(!leaks(&out), "{out}");
+
+        // The same through events, and at every split point.
+        for cut in 1..KEY.len() {
+            let mut redactor = mask();
+            let mut events = redactor.event(Event::Text(format!("x{}", &KEY[..cut])));
+            events.extend(redactor.event(Event::Text(format!("{}y", &KEY[cut..]))));
+            events.extend(redactor.event(Event::Finished {
+                outcome: Outcome::Completed,
+            }));
+            let text = joined(&events);
+            assert_eq!(text, format!("x{SHOWN}y"), "cut at {cut}");
+            assert!(!leaks(&text));
+            assert!(matches!(events.last(), Some(Event::Finished { .. })));
+        }
+    }
+
+    #[test]
+    fn text_that_only_looks_like_the_start_is_released() {
+        let mut redactor = mask();
+        // Held back while it could still be the key: nothing shows yet.
+        assert_eq!(redactor.text("say sk-ant-".into()), "say ");
+        // A later chunk that does not continue the key releases it.
+        assert_eq!(redactor.text("thing".into()), "sk-ant-thing");
+        assert_eq!(redactor.flush(), "");
+        // Held text comes out, unchanged and first, before any other event.
+        assert_eq!(redactor.text("sk-ant-".into()), "");
+        let events = redactor.event(Event::Notice("next".into()));
+        assert!(
+            matches!(&events[..], [Event::Text(held), Event::Notice(notice)]
+            if held == "sk-ant-" && notice == "next")
+        );
+        // Text whose end could not begin the key is never held.
+        assert_eq!(redactor.text("plain words.".into()), "plain words.");
+        // A last `s` could begin it: it waits for the next chunk alone.
+        assert_eq!(redactor.text("yes".into()), "ye");
+        assert_eq!(redactor.text(", no".into()), "s, no");
+        assert!(redactor.event(Event::Text(String::new())).is_empty());
+    }
+
+    #[test]
+    fn every_string_field_is_masked() {
+        let s = || format!("<{KEY}>");
+        let events = vec![
+            Event::Ready { session: s() },
+            Event::Models(vec![ModelInfo {
+                selection: s(),
+                id: Some(s()),
+                name: s(),
+                description: s(),
+            }]),
+            Event::ModelSelected(s()),
+            Event::Effort(Some(s())),
+            Event::User(s()),
+            Event::Tool(ToolCall {
+                id: s(),
+                name: s(),
+                target: s(),
+                phase: ToolPhase::Done,
+                detail: s(),
+            }),
+            Event::Approval {
+                id: 1,
+                detail: s(),
+                summary: ApprovalSummary {
+                    action: s(),
+                    command: Some(s()),
+                    files: vec![s(), s()],
+                    cwd: Some(s()),
+                    scope: s(),
+                },
+            },
+            Event::Usage(s()),
+            Event::Finished {
+                outcome: Outcome::Other(s()),
+            },
+            Event::Skills(vec![SkillInfo {
+                name: s(),
+                description: s(),
+                aliases: vec![s()],
+                argument_hint: s(),
+                path: Some(PathBuf::from(s())),
+            }]),
+            Event::Hook {
+                name: s(),
+                event: s(),
+                outcome: HookOutcome::Decided(s()),
+                detail: s(),
+            },
+            Event::Notice(s()),
+            Event::Error(s()),
+        ];
+        let mut redactor = mask();
+        for event in events {
+            let shown = format!("{:?}", redactor.event(event.clone()));
+            assert!(!shown.contains(KEY), "{shown}");
+            assert!(!leaks(&shown), "{shown}");
+            // Every field that held the key now holds its redacted form.
+            let before = format!("{event:?}").matches(KEY).count();
+            assert_eq!(shown.matches(SHOWN).count(), before, "{shown}");
+        }
+        let mut redactor = mask();
+        let text = joined(&redactor.event(Event::Text(s())));
+        let text = text + &joined(&redactor.event(Event::Stopped));
+        assert_eq!(text, format!("<{SHOWN}>"));
+    }
+}

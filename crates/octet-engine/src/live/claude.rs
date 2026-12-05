@@ -10,6 +10,7 @@ use super::{
     protocol::{Core, Phase, Protocol},
     push_bounded, valid_identifier,
 };
+use crate::auth::Secret;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, VecDeque},
@@ -17,7 +18,7 @@ use std::{
     path::Path,
     time::Duration,
 };
-use tokio::{sync::mpsc, time::Instant};
+use tokio::time::Instant;
 
 /// Claude Code's row in the provider table.
 pub(super) const PROVIDER: Provider = Provider {
@@ -531,7 +532,7 @@ impl ClaudeProtocol {
             .and_then(|index| self.late_modes.remove(index))
         {
             if succeeded {
-                core.mode = switch_reply_mode(&core.tx, v, target)?;
+                core.mode = switch_reply_mode(core, v, target)?;
                 core.emit(Event::Notice(format!(
                     "Claude confirmed the switch to {} late",
                     core.mode.label()
@@ -545,7 +546,7 @@ impl ClaudeProtocol {
             .take_if(|request| Some(request.id.as_str()) == response_id)
         {
             if succeeded {
-                core.mode = switch_reply_mode(&core.tx, v, request.target)?;
+                core.mode = switch_reply_mode(core, v, request.target)?;
             } else {
                 let error = v.pointer("/response/error").and_then(Value::as_str);
                 core.emit(Event::Notice(format!(
@@ -603,6 +604,15 @@ impl ClaudeProtocol {
     }
 }
 
+/// The line key mode adds, once a session, when a turn fails or an error
+/// shows: a billing or key error then names the sign-in it came from.
+pub(super) fn key_hint(key: &Secret) -> String {
+    format!(
+        "Signed in to Claude with your key ({}). To use the subscription: /auth subscription, or --auth subscription",
+        key.redacted()
+    )
+}
+
 pub(super) fn claude_result_error(result: &Value) -> String {
     let errors = result["errors"]
         .as_array()
@@ -625,7 +635,7 @@ pub(super) fn claude_result_error(result: &Value) -> String {
 /// The mode a successful Claude switch reply confirms, reported like a
 /// connect-time mismatch; a reply without a mode confirms the target.
 pub(super) fn switch_reply_mode(
-    tx: &mpsc::Sender<Event>,
+    core: &Core,
     reply: &Value,
     target: Mode,
 ) -> Result<Mode, DriverError> {
@@ -633,7 +643,7 @@ pub(super) fn switch_reply_mode(
         .pointer("/response/response/mode")
         .and_then(Value::as_str)
         .map(|raw| (claude_reported_mode(raw), limited(raw)));
-    confirm_mode(tx, PROVIDER.title, target, reported)
+    confirm_mode(core, PROVIDER.title, target, reported)
 }
 /// The Claude catalog: `value` selects, `resolvedModel` is the full ID.
 fn catalog(value: &Value) -> Vec<ModelInfo> {

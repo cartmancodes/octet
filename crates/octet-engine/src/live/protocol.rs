@@ -3,11 +3,19 @@
 //! vendor implements `Protocol` in its own file and adds a provider row.
 use super::{
     ApprovalSummary, Command, Config, DriverError, EVENT_BYTES, Event, ImageAttachment, Limits,
-    Mode, Outcome, deadline_after, emit, mode::confirm_mode,
+    Mode, Outcome, claude::key_hint, deadline_after, emit, mode::confirm_mode, redact::Redactor,
 };
+use crate::auth::Secret;
 use octet_proc::Process;
 use serde_json::Value;
-use std::{collections::HashMap, ffi::OsString, future::Future, path::Path, time::Duration};
+use std::{
+    collections::HashMap,
+    ffi::OsString,
+    future::Future,
+    path::Path,
+    sync::{Mutex, PoisonError},
+    time::Duration,
+};
 use tokio::{
     sync::mpsc,
     time::{Instant, timeout},
@@ -56,12 +64,45 @@ pub(super) struct Pending {
     pub(super) deadline: Instant,
 }
 
+/// Key mode's part of a session: the mask on everything it says, and the
+/// hint naming the sign-in, given once.
+struct KeyMode {
+    redactor: Redactor,
+    /// Taken when given.
+    hint: Option<String>,
+}
+
+impl KeyMode {
+    /// `event`, masked, after any streamed text held back, with the hint
+    /// after the session's first error or before its first failed turn's
+    /// end, whichever comes first.
+    fn events(&mut self, event: Event) -> Vec<Event> {
+        let failed = matches!(
+            event,
+            Event::Finished {
+                outcome: Outcome::Failed
+            }
+        );
+        let error = matches!(event, Event::Error(_));
+        let mut events = self.redactor.event(event);
+        if (failed || error)
+            && let Some(hint) = self.hint.take()
+        {
+            let at = events.len() - usize::from(failed);
+            events.insert(at, Event::Notice(hint));
+        }
+        events
+    }
+}
+
 /// One vendor connection's shared state and the operations every protocol
 /// uses on it.
 pub(crate) struct Core {
     pub(super) config: Config,
     pub(super) limits: Limits,
     pub(super) process: Process,
+    /// The interface's queue. Events go out through [`Core::emit`], which
+    /// masks the key in key mode, never straight onto this.
     pub(super) tx: mpsc::Sender<Event>,
     pub(super) phase: Phase,
     pub(super) session: String,
@@ -82,6 +123,9 @@ pub(crate) struct Core {
     answer: fn(&Value, bool) -> Value,
     /// The protocol's deny with a reason, where the vendor takes one.
     deny: fn(&Value, &str) -> Value,
+    /// Set in key mode: every event passes through it on its way out. A
+    /// lock, because events go out through `&self`.
+    key_mode: Option<Mutex<KeyMode>>,
 }
 
 impl Core {
@@ -105,11 +149,49 @@ impl Core {
             compacting: false,
             answer: P::answer,
             deny: P::deny,
+            key_mode: None,
         }
     }
 
+    /// Hides `key` in everything the session says from now on, and gives
+    /// the key-mode hint once something fails.
+    pub(super) fn hide_key(&mut self, key: &Secret) {
+        self.key_mode = Some(Mutex::new(KeyMode {
+            redactor: Redactor::new(key),
+            hint: Some(key_hint(key)),
+        }));
+    }
+
+    /// The session is ending: the streamed text held back in case it began
+    /// the key goes out, and the hint, when the session `failed` without it.
+    /// Best effort: an interface that is gone or behind misses them.
+    pub(super) fn end_key_mode(&self, failed: bool) {
+        let Some(key_mode) = &self.key_mode else {
+            return;
+        };
+        let (held, hint) = {
+            let mut key_mode = key_mode.lock().unwrap_or_else(PoisonError::into_inner);
+            let hint = if failed { key_mode.hint.take() } else { None };
+            (key_mode.redactor.flush(), hint)
+        };
+        let held = (!held.is_empty()).then_some(Event::Text(held));
+        for event in held.into_iter().chain(hint.map(Event::Notice)) {
+            let _ = emit(&self.tx, event);
+        }
+    }
+
+    /// Sends `event` to the interface; in key mode, masked.
     pub(super) fn emit(&self, event: Event) -> Result<(), DriverError> {
-        emit(&self.tx, event)
+        let Some(key_mode) = &self.key_mode else {
+            return emit(&self.tx, event);
+        };
+        let events = key_mode
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .events(event);
+        events
+            .into_iter()
+            .try_for_each(|event| emit(&self.tx, event))
     }
 
     pub(super) async fn send(&self, value: Value) -> Result<(), DriverError> {
@@ -230,7 +312,7 @@ impl Core {
         reported: Option<(Option<Mode>, String)>,
     ) -> Result<(), DriverError> {
         let title = self.config.engine.title();
-        self.mode = confirm_mode(&self.tx, title, self.mode, reported)?;
+        self.mode = confirm_mode(self, title, self.mode, reported)?;
         self.emit(Event::ModeChanged(self.mode))
     }
 }
@@ -387,6 +469,40 @@ pub(crate) trait Protocol: Default + Send {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_key_hint_comes_once_after_an_error_or_before_a_failed_end() {
+        let key =
+            crate::auth::check_key("sk-ant-usr-0123456789abcdefghijklmnopqrstuvwxyz").unwrap();
+        let key_mode = || KeyMode {
+            redactor: Redactor::new(&key),
+            hint: Some(key_hint(&key)),
+        };
+        let failed = || Event::Finished {
+            outcome: Outcome::Failed,
+        };
+        let hint = |events: &[Event]| -> Vec<bool> {
+            events
+                .iter()
+                .map(|event| matches!(event, Event::Notice(text) if text.contains("sk-ant-usr…wxyz")))
+                .collect()
+        };
+        // A failed end with no error: the hint comes before it, once.
+        let mut mode = key_mode();
+        assert_eq!(hint(&mode.events(Event::Text("ok".into()))), [false]);
+        assert_eq!(hint(&mode.events(failed())), [true, false]);
+        assert_eq!(hint(&mode.events(Event::Error("again".into()))), [false]);
+        assert_eq!(hint(&mode.events(failed())), [false]);
+        // An error: the hint follows it, and the turn's end has none.
+        let mut mode = key_mode();
+        assert_eq!(hint(&mode.events(Event::Error("x".into()))), [false, true]);
+        assert_eq!(hint(&mode.events(failed())), [false]);
+        // A held-back start of the key comes out before the hint.
+        let mut mode = key_mode();
+        assert!(mode.events(Event::Text("sk-ant".into())).is_empty());
+        let events = mode.events(failed());
+        assert!(matches!(&events[0], Event::Text(text) if text == "sk-ant"));
+        assert_eq!(hint(&events), [false, true, false]);
+    }
     #[test]
     fn phase_answers_readiness_and_running_questions() {
         use Phase::*;

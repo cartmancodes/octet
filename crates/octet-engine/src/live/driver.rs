@@ -6,6 +6,7 @@ use super::{
     ImageAttachment, Limits, Mode, NO_TURN, NOT_SENT, Outcome, Prepared, TurnGate, deadline_after,
     launch_env, prepare,
     protocol::{Core, Phase, Protocol},
+    redact::Redactor,
     vendor_process,
 };
 use octet_proc::Process;
@@ -68,8 +69,15 @@ pub(super) async fn run<P: Protocol>(
         workspace,
         env,
         env_remove,
-        secret: _,
+        secret,
     } = prepare(&config)?;
+    // Key mode: the key is masked in the final error too, whose stderr tail
+    // could print it.
+    let mask = secret.as_ref().map(Redactor::new);
+    let masked = |result: Result<(), String>| match &mask {
+        Some(mask) => result.map_err(|error| mask.line(&error)),
+        None => result,
+    };
     // Declared before the process, so it is dropped after it: the folder goes
     // once the CLI has stopped, and when the spawn fails.
     let _scratch = Scratch(scratch);
@@ -92,6 +100,9 @@ pub(super) async fn run<P: Protocol>(
         held: None,
         switch_target: None,
     };
+    if let Some(secret) = &secret {
+        driver.core.hide_key(secret);
+    }
     driver.protocol.prepared(workspace);
     let result = match notices
         .into_iter()
@@ -101,9 +112,12 @@ pub(super) async fn run<P: Protocol>(
         Err(error) => Err(error),
     };
     driver.protocol.stopping(&driver.core);
+    driver
+        .core
+        .end_key_mode(matches!(result, Err(DriverError::Vendor(_))));
     let report = driver.core.process.shutdown().await;
     let verified = report.reaped && report.descendants_stopped;
-    finish(result, verified, engine, &report.stderr_tail)
+    masked(finish(result, verified, engine, &report.stderr_tail))
 }
 
 /// A folder made for one launch (`Prepared::scratch`), removed with what is
