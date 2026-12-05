@@ -752,8 +752,12 @@ pub(crate) fn model_command(app: &mut App, argument: &str) -> Action {
     } else if let Err(refusal) = can_reconnect(app) {
         app.refuse(refusal);
     } else {
-        match octet_core::model::Selection::resolve(argument, app.conn.engine, &app.models.catalogs)
-        {
+        match octet_core::model::Selection::resolve(
+            argument,
+            app.conn.engine,
+            &app.models.catalogs,
+            app.models.auth(),
+        ) {
             Ok(resolved) => {
                 if let Some(note) = found_note(&resolved, app.conn.engine) {
                     app.note(note);

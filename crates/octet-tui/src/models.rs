@@ -16,6 +16,8 @@ use tokio::sync::mpsc;
 #[derive(Debug)]
 pub(crate) struct Probed {
     pub(crate) engine: Engine,
+    /// The sign-in the probe ran with: the list it found is that sign-in's.
+    pub(crate) auth: octet_core::Auth,
     pub(crate) result: Result<octet_core::Listing, String>,
 }
 
@@ -33,9 +35,22 @@ pub(crate) struct Prober {
     /// The session's trust flag (what it trusted at the start), so a probe
     /// may run wherever the session may.
     pub(crate) trust_workspace: Option<octet_core::TrustedAtStart>,
-    /// How the session signs in to Claude: a probe of Claude lists the models
-    /// the same sign-in sees.
+    /// How a probe signs in to Claude, and so whose Claude list the cache
+    /// serves: the session's when it is on Claude, else the stored default,
+    /// which is what a switch to Claude would use ([`sign_in_for_probes`]).
     pub(crate) auth: octet_core::Auth,
+}
+
+/// The sign-in probes of Claude use for the session `config` starts: its
+/// own when it is a Claude session, else the stored default (the carried
+/// `config.auth` belongs to the other provider's session and means nothing
+/// to Claude).
+pub(crate) fn sign_in_for_probes(config: &octet_core::Config) -> octet_core::Auth {
+    if config.engine == Engine::CLAUDE {
+        config.auth
+    } else {
+        crate::reconnect::stored_sign_in(config.data_dir.as_deref())
+    }
 }
 
 impl Prober {
@@ -125,6 +140,20 @@ impl Models {
         }
     }
 
+    /// The sign-in whose Claude list is the one in use: probes run with it,
+    /// and lookups of Claude's models read it.
+    pub(crate) fn auth(&self) -> octet_core::Auth {
+        self.prober
+            .as_ref()
+            .map(|prober| prober.auth)
+            .unwrap_or_default()
+    }
+
+    /// `engine`'s cached list for the sign-in in use.
+    pub(crate) fn cached(&self, engine: Engine) -> Option<&catalog::Listed> {
+        self.catalogs.get(engine, self.auth())
+    }
+
     pub(crate) fn is_attached(&self) -> bool {
         self.path.is_some()
     }
@@ -137,7 +166,7 @@ impl Models {
             return;
         }
         for engine in others(active) {
-            if (self.catalogs.stale(engine, now) || self.skills_stale(engine, now))
+            if (self.catalogs.stale(engine, self.auth(), now) || self.skills_stale(engine, now))
                 && !self.failed.contains_key(&engine)
             {
                 self.probe(engine);
@@ -185,8 +214,13 @@ impl Models {
         let tx = self.tx.clone();
         tokio::spawn(async move {
             let config = prober.config(engine);
+            let auth = prober.auth;
             let result = octet_core::probe(config, prober.limit).await;
-            let _ = tx.send(Probed { engine, result });
+            let _ = tx.send(Probed {
+                engine,
+                auth,
+                result,
+            });
         });
         true
     }
@@ -218,7 +252,7 @@ impl Models {
                         engine.as_str()
                     ));
                 }
-                self.catalogs.set(engine, listing.models, now);
+                self.catalogs.set(engine, probed.auth, listing.models, now);
                 let saved = self.save();
                 // The probe ran in the workspace, so its skills are that one's.
                 let skills_saved = self.prober.as_ref().map(|p| p.cwd.clone()).and_then(|ws| {
@@ -259,13 +293,13 @@ impl Models {
                 .is_ok_and(|age| age < catalog::STALE_AFTER / 2)
         };
         if self
-            .catalogs
-            .get(engine)
+            .cached(engine)
             .is_some_and(|listed| listed.models == models && fresh(listed))
         {
             return None;
         }
-        self.catalogs.set(engine, models, now);
+        let auth = self.auth();
+        self.catalogs.set(engine, auth, models, now);
         self.save()
     }
 
@@ -318,7 +352,7 @@ impl Models {
         if self.probing.contains(&engine) {
             return "probing…".into();
         }
-        match (self.catalogs.get(engine), self.failed.get(&engine)) {
+        match (self.cached(engine), self.failed.get(&engine)) {
             (None, Some(error)) => {
                 format!("unavailable: {}", error.lines().next().unwrap_or_default())
             }
@@ -334,16 +368,13 @@ impl Models {
         std::iter::once(active)
             .chain(others(active))
             .flat_map(|engine| {
-                self.catalogs
-                    .get(engine)
-                    .into_iter()
-                    .flat_map(move |listed| {
-                        listed.models.iter().flat_map(move |m| {
-                            std::iter::once(m.selection.clone())
-                                .chain(m.id.clone())
-                                .map(move |name| (name, engine))
-                        })
+                self.cached(engine).into_iter().flat_map(move |listed| {
+                    listed.models.iter().flat_map(move |m| {
+                        std::iter::once(m.selection.clone())
+                            .chain(m.id.clone())
+                            .map(move |name| (name, engine))
                     })
+                })
             })
             .filter(|(name, _)| seen.insert(name.clone()))
             .collect()
@@ -424,6 +455,144 @@ mod tests {
         // Without a prober there is nothing to hand it to.
         Models::default().use_auth(octet_core::Auth::Key);
     }
+    #[test]
+    fn a_claude_session_caches_its_lists_under_its_sign_in() {
+        let dir = temp("octet-models-claude-auth");
+        let file = dir.path().join(octet_core::catalog::FILE);
+        let mut models = attached(dir.path());
+        let now = SystemTime::now();
+        assert!(
+            models
+                .live(Engine::CLAUDE, vec![model("opus")], now)
+                .is_none()
+        );
+        // A reconnect to the key sign-in: the subscription's list is not its.
+        models.use_auth(octet_core::Auth::Key);
+        assert!(models.cached(Engine::CLAUDE).is_none());
+        assert_eq!(models.freshness(Engine::CLAUDE, false, now), "not fetched");
+        assert!(models.names(Engine::CODEX).is_empty());
+        assert!(
+            models
+                .live(Engine::CLAUDE, vec![model("sonnet")], now)
+                .is_none()
+        );
+        assert_eq!(
+            models.cached(Engine::CLAUDE).unwrap().models[0].selection,
+            "sonnet"
+        );
+        assert_eq!(models.names(Engine::CODEX)[0].0, "sonnet");
+        // Both are kept, under their own names.
+        let cached = Catalogs::load(&file);
+        let first = |auth| {
+            cached
+                .get(Engine::CLAUDE, auth)
+                .map(|listed| listed.models[0].selection.clone())
+        };
+        assert_eq!(
+            first(octet_core::Auth::Subscription).as_deref(),
+            Some("opus")
+        );
+        assert_eq!(first(octet_core::Auth::Key).as_deref(), Some("sonnet"));
+        // And back: the subscription's list is there again.
+        models.use_auth(octet_core::Auth::Subscription);
+        assert_eq!(
+            models.cached(Engine::CLAUDE).unwrap().models[0].selection,
+            "opus"
+        );
+    }
+
+    #[test]
+    fn another_provider_never_gets_a_key_entry() {
+        let dir = temp("octet-models-codex-key");
+        let mut models = attached(dir.path());
+        models.use_auth(octet_core::Auth::Key);
+        let now = SystemTime::now();
+        assert!(
+            models
+                .live(Engine::CODEX, vec![model("gpt-x")], now)
+                .is_none()
+        );
+        let probed = Probed {
+            engine: Engine::OPENCODE,
+            auth: octet_core::Auth::Key,
+            result: Ok(octet_core::Listing {
+                models: vec![model("glm-x")],
+                skills: Vec::new(),
+            }),
+        };
+        assert!(models.probed(probed, now).is_empty());
+        let text = std::fs::read_to_string(dir.path().join(octet_core::catalog::FILE)).unwrap();
+        assert!(
+            text.contains("\"codex\"") && text.contains("\"opencode\""),
+            "{text}"
+        );
+        assert!(!text.contains(":key"), "{text}");
+        models.use_auth(octet_core::Auth::Subscription);
+        assert!(models.cached(Engine::CODEX).is_some());
+    }
+
+    #[test]
+    fn a_probe_of_claude_is_cached_under_the_sign_in_it_ran_with() {
+        let dir = temp("octet-models-probed-auth");
+        let mut models = attached(dir.path());
+        let probed = Probed {
+            engine: Engine::CLAUDE,
+            auth: octet_core::Auth::Key,
+            result: Ok(octet_core::Listing {
+                models: vec![model("sonnet")],
+                skills: Vec::new(),
+            }),
+        };
+        // The session's sign-in changed while the probe ran.
+        models.use_auth(octet_core::Auth::Subscription);
+        assert!(models.probed(probed, SystemTime::now()).is_empty());
+        assert!(models.cached(Engine::CLAUDE).is_none());
+        models.use_auth(octet_core::Auth::Key);
+        assert_eq!(
+            models.cached(Engine::CLAUDE).unwrap().models[0].selection,
+            "sonnet"
+        );
+    }
+
+    #[test]
+    fn a_probe_from_another_provider_uses_the_stored_default_sign_in() {
+        use octet_core::{Auth, Config, auth::settings};
+        let dir = temp("octet-models-default-sign-in");
+        let mut stored = settings::Settings::default();
+        stored.claude_auth = Auth::Key;
+        settings::save(dir.path(), &stored).unwrap();
+        let session = |engine, auth| Config {
+            auth,
+            data_dir: Some(dir.path().to_owned()),
+            ..Config::new(engine, PathBuf::from("unused"), dir.path().to_owned())
+        };
+        // Claude's own session: its sign-in, whatever is stored.
+        assert_eq!(
+            sign_in_for_probes(&session(Engine::CLAUDE, Auth::Subscription)),
+            Auth::Subscription
+        );
+        // Another provider's: the stored default, not the carried value.
+        for engine in [Engine::CODEX, Engine::OPENCODE, Engine::ANTIGRAVITY] {
+            assert_eq!(
+                sign_in_for_probes(&session(engine, Auth::Subscription)),
+                Auth::Key
+            );
+        }
+        // With no default to read, a subscription.
+        let mut bare = session(Engine::CODEX, Auth::Key);
+        bare.data_dir = None;
+        assert_eq!(sign_in_for_probes(&bare), Auth::Subscription);
+        // The probes it hands the sign-in to start from it.
+        let mut models = Models::default();
+        let mut prober = fake_prober(dir.path());
+        prober.auth = sign_in_for_probes(&session(Engine::CODEX, Auth::Subscription));
+        models.attach(dir.path(), prober);
+        assert_eq!(models.auth(), Auth::Key);
+        assert_eq!(
+            models.prober.as_ref().unwrap().config(Engine::CLAUDE).auth,
+            Auth::Key
+        );
+    }
     fn attached(dir: &Path) -> Models {
         let mut models = Models::default();
         models.attach(dir, fake_prober(dir));
@@ -450,9 +619,12 @@ mod tests {
         let dir = temp("octet-models-skills-stale");
         let mut models = attached(dir.path());
         let now = SystemTime::now();
-        models
-            .catalogs
-            .set(Engine::CODEX, vec![model("gpt-x")], now);
+        models.catalogs.set(
+            Engine::CODEX,
+            octet_core::Auth::Subscription,
+            vec![model("gpt-x")],
+            now,
+        );
         // `fake_prober` probes in the test's folder, which has no Codex
         // skills yet.
         models.probe_stale(Engine::CLAUDE, now);
@@ -507,6 +679,7 @@ mod tests {
         };
         let probed = Probed {
             engine: Engine::CODEX,
+            auth: octet_core::Auth::Subscription,
             result: Ok(listing),
         };
         assert!(models.probed(probed, SystemTime::now()).is_empty());
@@ -540,7 +713,7 @@ mod tests {
         let cached = Catalogs::load(&dir.path().join(octet_core::catalog::FILE));
         assert!(
             cached
-                .get(Engine::CODEX)
+                .get(Engine::CODEX, octet_core::Auth::Subscription)
                 .is_some_and(|l| !l.models.is_empty())
         );
         // Fresh now: no probe.
@@ -657,7 +830,12 @@ mod tests {
                 .live(Engine::DEMO, vec![model("demo")], SystemTime::now())
                 .is_none()
         );
-        assert!(models.catalogs.get(Engine::DEMO).is_none());
+        assert!(
+            models
+                .catalogs
+                .get(Engine::DEMO, octet_core::Auth::Subscription)
+                .is_none()
+        );
         assert!(!dir.path().join(octet_core::catalog::FILE).exists());
     }
 
@@ -690,6 +868,7 @@ mod tests {
         assert_eq!(models.freshness(Engine::CODEX, false, now), "not fetched");
         models.catalogs.set(
             Engine::CODEX,
+            octet_core::Auth::Subscription,
             vec![model("a-1")],
             now - Duration::from_hours(2),
         );
@@ -704,12 +883,18 @@ mod tests {
     fn names_put_the_active_provider_first_once_each() {
         let mut models = Models::default();
         let now = SystemTime::now();
-        models
-            .catalogs
-            .set(Engine::CODEX, vec![model("gpt-6-astra")], now);
-        models
-            .catalogs
-            .set(Engine::CLAUDE, vec![model("opus"), model("opus")], now);
+        models.catalogs.set(
+            Engine::CODEX,
+            octet_core::Auth::Subscription,
+            vec![model("gpt-6-astra")],
+            now,
+        );
+        models.catalogs.set(
+            Engine::CLAUDE,
+            octet_core::Auth::Subscription,
+            vec![model("opus"), model("opus")],
+            now,
+        );
         let names = models.names(Engine::CLAUDE);
         assert_eq!(
             names,

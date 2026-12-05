@@ -225,7 +225,7 @@ pub(crate) fn plan(
 
 /// The sign-in the user stored as Claude's default: a subscription when
 /// there is no data directory or its settings cannot be read.
-fn stored_sign_in(data_dir: Option<&Path>) -> octet_core::Auth {
+pub(crate) fn stored_sign_in(data_dir: Option<&Path>) -> octet_core::Auth {
     data_dir
         .and_then(|dir| octet_core::auth::settings::load(dir).ok())
         .map(|settings| settings.claude_auth)

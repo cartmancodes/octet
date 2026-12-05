@@ -1111,7 +1111,7 @@ fn catalog_key(app: &App) -> u64 {
     };
     listed(&mut hasher, &conn.models);
     for engine in octet_core::Engine::ALL.iter().filter(|e| e.is_vendor()) {
-        if let Some(cached) = app.models.catalogs.get(*engine) {
+        if let Some(cached) = app.models.cached(*engine) {
             listed(&mut hasher, &cached.models);
         }
     }

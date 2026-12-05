@@ -665,8 +665,7 @@ impl App {
     pub(crate) fn model_entries(&self) -> Vec<(octet_core::Engine, octet_core::ModelInfo)> {
         self.by_provider(&self.conn.models, |engine| {
             self.models
-                .catalogs
-                .get(engine)
+                .cached(engine)
                 .map(|listed| listed.models.clone())
                 .unwrap_or_default()
         })
@@ -705,6 +704,7 @@ impl App {
                 selection,
                 self.conn.engine,
                 &self.models.catalogs,
+                self.models.auth(),
             )
             .is_ok_and(|resolved| resolved.selection.provider == engine);
         if plain {

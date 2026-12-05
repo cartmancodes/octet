@@ -1350,6 +1350,7 @@ async fn a_bare_model_name_switches_to_the_provider_that_lists_it() {
     crate::test_support::idle(&mut app);
     app.models.catalogs.set(
         octet_core::Engine::CLAUDE,
+        octet_core::Auth::Subscription,
         vec![listed("opus")],
         std::time::SystemTime::now(),
     );
@@ -1396,7 +1397,11 @@ fn a_live_list_is_cached() {
     app.event(octet_core::Event::Models(vec![listed("opus")]));
     let cached = octet_core::catalog::Catalogs::load(&dir.path().join(octet_core::catalog::FILE));
     assert_eq!(
-        cached.get(octet_core::Engine::CLAUDE).unwrap().models[0].selection,
+        cached
+            .get(octet_core::Engine::CLAUDE, octet_core::Auth::Subscription)
+            .unwrap()
+            .models[0]
+            .selection,
         "opus"
     );
 }

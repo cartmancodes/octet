@@ -593,6 +593,7 @@ fn accepting_a_model_suggestion_inserts_only_the_name() {
     // Codex lists it, so the plain name goes there: no provider needed.
     app.models.catalogs.set(
         octet_core::Engine::CODEX,
+        octet_core::Auth::Subscription,
         vec![octet_core::ModelInfo {
             selection: "gpt-6-astra".into(),
             id: None,
@@ -630,6 +631,7 @@ fn picker_app() -> App {
     app.conn.requested_model = Some("opus".into());
     app.models.catalogs.set(
         octet_core::Engine::CODEX,
+        octet_core::Auth::Subscription,
         vec![
             m("gpt-6-astra", "GPT-6-Astra"),
             m("gpt-5.6-sol", "GPT-5.6-Sol"),
@@ -758,6 +760,7 @@ async fn a_whole_name_after_a_sub_provider_goes_by_the_prefix_rule() {
     };
     app.models.catalogs.set(
         octet_core::Engine::OPENCODE,
+        octet_core::Auth::Subscription,
         vec![m("openai/gpt-5.5"), m("opencode/glm-5.3-flash-free")],
         std::time::SystemTime::now(),
     );
@@ -805,6 +808,7 @@ async fn a_row_arrowed_to_after_a_whole_name_is_the_one_picked() {
     ]));
     app.models.catalogs.set(
         octet_core::Engine::OPENCODE,
+        octet_core::Auth::Subscription,
         vec![m("openai/gpt-5.5")],
         std::time::SystemTime::now(),
     );
@@ -846,6 +850,7 @@ fn codex_picker_app() -> App {
     )]));
     app.models.catalogs.set(
         octet_core::Engine::CLAUDE,
+        octet_core::Auth::Subscription,
         vec![m("default", "Default"), m("opus", "Opus 5.5")],
         std::time::SystemTime::now(),
     );
@@ -1369,6 +1374,7 @@ async fn tab_on_a_name_two_providers_list_shows_the_bracketed_row() {
     ]));
     app.models.catalogs.set(
         Engine::OPENCODE,
+        octet_core::Auth::Subscription,
         vec![m("openai/gpt-5.5", "OpenAI/GPT-5.5")],
         std::time::SystemTime::now(),
     );
@@ -1405,12 +1411,18 @@ async fn a_tab_line_in_the_provider_form_never_names_the_provider_twice() {
     };
     app.event(octet_core::Event::Models(vec![m("opus")]));
     let now = std::time::SystemTime::now();
-    app.models
-        .catalogs
-        .set(Engine::CODEX, vec![m("shared-x"), m("shared-y")], now);
-    app.models
-        .catalogs
-        .set(Engine::OPENCODE, vec![m("shared-x")], now);
+    app.models.catalogs.set(
+        Engine::CODEX,
+        octet_core::Auth::Subscription,
+        vec![m("shared-x"), m("shared-y")],
+        now,
+    );
+    app.models.catalogs.set(
+        Engine::OPENCODE,
+        octet_core::Auth::Subscription,
+        vec![m("shared-x")],
+        now,
+    );
     let vendor = RecordingVendor::default();
     app.insert_or_warn("/model codex shared-");
     key_action(&mut app, &vendor, key(KeyCode::Tab)).await;

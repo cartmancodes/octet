@@ -33,7 +33,7 @@ const SHOWN_HEAD: usize = 10;
 const SHOWN_TAIL: usize = 4;
 
 /// How Claude is signed in to.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Auth {
     /// The subscription Claude Code is signed in with.

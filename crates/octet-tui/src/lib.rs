@@ -329,12 +329,12 @@ fn attach_models(
                 plugins: config.plugins,
                 data_dir: config.data_dir.clone(),
                 trust_workspace: config.trust_workspace.clone(),
-                auth: config.auth,
+                auth: models::sign_in_for_probes(config),
             },
         );
     }
     // A reconnect may have changed the sign-in the probes use.
-    app.models.use_auth(config.auth);
+    app.models.use_auth(models::sign_in_for_probes(config));
 }
 /// Whether a panic on this thread should restore the terminal: only one on
 /// the event loop's thread (`owner`) ends the interface. A background job or

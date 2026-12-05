@@ -371,8 +371,13 @@ fn model_text(app: &App, item: &str) -> String {
     .is_some();
     let line_provider = line_provider.filter(|engine| engine.is_vendor() && !named);
     let resolves_there = |provider| {
-        octet_core::model::Selection::resolve(name, app.conn.engine, &app.models.catalogs)
-            .is_ok_and(|resolved| resolved.selection.provider == provider)
+        octet_core::model::Selection::resolve(
+            name,
+            app.conn.engine,
+            &app.models.catalogs,
+            app.models.auth(),
+        )
+        .is_ok_and(|resolved| resolved.selection.provider == provider)
     };
     match line_provider {
         Some(provider) if !resolves_there(provider) => format!("{provider} {name} "),

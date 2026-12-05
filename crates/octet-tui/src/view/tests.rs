@@ -36,6 +36,7 @@ fn the_model_picker_is_as_wide_as_its_longest_line() {
     };
     app.models.catalogs.set(
         octet_core::Engine::OPENCODE,
+        octet_core::Auth::Subscription,
         vec![long],
         std::time::SystemTime::now(),
     );
@@ -1166,6 +1167,7 @@ fn the_model_list_merges_every_provider() {
     ]));
     a.models.catalogs.set(
         octet_core::Engine::CODEX,
+        octet_core::Auth::Subscription,
         vec![model("gpt-6-astra", "GPT-6-Astra")],
         std::time::SystemTime::now() - std::time::Duration::from_hours(2),
     );
@@ -1193,6 +1195,7 @@ fn the_demo_lists_only_the_vendors() {
     let mut a = App::new(&c, "journal".into());
     a.models.catalogs.set(
         octet_core::Engine::CODEX,
+        octet_core::Auth::Subscription,
         vec![octet_core::ModelInfo {
             selection: "gpt-6-astra".into(),
             id: None,

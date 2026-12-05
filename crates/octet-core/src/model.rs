@@ -1,5 +1,5 @@
 //! Model names remain vendor-owned; no stale hard-coded model catalog.
-use crate::{Config, Engine, SelectionError, catalog::Catalogs};
+use crate::{Auth, Config, Engine, SelectionError, catalog::Catalogs};
 use std::path::PathBuf;
 #[derive(Debug, Clone, PartialEq, Eq)]
 /// A `/model` choice: which provider, and which of its models.
@@ -135,7 +135,8 @@ impl Selection {
     /// forms (`PROVIDER [NAME]`, `PROVIDER/NAME`) resolve as `parse` does.
     /// A carrier that is not `current` wins a name by its leading word only
     /// for a word of its own models (`gemini`, not `claude`), and never over
-    /// a `sub/NAME` in `current`'s list.
+    /// a `sub/NAME` in `current`'s list. Claude's list is the one for `auth`:
+    /// the sign-in a session on Claude would have.
     ///
     /// # Errors
     ///
@@ -145,6 +146,7 @@ impl Selection {
         input: &str,
         current: Engine,
         catalogs: &Catalogs,
+        auth: Auth,
     ) -> Result<Resolved, SelectionError> {
         let named = |word: &str| Engine::parse(word).is_some_and(Engine::is_vendor);
         let words: Vec<&str> = input.split_whitespace().collect();
@@ -164,8 +166,8 @@ impl Selection {
                 });
             }
         };
-        let owners = set_aside_carriers(catalogs.owners(bare), current);
-        let suffixed = catalogs.suffix_owners(bare);
+        let owners = set_aside_carriers(catalogs.owners(bare, auth), current);
+        let suffixed = catalogs.suffix_owners(bare, auth);
         let word = bare.split_once('-').map_or("", |(word, _)| word);
         // A carrier other than `current` does not win over `current`'s own
         // `sub/NAME` (`anthropic/claude-sonnet-4-6` on opencode).
@@ -189,7 +191,8 @@ impl Selection {
             (*owner, Found::Listed)
         } else if !owners.is_empty() {
             return Err(ambiguous(bare, &owners));
-        } else if let [owner] = set_aside_carriers(catalogs.prefix_owners(bare), current).as_slice()
+        } else if let [owner] =
+            set_aside_carriers(catalogs.prefix_owners(bare, auth), current).as_slice()
             && !(carried(*owner)
                 && (current_suffix.is_some() || !owner.own_model_words().contains(&word)))
         {
@@ -484,6 +487,7 @@ mod tests {
         let now = std::time::SystemTime::now();
         c.set(
             Engine::CLAUDE,
+            crate::Auth::Subscription,
             vec![
                 model("default"),
                 model("opus"),
@@ -494,13 +498,14 @@ mod tests {
         );
         c.set(
             Engine::CODEX,
+            crate::Auth::Subscription,
             vec![model("gpt-6-astra"), model("gpt-5.6-sol"), model("shared")],
             now,
         );
         c
     }
     fn resolved(input: &str, current: Engine) -> (Engine, Option<String>, Found) {
-        let r = Selection::resolve(input, current, &lists()).unwrap();
+        let r = Selection::resolve(input, current, &lists(), crate::Auth::Subscription).unwrap();
         (r.selection.provider, r.selection.model, r.found)
     }
 
@@ -545,13 +550,28 @@ mod tests {
         assert_eq!(resolved("shared", Engine::CODEX).0, Engine::CODEX);
         assert_eq!(resolved("shared", Engine::CLAUDE).0, Engine::CLAUDE);
         let mut only_others = lists();
-        only_others.set(Engine::CLAUDE, Vec::new(), std::time::SystemTime::now());
-        only_others.set(Engine::CODEX, Vec::new(), std::time::SystemTime::now());
+        only_others.set(
+            Engine::CLAUDE,
+            crate::Auth::Subscription,
+            Vec::new(),
+            std::time::SystemTime::now(),
+        );
+        only_others.set(
+            Engine::CODEX,
+            crate::Auth::Subscription,
+            Vec::new(),
+            std::time::SystemTime::now(),
+        );
         // With no list holding it, it is the current provider's custom name.
         assert_eq!(
-            Selection::resolve("shared", Engine::CODEX, &only_others)
-                .unwrap()
-                .found,
+            Selection::resolve(
+                "shared",
+                Engine::CODEX,
+                &only_others,
+                crate::Auth::Subscription
+            )
+            .unwrap()
+            .found,
             Found::Current
         );
     }
@@ -563,7 +583,8 @@ mod tests {
             ("claude/gpt-6-astra", Engine::CLAUDE, Some("gpt-6-astra")),
             ("claude", Engine::CLAUDE, None),
         ] {
-            let r = Selection::resolve(input, Engine::CODEX, &lists()).unwrap();
+            let r = Selection::resolve(input, Engine::CODEX, &lists(), crate::Auth::Subscription)
+                .unwrap();
             assert_eq!(
                 (r.selection.provider, r.selection.model.as_deref(), r.found),
                 (provider, model, Found::Named)
@@ -584,7 +605,7 @@ mod tests {
     fn the_demo_still_points_to_a_real_provider() {
         for name in ["default", "my-model"] {
             assert_eq!(
-                Selection::resolve(name, Engine::DEMO, &lists()),
+                Selection::resolve(name, Engine::DEMO, &lists(), crate::Auth::Subscription),
                 Err(SelectionError::Demo),
                 "{name}"
             );
@@ -605,7 +626,12 @@ mod tests {
                 description: String::new(),
             })
             .collect();
-        c.set(Engine::OPENCODE, models, std::time::SystemTime::now());
+        c.set(
+            Engine::OPENCODE,
+            crate::Auth::Subscription,
+            models,
+            std::time::SystemTime::now(),
+        );
         c
     }
 
@@ -652,7 +678,13 @@ mod tests {
     #[test]
     fn a_bare_sub_provider_id_goes_to_opencode() {
         let catalogs = with_opencode(&["openai/gpt-fixture"]);
-        let r = Selection::resolve("openai/gpt-fixture", Engine::CLAUDE, &catalogs).unwrap();
+        let r = Selection::resolve(
+            "openai/gpt-fixture",
+            Engine::CLAUDE,
+            &catalogs,
+            crate::Auth::Subscription,
+        )
+        .unwrap();
         assert_eq!(r.selection.provider, Engine::OPENCODE);
         assert_eq!(r.selection.model.as_deref(), Some("openai/gpt-fixture"));
         assert_eq!(r.found, Found::Listed);
@@ -667,8 +699,19 @@ mod tests {
             name: "gpt-5.5".into(),
             description: String::new(),
         };
-        catalogs.set(Engine::CODEX, vec![model], std::time::SystemTime::now());
-        let r = Selection::resolve("gpt-5.5", Engine::CLAUDE, &catalogs).unwrap();
+        catalogs.set(
+            Engine::CODEX,
+            crate::Auth::Subscription,
+            vec![model],
+            std::time::SystemTime::now(),
+        );
+        let r = Selection::resolve(
+            "gpt-5.5",
+            Engine::CLAUDE,
+            &catalogs,
+            crate::Auth::Subscription,
+        )
+        .unwrap();
         assert_eq!(r.selection.provider, Engine::CODEX);
         assert_eq!(r.selection.model.as_deref(), Some("gpt-5.5"));
         assert_eq!(r.found, Found::Listed);
@@ -677,7 +720,13 @@ mod tests {
     #[test]
     fn a_unique_suffix_resolves_to_the_full_id() {
         let catalogs = with_opencode(&["opencode/glm-5.3-flash-free", "openai/gpt-5.5"]);
-        let r = Selection::resolve("glm-5.3-flash-free", Engine::CLAUDE, &catalogs).unwrap();
+        let r = Selection::resolve(
+            "glm-5.3-flash-free",
+            Engine::CLAUDE,
+            &catalogs,
+            crate::Auth::Subscription,
+        )
+        .unwrap();
         assert_eq!(r.selection.provider, Engine::OPENCODE);
         assert_eq!(
             r.selection.model.as_deref(),
@@ -692,14 +741,21 @@ mod tests {
         // opencode lists openai/gpt-5.2.
         let catalogs = with_opencode(&["openai/gpt-5.2"]);
         for current in [Engine::CODEX, Engine::CLAUDE] {
-            let r = Selection::resolve("gpt-5.2", current, &catalogs).unwrap();
+            let r = Selection::resolve("gpt-5.2", current, &catalogs, crate::Auth::Subscription)
+                .unwrap();
             assert_eq!(r.selection.provider, Engine::CODEX, "from {current}");
             assert_eq!(r.selection.model.as_deref(), Some("gpt-5.2"));
             assert_eq!(r.found, Found::Prefix("gpt".into()));
         }
         // A name no list's leading word claims still goes by its suffix.
         let catalogs = with_opencode(&["openai/gpt-5.2", "opencode/glm-5.3-flash-free"]);
-        let r = Selection::resolve("glm-5.3-flash-free", Engine::CODEX, &catalogs).unwrap();
+        let r = Selection::resolve(
+            "glm-5.3-flash-free",
+            Engine::CODEX,
+            &catalogs,
+            crate::Auth::Subscription,
+        )
+        .unwrap();
         assert_eq!(r.selection.provider, Engine::OPENCODE);
         assert_eq!(
             r.selection.model.as_deref(),
@@ -717,9 +773,19 @@ mod tests {
             name: String::new(),
             description: String::new(),
         };
-        catalogs.set(Engine::CODEX, vec![model], std::time::SystemTime::now());
+        catalogs.set(
+            Engine::CODEX,
+            crate::Auth::Subscription,
+            vec![model],
+            std::time::SystemTime::now(),
+        );
         assert_eq!(
-            Selection::resolve("shared-fixture", Engine::CLAUDE, &catalogs),
+            Selection::resolve(
+                "shared-fixture",
+                Engine::CLAUDE,
+                &catalogs,
+                crate::Auth::Subscription
+            ),
             Err(SelectionError::Ambiguous {
                 name: "shared-fixture".into(),
                 providers: "codex and opencode".into(),
@@ -731,9 +797,16 @@ mod tests {
     fn several_ids_in_one_list_are_named_in_full() {
         let mut catalogs = with_opencode(&["opencode/gpt-5-nano", "openai/gpt-5-nano"]);
         // No Codex list to claim the `gpt` prefix.
-        catalogs.set(Engine::CODEX, Vec::new(), std::time::SystemTime::now());
+        catalogs.set(
+            Engine::CODEX,
+            crate::Auth::Subscription,
+            Vec::new(),
+            std::time::SystemTime::now(),
+        );
         for current in [Engine::CLAUDE, Engine::OPENCODE] {
-            let error = Selection::resolve("gpt-5-nano", current, &catalogs).unwrap_err();
+            let error =
+                Selection::resolve("gpt-5-nano", current, &catalogs, crate::Auth::Subscription)
+                    .unwrap_err();
             assert_eq!(
                 error.to_string(),
                 "gpt-5-nano is in opencode's list as opencode/gpt-5-nano and openai/gpt-5-nano; \
@@ -743,7 +816,8 @@ mod tests {
         }
         // What the hint says to type resolves, and so does the other ID.
         for id in ["opencode/gpt-5-nano", "openai/gpt-5-nano"] {
-            let r = Selection::resolve(id, Engine::CLAUDE, &catalogs).unwrap();
+            let r = Selection::resolve(id, Engine::CLAUDE, &catalogs, crate::Auth::Subscription)
+                .unwrap();
             assert_eq!(r.selection.provider, Engine::OPENCODE, "{id}");
             assert_eq!(r.selection.model.as_deref(), Some(id));
         }
@@ -754,11 +828,21 @@ mod tests {
             name: String::new(),
             description: String::new(),
         };
-        catalogs.set(Engine::CODEX, vec![model], std::time::SystemTime::now());
+        catalogs.set(
+            Engine::CODEX,
+            crate::Auth::Subscription,
+            vec![model],
+            std::time::SystemTime::now(),
+        );
         assert_eq!(
-            Selection::resolve("gpt-5-nano", Engine::CLAUDE, &catalogs)
-                .unwrap_err()
-                .to_string(),
+            Selection::resolve(
+                "gpt-5-nano",
+                Engine::CLAUDE,
+                &catalogs,
+                crate::Auth::Subscription
+            )
+            .unwrap_err()
+            .to_string(),
             "gpt-5-nano is in codex's list as vendor/gpt-5-nano, and in opencode's list as \
              opencode/gpt-5-nano and openai/gpt-5-nano; choose one: /model vendor/gpt-5-nano"
         );
@@ -795,10 +879,21 @@ mod tests {
                 .collect()
         };
         let now = std::time::SystemTime::now();
-        c.set(Engine::CLAUDE, listing(&["claude-sonnet-4-6"]), now);
-        c.set(Engine::CODEX, listing(&["gpt-5.5"]), now);
+        c.set(
+            Engine::CLAUDE,
+            crate::Auth::Subscription,
+            listing(&["claude-sonnet-4-6"]),
+            now,
+        );
+        c.set(
+            Engine::CODEX,
+            crate::Auth::Subscription,
+            listing(&["gpt-5.5"]),
+            now,
+        );
         c.set(
             Engine::ANTIGRAVITY,
+            crate::Auth::Subscription,
             listing(&[
                 "gemini-3.8-flash",
                 "claude-sonnet-4-6",
@@ -811,7 +906,13 @@ mod tests {
 
     /// `input` resolved from `current` against [`with_antigravity`].
     fn resolved_with_antigravity(input: &str, current: Engine) -> (Engine, Option<String>, Found) {
-        let r = Selection::resolve(input, current, &with_antigravity()).unwrap();
+        let r = Selection::resolve(
+            input,
+            current,
+            &with_antigravity(),
+            crate::Auth::Subscription,
+        )
+        .unwrap();
         (r.selection.provider, r.selection.model, r.found)
     }
 
@@ -904,18 +1005,23 @@ mod tests {
         let now = std::time::SystemTime::now();
         for engine in [Engine::CLAUDE, Engine::CODEX, Engine::ANTIGRAVITY] {
             if engine != without
-                && let Some(listed) = full.get(engine)
+                && let Some(listed) = full.get(engine, crate::Auth::Subscription)
             {
-                c.set(engine, listed.models.clone(), now);
+                c.set(
+                    engine,
+                    crate::Auth::Subscription,
+                    listed.models.clone(),
+                    now,
+                );
             }
         }
         if !opencode.is_empty() {
             let models = with_opencode(opencode)
-                .get(Engine::OPENCODE)
+                .get(Engine::OPENCODE, crate::Auth::Subscription)
                 .unwrap()
                 .models
                 .clone();
-            c.set(Engine::OPENCODE, models, now);
+            c.set(Engine::OPENCODE, crate::Auth::Subscription, models, now);
         }
         c
     }
@@ -926,7 +1032,13 @@ mod tests {
             (Engine::CLAUDE, "claude-opus-5-5", Engine::CODEX),
             (Engine::CODEX, "gpt-6-astra", Engine::CLAUDE),
         ] {
-            let r = Selection::resolve(name, current, &antigravity_lacking(without, &[])).unwrap();
+            let r = Selection::resolve(
+                name,
+                current,
+                &antigravity_lacking(without, &[]),
+                crate::Auth::Subscription,
+            )
+            .unwrap();
             assert_eq!(
                 (r.selection.provider, r.selection.model.as_deref(), r.found),
                 (current, Some(name), Found::Current),
@@ -938,6 +1050,7 @@ mod tests {
             "gemini-9",
             Engine::CODEX,
             &antigravity_lacking(Engine::CLAUDE, &[]),
+            crate::Auth::Subscription,
         )
         .unwrap();
         assert_eq!(r.selection.provider, Engine::ANTIGRAVITY);
@@ -947,7 +1060,13 @@ mod tests {
     #[test]
     fn antigravity_does_not_win_over_the_current_providers_sub_id() {
         let catalogs = antigravity_lacking(Engine::CLAUDE, &["anthropic/claude-sonnet-4-6"]);
-        let r = Selection::resolve("claude-sonnet-4-6", Engine::OPENCODE, &catalogs).unwrap();
+        let r = Selection::resolve(
+            "claude-sonnet-4-6",
+            Engine::OPENCODE,
+            &catalogs,
+            crate::Auth::Subscription,
+        )
+        .unwrap();
         assert_eq!(
             (r.selection.provider, r.selection.model.as_deref(), r.found),
             (
@@ -957,10 +1076,22 @@ mod tests {
             )
         );
         // From another provider, Antigravity's exact listing still counts.
-        let r = Selection::resolve("claude-sonnet-4-6", Engine::CODEX, &catalogs).unwrap();
+        let r = Selection::resolve(
+            "claude-sonnet-4-6",
+            Engine::CODEX,
+            &catalogs,
+            crate::Auth::Subscription,
+        )
+        .unwrap();
         assert_eq!(r.selection.provider, Engine::ANTIGRAVITY);
         // And on Antigravity, a name it lists stays there.
-        let r = Selection::resolve("claude-sonnet-4-6", Engine::ANTIGRAVITY, &catalogs).unwrap();
+        let r = Selection::resolve(
+            "claude-sonnet-4-6",
+            Engine::ANTIGRAVITY,
+            &catalogs,
+            crate::Auth::Subscription,
+        )
+        .unwrap();
         assert_eq!(r.selection.provider, Engine::ANTIGRAVITY);
     }
 }

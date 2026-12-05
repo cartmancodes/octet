@@ -1,7 +1,7 @@
 //! Each provider's model list as its CLI last reported it, cached on disk so
 //! `/model` can offer every provider's models. Nothing here names a vendor:
 //! the lists come from the providers, and their prefixes are learned from them.
-use crate::{Engine, ModelInfo};
+use crate::{Auth, Engine, ModelInfo};
 use serde_json::{Map, Value, json};
 use std::{
     collections::HashMap,
@@ -30,10 +30,50 @@ pub struct Listed {
     pub fetched: SystemTime,
 }
 
-/// Every provider's last list.
+/// Every provider's last list. Claude keeps one per sign-in, since a key and
+/// a subscription may see different models; every other provider has one.
+/// The file names Claude's subscription list `claude` (as it always has) and
+/// its key list `claude:key`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Catalogs {
-    lists: HashMap<Engine, Listed>,
+    lists: HashMap<(Engine, Auth), Listed>,
+}
+
+/// The cache key of `engine`'s list for the sign-in `auth`: only Claude has
+/// a list per sign-in, so any other provider's is the subscription's.
+fn slot(engine: Engine, auth: Auth) -> (Engine, Auth) {
+    if engine == Engine::CLAUDE {
+        (engine, auth)
+    } else {
+        (engine, Auth::Subscription)
+    }
+}
+
+/// The name of a list in the file: the provider's, then `:key` for Claude's
+/// list for a key.
+fn entry_name(engine: Engine, auth: Auth) -> String {
+    match auth {
+        Auth::Subscription => engine.as_str().to_owned(),
+        Auth::Key => format!("{}:{}", engine.as_str(), Auth::Key.label()),
+    }
+}
+
+/// The provider and sign-in a file's entry name stands for; `None` for a
+/// provider that does not exist, an unknown suffix, or a sign-in on a
+/// provider that has only one.
+fn parse_entry_name(name: &str) -> Option<(Engine, Auth)> {
+    let (provider, suffix) = match name.split_once(':') {
+        Some((provider, suffix)) => (provider, Some(suffix)),
+        None => (name, None),
+    };
+    let engine = Engine::parse(provider).filter(|engine| engine.is_vendor())?;
+    match suffix {
+        None => Some((engine, Auth::Subscription)),
+        Some(suffix) if suffix == Auth::Key.label() && engine == Engine::CLAUDE => {
+            Some((engine, Auth::Key))
+        }
+        Some(_) => None,
+    }
 }
 
 impl Catalogs {
@@ -48,7 +88,7 @@ impl Catalogs {
         };
         let mut lists = HashMap::new();
         for (name, entry) in root.as_object().into_iter().flatten() {
-            let Some(engine) = Engine::parse(name).filter(|engine| engine.is_vendor()) else {
+            let Some(key) = parse_entry_name(name) else {
                 continue;
             };
             // A time the clock cannot hold is a bad entry, not a crash.
@@ -62,7 +102,7 @@ impl Catalogs {
                 .filter_map(model_from_json)
                 .take(MAX_MODELS)
                 .collect();
-            lists.insert(engine, Listed { models, fetched });
+            lists.insert(key, Listed { models, fetched });
         }
         Self { lists }
     }
@@ -75,21 +115,21 @@ impl Catalogs {
     ///
     /// The file could not be written or renamed.
     pub fn save(&mut self, path: &Path) -> io::Result<()> {
-        for (engine, theirs) in Self::load(path).lists {
+        for (key, theirs) in Self::load(path).lists {
             if self
                 .lists
-                .get(&engine)
+                .get(&key)
                 .is_none_or(|mine| mine.fetched < theirs.fetched)
             {
-                self.lists.insert(engine, theirs);
+                self.lists.insert(key, theirs);
             }
         }
         let mut root = Map::new();
-        for (engine, listed) in &self.lists {
+        for ((engine, auth), listed) in &self.lists {
             let seconds = seconds(listed.fetched);
             let models: Vec<Value> = listed.models.iter().map(model_to_json).collect();
             root.insert(
-                engine.as_str().into(),
+                entry_name(*engine, *auth),
                 json!({"fetched": seconds, "models": models}),
             );
         }
@@ -97,11 +137,12 @@ impl Catalogs {
         write_private(path, &bytes)
     }
 
-    /// Replaces `engine`'s list.
-    pub fn set(&mut self, engine: Engine, mut models: Vec<ModelInfo>, at: SystemTime) {
+    /// Replaces `engine`'s list for `auth` (Claude's sign-in; any other
+    /// provider's list is the same whatever `auth` is).
+    pub fn set(&mut self, engine: Engine, auth: Auth, mut models: Vec<ModelInfo>, at: SystemTime) {
         models.truncate(MAX_MODELS);
         self.lists.insert(
-            engine,
+            slot(engine, auth),
             Listed {
                 models,
                 fetched: at,
@@ -109,22 +150,23 @@ impl Catalogs {
         );
     }
 
-    /// `engine`'s list, if one was ever fetched.
-    pub fn get(&self, engine: Engine) -> Option<&Listed> {
-        self.lists.get(&engine)
+    /// `engine`'s list for `auth`, if one was ever fetched.
+    pub fn get(&self, engine: Engine, auth: Auth) -> Option<&Listed> {
+        self.lists.get(&slot(engine, auth))
     }
 
     /// Whether `engine`'s list is missing or older than `STALE_AFTER` (a
     /// time in the future, from a changed clock, counts as stale).
-    pub fn stale(&self, engine: Engine, now: SystemTime) -> bool {
-        is_stale(self.get(engine).map(|listed| listed.fetched), now)
+    pub fn stale(&self, engine: Engine, auth: Auth, now: SystemTime) -> bool {
+        is_stale(self.get(engine, auth).map(|listed| listed.fetched), now)
     }
 
-    /// The providers whose list has `name` as a selection or full ID.
-    pub fn owners(&self, name: &str) -> Vec<Engine> {
+    /// The providers whose list has `name` as a selection or full ID, with
+    /// Claude's list for `auth`.
+    pub fn owners(&self, name: &str, auth: Auth) -> Vec<Engine> {
         vendors()
             .filter(|engine| {
-                self.get(*engine).is_some_and(|listed| {
+                self.get(*engine, auth).is_some_and(|listed| {
                     listed
                         .models
                         .iter()
@@ -136,11 +178,12 @@ impl Catalogs {
 
     /// The providers listing an ID of the form `sub/<name>`, with that full
     /// ID: `opencode/glm-5.3-flash-free` for `glm-5.3-flash-free`. The match
-    /// is exact and case-sensitive, on what follows the ID's last `/`.
-    pub fn suffix_owners(&self, name: &str) -> Vec<(Engine, String)> {
+    /// is exact and case-sensitive, on what follows the ID's last `/`. Claude's
+    /// list is the one for `auth`.
+    pub fn suffix_owners(&self, name: &str, auth: Auth) -> Vec<(Engine, String)> {
         vendors()
             .flat_map(|engine| {
-                self.get(engine).into_iter().flat_map(move |listed| {
+                self.get(engine, auth).into_iter().flat_map(move |listed| {
                     listed.models.iter().filter_map(move |m| {
                         let id = m.id.as_deref().unwrap_or(&m.selection);
                         let (_, suffix) = id.rsplit_once('/')?;
@@ -153,13 +196,13 @@ impl Catalogs {
 
     /// The providers whose listed IDs share `name`'s leading word (up to its
     /// first `-`): `gpt` for `gpt-5.5` when a provider lists `gpt-6-astra`.
-    pub fn prefix_owners(&self, name: &str) -> Vec<Engine> {
+    pub fn prefix_owners(&self, name: &str, auth: Auth) -> Vec<Engine> {
         let Some((word, _)) = name.split_once('-') else {
             return Vec::new();
         };
         vendors()
             .filter(|engine| {
-                self.get(*engine).is_some_and(|listed| {
+                self.get(*engine, auth).is_some_and(|listed| {
                     listed.models.iter().any(|m| {
                         m.id.as_deref()
                             .unwrap_or(&m.selection)
@@ -282,6 +325,7 @@ mod tests {
         let at = UNIX_EPOCH + Duration::from_secs(1_000_000);
         c.set(
             Engine::CLAUDE,
+            Auth::Subscription,
             vec![
                 model("default", Some("claude-fable-5-1")),
                 model("opus", Some("claude-opus-5-5")),
@@ -290,6 +334,7 @@ mod tests {
         );
         c.set(
             Engine::CODEX,
+            Auth::Subscription,
             vec![
                 model("gpt-6-astra", Some("gpt-6-astra")),
                 model("gpt-5.6-sol", Some("gpt-5.6-sol")),
@@ -302,20 +347,32 @@ mod tests {
     #[test]
     fn owners_are_found_by_selection_or_id() {
         let c = sample();
-        assert_eq!(c.owners("opus"), [Engine::CLAUDE]);
-        assert_eq!(c.owners("claude-opus-5-5"), [Engine::CLAUDE]);
-        assert_eq!(c.owners("gpt-6-astra"), [Engine::CODEX]);
-        assert!(c.owners("gpt-5.5").is_empty());
+        assert_eq!(c.owners("opus", Auth::Subscription), [Engine::CLAUDE]);
+        assert_eq!(
+            c.owners("claude-opus-5-5", Auth::Subscription),
+            [Engine::CLAUDE]
+        );
+        assert_eq!(c.owners("gpt-6-astra", Auth::Subscription), [Engine::CODEX]);
+        assert!(c.owners("gpt-5.5", Auth::Subscription).is_empty());
     }
 
     #[test]
     fn prefixes_are_learned_from_listed_ids() {
         let c = sample();
-        assert_eq!(c.prefix_owners("gpt-5.5"), [Engine::CODEX]);
-        assert_eq!(c.prefix_owners("claude-opus-9"), [Engine::CLAUDE]);
-        assert!(c.prefix_owners("mistral-large").is_empty());
+        assert_eq!(
+            c.prefix_owners("gpt-5.5", Auth::Subscription),
+            [Engine::CODEX]
+        );
+        assert_eq!(
+            c.prefix_owners("claude-opus-9", Auth::Subscription),
+            [Engine::CLAUDE]
+        );
         assert!(
-            c.prefix_owners("opus").is_empty(),
+            c.prefix_owners("mistral-large", Auth::Subscription)
+                .is_empty()
+        );
+        assert!(
+            c.prefix_owners("opus", Auth::Subscription).is_empty(),
             "a name without a leading word"
         );
     }
@@ -326,6 +383,7 @@ mod tests {
         let at = UNIX_EPOCH + Duration::from_secs(1_000_000);
         c.set(
             Engine::OPENCODE,
+            Auth::Subscription,
             vec![
                 model("opencode/glm-fixture", None),
                 model("openai/gpt-fixture", Some("openai/gpt-fixture")),
@@ -334,30 +392,44 @@ mod tests {
             at,
         );
         assert_eq!(
-            c.suffix_owners("glm-fixture"),
+            c.suffix_owners("glm-fixture", Auth::Subscription),
             [(Engine::OPENCODE, "opencode/glm-fixture".to_owned())]
         );
         assert_eq!(
-            c.suffix_owners("gpt-fixture"),
+            c.suffix_owners("gpt-fixture", Auth::Subscription),
             [(Engine::OPENCODE, "openai/gpt-fixture".to_owned())]
         );
         assert_eq!(
-            c.suffix_owners("deep"),
+            c.suffix_owners("deep", Auth::Subscription),
             [(Engine::OPENCODE, "a/b/deep".to_owned())]
         );
-        assert!(c.suffix_owners("GLM-fixture").is_empty(), "case matters");
-        assert!(c.suffix_owners("glm").is_empty(), "the whole suffix only");
-        assert!(c.suffix_owners("opus").is_empty(), "an ID without a slash");
-        assert!(c.suffix_owners("").is_empty());
+        assert!(
+            c.suffix_owners("GLM-fixture", Auth::Subscription)
+                .is_empty(),
+            "case matters"
+        );
+        assert!(
+            c.suffix_owners("glm", Auth::Subscription).is_empty(),
+            "the whole suffix only"
+        );
+        assert!(
+            c.suffix_owners("opus", Auth::Subscription).is_empty(),
+            "an ID without a slash"
+        );
+        assert!(c.suffix_owners("", Auth::Subscription).is_empty());
     }
 
     #[test]
     fn a_list_is_stale_when_missing_or_a_day_old() {
         let c = sample();
-        let fetched = c.get(Engine::CODEX).unwrap().fetched;
-        assert!(!c.stale(Engine::CODEX, fetched + Duration::from_secs(60)));
-        assert!(c.stale(Engine::CODEX, fetched + STALE_AFTER));
-        assert!(Catalogs::default().stale(Engine::CODEX, fetched));
+        let fetched = c.get(Engine::CODEX, Auth::Subscription).unwrap().fetched;
+        assert!(!c.stale(
+            Engine::CODEX,
+            Auth::Subscription,
+            fetched + Duration::from_secs(60)
+        ));
+        assert!(c.stale(Engine::CODEX, Auth::Subscription, fetched + STALE_AFTER));
+        assert!(Catalogs::default().stale(Engine::CODEX, Auth::Subscription, fetched));
     }
 
     #[test]
@@ -390,11 +462,121 @@ mod tests {
         )
         .unwrap();
         let loaded = Catalogs::load(&path);
-        let codex = loaded.get(Engine::CODEX).unwrap();
+        let codex = loaded.get(Engine::CODEX, Auth::Subscription).unwrap();
         assert_eq!(codex.models.len(), 1);
         assert_eq!(codex.models[0].selection, "gpt-ok");
-        assert!(loaded.get(Engine::CLAUDE).is_none());
-        assert!(loaded.get(Engine::DEMO).is_none());
+        assert!(loaded.get(Engine::CLAUDE, Auth::Subscription).is_none());
+        assert!(loaded.get(Engine::DEMO, Auth::Subscription).is_none());
+    }
+
+    #[test]
+    fn key_and_subscription_lists_are_kept_apart() {
+        let dir = octet_testkit::TempDir::new("octet-catalog-auth");
+        std::fs::create_dir_all(dir.path()).unwrap();
+        let path = dir.path().join(FILE);
+        let at = UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let mut c = sample();
+        c.set(
+            Engine::CLAUDE,
+            Auth::Key,
+            vec![model("sonnet", Some("claude-sonnet-5-5"))],
+            at,
+        );
+        let claude = |c: &Catalogs, auth| {
+            c.get(Engine::CLAUDE, auth)
+                .map(|listed| listed.models[0].selection.clone())
+        };
+        assert_eq!(claude(&c, Auth::Subscription).as_deref(), Some("default"));
+        assert_eq!(claude(&c, Auth::Key).as_deref(), Some("sonnet"));
+        // Lookups by name see the list of the sign-in asked about.
+        assert_eq!(c.owners("sonnet", Auth::Key), [Engine::CLAUDE]);
+        assert!(c.owners("sonnet", Auth::Subscription).is_empty());
+        assert_eq!(c.owners("opus", Auth::Subscription), [Engine::CLAUDE]);
+        assert!(c.owners("opus", Auth::Key).is_empty());
+        assert_eq!(
+            c.prefix_owners("claude-opus-9", Auth::Subscription),
+            [Engine::CLAUDE]
+        );
+        assert!(c.suffix_owners("sonnet", Auth::Key).is_empty());
+        // One list going stale does not stale the other.
+        let now = at + Duration::from_secs(60);
+        assert!(c.stale(Engine::CLAUDE, Auth::Key, at + STALE_AFTER));
+        assert!(!c.stale(Engine::CLAUDE, Auth::Key, now));
+        let mut only_subscription = sample();
+        assert!(only_subscription.stale(Engine::CLAUDE, Auth::Key, now));
+        only_subscription.set(Engine::CLAUDE, Auth::Key, Vec::new(), at);
+        assert!(!only_subscription.stale(Engine::CLAUDE, Auth::Key, now));
+        // Another provider has one list, whatever sign-in asks for it.
+        assert_eq!(
+            c.get(Engine::CODEX, Auth::Key),
+            c.get(Engine::CODEX, Auth::Subscription)
+        );
+        assert!(c.get(Engine::CODEX, Auth::Key).is_some());
+        c.set(Engine::CODEX, Auth::Key, vec![model("gpt-new", None)], at);
+        assert_eq!(
+            c.get(Engine::CODEX, Auth::Subscription).unwrap().models[0].selection,
+            "gpt-new"
+        );
+        // The file names them apart, and both come back.
+        c.save(&path).unwrap();
+        let root: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let mut names: Vec<&str> = root
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["claude", "claude:key", "codex"]);
+        assert_eq!(Catalogs::load(&path), c);
+    }
+
+    #[test]
+    fn an_old_cache_loads_as_subscription() {
+        let dir = octet_testkit::TempDir::new("octet-catalog-old");
+        std::fs::create_dir_all(dir.path()).unwrap();
+        let path = dir.path().join(FILE);
+        std::fs::write(
+            &path,
+            r#"{"claude":{"fetched":5,"models":[{"selection":"opus"}]},
+                "codex":{"fetched":5,"models":[{"selection":"gpt-ok"}]}}"#,
+        )
+        .unwrap();
+        let loaded = Catalogs::load(&path);
+        let listed = loaded.get(Engine::CLAUDE, Auth::Subscription).unwrap();
+        assert_eq!(listed.models[0].selection, "opus");
+        assert!(loaded.get(Engine::CLAUDE, Auth::Key).is_none());
+        assert!(loaded.get(Engine::CODEX, Auth::Subscription).is_some());
+        // Saved again, the names are the same.
+        let mut loaded = loaded;
+        loaded.save(&path).unwrap();
+        let root: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(root.get("claude").is_some() && root.get("claude:key").is_none());
+    }
+
+    #[test]
+    fn an_unknown_suffix_is_skipped() {
+        let dir = octet_testkit::TempDir::new("octet-catalog-suffix");
+        std::fs::create_dir_all(dir.path()).unwrap();
+        let path = dir.path().join(FILE);
+        std::fs::write(
+            &path,
+            r#"{"claude:foo":{"fetched":5,"models":[{"selection":"a"}]},
+                "claude:":{"fetched":5,"models":[{"selection":"b"}]},
+                "claude:subscription":{"fetched":5,"models":[{"selection":"c"}]},
+                "claude:key:key":{"fetched":5,"models":[{"selection":"d"}]},
+                "codex:key":{"fetched":5,"models":[{"selection":"e"}]},
+                "nobody:key":{"fetched":5,"models":[{"selection":"f"}]},
+                "demo:key":{"fetched":5,"models":[{"selection":"g"}]},
+                "claude:key":{"fetched":5,"models":[{"selection":"ok"}]}}"#,
+        )
+        .unwrap();
+        let loaded = Catalogs::load(&path);
+        assert_eq!(loaded.lists.len(), 1, "{loaded:?}");
+        assert_eq!(
+            loaded.get(Engine::CLAUDE, Auth::Key).unwrap().models[0].selection,
+            "ok"
+        );
     }
 
     #[test]
@@ -406,19 +588,24 @@ mod tests {
         let newer = old + Duration::from_secs(100);
         // Another window saved a newer Codex list.
         let mut other = Catalogs::default();
-        other.set(Engine::CODEX, vec![model("gpt-new", None)], newer);
+        other.set(
+            Engine::CODEX,
+            Auth::Subscription,
+            vec![model("gpt-new", None)],
+            newer,
+        );
         other.save(&path).unwrap();
         // This window still holds the older one, and a Claude list.
         let mut mine = sample();
         mine.save(&path).unwrap();
         let saved = Catalogs::load(&path);
         assert_eq!(
-            saved.get(Engine::CODEX).unwrap().models[0].selection,
+            saved.get(Engine::CODEX, Auth::Subscription).unwrap().models[0].selection,
             "gpt-new"
         );
-        assert!(saved.get(Engine::CLAUDE).is_some());
+        assert!(saved.get(Engine::CLAUDE, Auth::Subscription).is_some());
         assert_eq!(
-            mine.get(Engine::CODEX).unwrap().fetched,
+            mine.get(Engine::CODEX, Auth::Subscription).unwrap().fetched,
             newer,
             "and this window learns it"
         );
@@ -434,6 +621,7 @@ mod tests {
         let mut c = Catalogs::default();
         c.set(
             Engine::CODEX,
+            Auth::Subscription,
             vec![ModelInfo {
                 selection: "gpt-x".into(),
                 id: None,
@@ -444,7 +632,10 @@ mod tests {
         );
         c.save(&path).unwrap();
         let loaded = Catalogs::load(&path);
-        let m = &loaded.get(Engine::CODEX).unwrap().models[0];
+        let m = &loaded
+            .get(Engine::CODEX, Auth::Subscription)
+            .unwrap()
+            .models[0];
         assert_eq!(m.name, name.replace('\n', " "));
         assert_eq!(m.description, description);
     }
@@ -459,7 +650,11 @@ mod tests {
             r#"{"codex":{"fetched":18446744073709551615,"models":[{"selection":"gpt-ok"}]}}"#,
         )
         .unwrap();
-        assert!(Catalogs::load(&path).get(Engine::CODEX).is_none());
+        assert!(
+            Catalogs::load(&path)
+                .get(Engine::CODEX, Auth::Subscription)
+                .is_none()
+        );
     }
 
     #[test]

@@ -277,9 +277,12 @@ async fn remote_model_changes_follow_the_model_command() {
     };
     let mut app = app();
     idle(&mut app);
-    app.models
-        .catalogs
-        .set(Engine::CLAUDE, vec![listed], std::time::SystemTime::now());
+    app.models.catalogs.set(
+        Engine::CLAUDE,
+        octet_core::Auth::Subscription,
+        vec![listed],
+        std::time::SystemTime::now(),
+    );
     let vendor = RecordingVendor::default();
     for bad in [
         "",
@@ -457,6 +460,7 @@ async fn a_refused_remote_command_names_its_device_on_the_desk() {
     let mut app = super::app();
     app.models.catalogs.set(
         Engine::CLAUDE,
+        octet_core::Auth::Subscription,
         vec![octet_core::ModelInfo {
             selection: "opus".into(),
             id: Some("opus".into()),
@@ -619,9 +623,12 @@ async fn the_desks_editor_or_bang_command_is_never_ended_from_a_phone() {
     let vendor = RecordingVendor::default();
     let mut app = app();
     idle(&mut app);
-    app.models
-        .catalogs
-        .set(Engine::CLAUDE, vec![listed], std::time::SystemTime::now());
+    app.models.catalogs.set(
+        Engine::CLAUDE,
+        octet_core::Auth::Subscription,
+        vec![listed],
+        std::time::SystemTime::now(),
+    );
     for (command, wanted) in [
         (BridgeCommand::End, EDITING),
         (select(), EDITING),
