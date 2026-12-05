@@ -150,17 +150,24 @@ At session start, in key mode only, the Claude launcher:
 2. Clears from the child's environment every credential variable it may have inherited:
    `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN` and
    `ANTHROPIC_CUSTOM_HEADERS`.
-3. Sets the key according to its prefix:
-   - `sk-ant-usr…` goes in `ANTHROPIC_AUTH_TOKEN`.
-   - `sk-ant-api…` goes in `ANTHROPIC_API_KEY`.
-
+3. Sets the key, whatever its prefix, in `ANTHROPIC_AUTH_TOKEN`. `ANTHROPIC_API_KEY` is never
+   set.
 4. With a workspace ID, sets `ANTHROPIC_CUSTOM_HEADERS` to `anthropic-workspace-id: <id>`.
-5. **Checks Claude Code's answer (decided by the designer).** Claude Code's init frame reports
-   where its credential came from (`apiKeySource`). In key mode, if that field doesn't name the
-   variable Octet set, Octet ends the session with an error before any prompt is sent. This
-   makes the `sk-ant-api` path safe even though no `sk-ant-api` key was available to test with:
-   if Claude Code ever ignores the key, the session stops instead of billing the subscription.
-   The builder confirms the field and its values against the real CLI during the live check.
+
+**Amended 2026-12-06 while planning, from a probe of Claude Code 2.1.289 with dummy keys:**
+- **The API-key variable silently uses the subscription.** With `ANTHROPIC_API_KEY` set to a
+  dummy `sk-ant-api…` key in `--print` mode, Claude Code ignored it and answered on the
+  subscription. That is exactly the main anti-goal, so the variable is never used.
+- **The token variable doesn't fall back.** With `ANTHROPIC_AUTH_TOKEN` set to a dummy key,
+  Claude Code failed with "Not logged in". So the token variable is used for both key kinds,
+  as the design already said to do if this happened.
+- **Unverified:** whether the API takes an `sk-ant-api` key as a bearer token. If it doesn't,
+  that key fails with the API's own error. It is never billed to the subscription.
+- **The start-up check is dropped.** The init frame's `apiKeySource` reads `none` in every case
+  (no key, token, API key), so it can't confirm anything. A no-fallback check replaces it: a
+  test that runs key mode with a dummy key against the real `claude` and passes only if the
+  session fails without a reply. It is skipped by default. Run it before merging and after
+  every Claude Code upgrade.
 
 `octet-proc` can only add variables to a child today, so it gains a way to remove them. The
 models cache (`models.json`) is keyed by engine and sign-in, so the two accounts' lists don't mix.
@@ -203,7 +210,7 @@ print the key.
 
 - `crates/octet/tests/credentials.rs` keeps every marker and suffix check for every file except
   one allow-listed module (for example `crates/octet-engine/src/live/claude_auth.rs`). That
-  module may name exactly these four variables. It holds the prefix rule and the environment
+  module may name exactly these four variables. It holds the environment
   building.
 - The keychain access lives in a second small module that may name its store but no variable.
   Because it runs `security`, it is allow-listed for the `find-generic-password` marker alone.
@@ -218,7 +225,7 @@ print the key.
 ## Testing expectations
 
 - Unit tests:
-  - the prefix to variable rule (`usr` goes to the token, `api` to the key);
+  - both key kinds go in the token variable, and the API-key variable is never set;
   - environment building clears inherited credentials in key mode and changes nothing in
     subscription mode;
   - the workspace header line;
