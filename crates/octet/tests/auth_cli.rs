@@ -337,3 +337,39 @@ fn the_guard_stops_a_set_key_that_could_reach_the_real_keychain() {
     assert_eq!(auth(dir.path(), &["status"], "").status.code(), Some(0));
     assert_eq!(SPAWNED.get(), spawned + 1);
 }
+
+#[test]
+fn key_mode_with_no_key_stored_exits_2_before_a_session_starts() {
+    let no_key = "No key stored: run octet auth set-key, or use --auth subscription";
+    // The file store named and empty, then no settings at all (no store is
+    // named, so none is opened).
+    for named in [true, false] {
+        let dir = if named {
+            data("octet-auth-cli-no-key")
+        } else {
+            let dir = TempDir::new("octet-auth-cli-no-settings");
+            std::fs::create_dir_all(dir.path()).unwrap();
+            dir
+        };
+        let args = ["--engine", "claude", "--auth", "key", "-p", "hello"];
+        guard(dir.path(), &args);
+        let output = Command::new(env!("CARGO_BIN_EXE_octet"))
+            .args(args)
+            .arg("--journal-dir")
+            .arg(dir.path())
+            .arg("--cwd")
+            .arg(dir.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{}", err(&output));
+        assert!(err(&output).contains(no_key), "{}", err(&output));
+        // No session started, so no journal was written.
+        let left: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name != "settings.json")
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+}
