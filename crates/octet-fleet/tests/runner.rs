@@ -86,8 +86,8 @@ impl Host for FakeHost {
     fn resolve_binary(&self, _: &str, _: Option<&Path>) -> Option<PathBuf> {
         Some(self.vendor.clone())
     }
-    fn default_claude_auth(&self) -> String {
-        self.auth.to_owned()
+    fn default_claude_auth(&self) -> Result<String, String> {
+        Ok(self.auth.to_owned())
     }
 }
 

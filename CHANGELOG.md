@@ -22,9 +22,10 @@ Claude Code and Codex CLIs.
   that fails never falls back to the subscription; a live test checks that.
   Usage is billed to the key's account. See `docs/tui.md`.
   - The models list is cached per sign-in.
-  - Existing fleet workflows that use Claude ask for trust once more after
-    upgrading, because the recorded sign-in is now part of what is trusted.
-    This is intended.
+  - Existing fleet workflows with a Claude profile ask for trust once more
+    after upgrading, because the recorded sign-in is now part of what is
+    trusted. This is intended. Only those re-prompt: a workflow with no
+    Claude profile keeps its trust.
 - `octet fleet` runs a multi-step workflow across providers on a git work tree,
   headless: research ⇄ research review → plan ⇄ plan review → implement → test
   → final review, looping back after each rejection until the final reviewer

@@ -42,8 +42,8 @@ impl Host for FakeHost {
     fn resolve_binary(&self, engine: &str, _: Option<&Path>) -> Option<PathBuf> {
         Some(PathBuf::from(format!("/bin/{engine}")))
     }
-    fn default_claude_auth(&self) -> String {
-        "subscription".into()
+    fn default_claude_auth(&self) -> Result<String, String> {
+        Ok("subscription".into())
     }
 }
 

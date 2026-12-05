@@ -309,7 +309,7 @@ pub fn admit(record: &WorktreeRecord, driving: &str) -> Result<(), OwnershipErro
 }
 
 /// One live process, as the platform lists it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ProcessInfo {
     /// The process ID.
     pub pid: u32,
@@ -325,6 +325,22 @@ pub struct ProcessInfo {
     pub command: String,
     /// It has exited and waits to be reaped (a zombie): it runs nothing.
     pub exited: bool,
+}
+
+/// Shows `command` only by its length: on macOS it comes from `ps -E`, so
+/// it can hold a key-mode child's environment, key included.
+impl std::fmt::Debug for ProcessInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProcessInfo")
+            .field("pid", &self.pid)
+            .field("ppid", &self.ppid)
+            .field("pgid", &self.pgid)
+            .field("start", &self.start)
+            .field("marker", &self.marker)
+            .field("command", &format_args!("<{} bytes>", self.command.len()))
+            .field("exited", &self.exited)
+            .finish()
+    }
 }
 
 /// Lists every process the platform shows, with its environment marker where readable.
@@ -1180,6 +1196,16 @@ mod tests {
             command: format!("cmd-{pid}"),
             exited: false,
         }
+    }
+
+    #[test]
+    fn a_process_debug_never_shows_its_command() {
+        let mut process = info(7, 1, 7, Some("a1"));
+        process.command = "claude VAR=sk-ant-usr-0123456789abcdefghijklmnopqrstuvwxyz".into();
+        let shown = format!("{process:?}");
+        assert!(!shown.contains("sk-ant"), "{shown}");
+        assert!(shown.contains("command: <58 bytes>"), "{shown}");
+        assert!(shown.contains("pid: 7") && shown.contains(r#"marker: Some("a1")"#));
     }
 
     /// Made-up PIDs above every system's largest (Linux's `PID_MAX_LIMIT`

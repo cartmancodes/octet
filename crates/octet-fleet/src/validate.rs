@@ -37,7 +37,12 @@ pub trait Host {
 
     /// How Claude is signed in to when a profile does not say: `key` or
     /// `subscription`. Read once, when the run starts.
-    fn default_claude_auth(&self) -> String;
+    ///
+    /// # Errors
+    ///
+    /// Why the default cannot be read, naming where it is kept but never
+    /// what that holds.
+    fn default_claude_auth(&self) -> Result<String, String>;
 }
 
 /// The real host: `octet_core`'s engines and the process's `PATH`. A
@@ -110,17 +115,23 @@ impl Host for CoreHost {
         search(std::env::split_paths(&path), &wanted)
     }
 
-    /// The settings' `claude_auth`. With no data directory, no settings file,
-    /// or settings that cannot be read, the subscription: the same as the
-    /// CLI, where no settings mean no key.
-    fn default_claude_auth(&self) -> String {
-        self.data_dir
-            .as_deref()
-            .and_then(|dir| auth::settings::load(dir).ok())
-            .map(|settings| settings.claude_auth)
-            .unwrap_or_default()
-            .label()
-            .to_owned()
+    /// The settings' `claude_auth`. With no data directory or no settings
+    /// file, the subscription: the same as the CLI, where no settings mean
+    /// no key. Settings that cannot be read are an error, as in the CLI,
+    /// never a quiet subscription.
+    fn default_claude_auth(&self) -> Result<String, String> {
+        let Some(dir) = self.data_dir.as_deref() else {
+            return Ok(Auth::default().label().to_owned());
+        };
+        // The path alone: the loader's own text could quote the file.
+        auth::settings::load(dir)
+            .map(|settings| settings.claude_auth.label().to_owned())
+            .map_err(|_| {
+                format!(
+                    "Claude's default sign-in could not be read from {}",
+                    dir.join(auth::settings::FILE).display()
+                )
+            })
     }
 }
 
@@ -233,8 +244,10 @@ pub struct ResolvedProfile {
     pub approval_timeout_secs: u64,
     /// How Claude is signed in to, `key` or `subscription`: set for a Claude
     /// profile, fixed when the run starts, and `None` for any other engine.
-    /// Run state written before this existed has none.
-    #[serde(default)]
+    /// Run state written before this existed has none. `None` is left out of
+    /// the JSON, so another engine's profile serializes as it did before
+    /// this existed, and its workflow's trust hash is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<String>,
 }
 
@@ -699,10 +712,10 @@ fn resolve_auth(
             Some(auth) => Some(auth.label().to_owned()),
             None => refuse("auth must be key or subscription"),
         },
-        None if is_claude => {
-            let default = host.default_claude_auth();
-            Some(Auth::parse(&default).unwrap_or_default().label().to_owned())
-        }
+        None if is_claude => match host.default_claude_auth() {
+            Ok(default) => Some(Auth::parse(&default).unwrap_or_default().label().to_owned()),
+            Err(reason) => refuse(&reason),
+        },
         None => None,
     }
 }
@@ -1119,8 +1132,8 @@ mod tests {
         fn resolve_binary(&self, engine: &str, _given: Option<&Path>) -> Option<PathBuf> {
             Some(PathBuf::from(format!("/bin/{engine}")))
         }
-        fn default_claude_auth(&self) -> String {
-            "subscription".into()
+        fn default_claude_auth(&self) -> Result<String, String> {
+            Ok("subscription".into())
         }
     }
 
@@ -1135,8 +1148,8 @@ mod tests {
         fn resolve_binary(&self, _: &str, _: Option<&Path>) -> Option<PathBuf> {
             None
         }
-        fn default_claude_auth(&self) -> String {
-            "subscription".into()
+        fn default_claude_auth(&self) -> Result<String, String> {
+            Ok("subscription".into())
         }
     }
 
@@ -1501,8 +1514,8 @@ steps:
         fn resolve_binary(&self, engine: &str, given: Option<&Path>) -> Option<PathBuf> {
             FakeHost.resolve_binary(engine, given)
         }
-        fn default_claude_auth(&self) -> String {
-            "key".into()
+        fn default_claude_auth(&self) -> Result<String, String> {
+            Ok("key".into())
         }
     }
 
@@ -1609,15 +1622,85 @@ steps:
         std::fs::create_dir_all(data.path()).unwrap();
         let host = CoreHost::default().with_data_dir(data.path());
         // No settings file: no key was ever chosen.
-        assert_eq!(host.default_claude_auth(), "subscription");
+        assert_eq!(host.default_claude_auth().as_deref(), Ok("subscription"));
         let mut settings = auth::settings::Settings::default();
         settings.claude_auth = Auth::Key;
         auth::settings::save(data.path(), &settings).unwrap();
-        assert_eq!(host.default_claude_auth(), "key");
-        // Settings that cannot be read fall back, as the CLI does.
-        std::fs::write(data.path().join(auth::settings::FILE), "{ not json").unwrap();
-        assert_eq!(host.default_claude_auth(), "subscription");
-        assert_eq!(CoreHost::default().default_claude_auth(), "subscription");
+        assert_eq!(host.default_claude_auth().as_deref(), Ok("key"));
+        // Settings that cannot be read are an error naming the file, as in
+        // the CLI; never a quiet subscription, and never the file's text.
+        let file = data.path().join(auth::settings::FILE);
+        std::fs::write(&file, r#"{"claude_auth":"sekrit-text"}"#).unwrap();
+        let error = host.default_claude_auth().unwrap_err();
+        assert!(error.contains(&file.display().to_string()), "{error}");
+        assert!(!error.contains("sekrit"), "{error}");
+        assert_eq!(
+            CoreHost::default().default_claude_auth().as_deref(),
+            Ok("subscription")
+        );
+    }
+
+    #[test]
+    fn corrupt_settings_fail_validation_of_a_claude_profile() {
+        /// The fake host, with the real host's reading of the settings.
+        struct Corrupt(CoreHost);
+        impl Host for Corrupt {
+            fn engine_known(&self, engine: &str) -> bool {
+                FakeHost.engine_known(engine)
+            }
+            fn check_effort(&self, engine: &str, effort: &str) -> Result<(), String> {
+                FakeHost.check_effort(engine, effort)
+            }
+            fn resolve_binary(&self, engine: &str, given: Option<&Path>) -> Option<PathBuf> {
+                FakeHost.resolve_binary(engine, given)
+            }
+            fn default_claude_auth(&self) -> Result<String, String> {
+                self.0.default_claude_auth()
+            }
+        }
+        let data = octet_testkit::TempDir::new("octet-fleet-host-corrupt");
+        std::fs::create_dir_all(data.path()).unwrap();
+        let file = data.path().join(auth::settings::FILE);
+        std::fs::write(&file, "{ not json").unwrap();
+        let host = Corrupt(CoreHost::default().with_data_dir(data.path()));
+        let yaml = format!("{PREAMBLE}{MINIMAL_STEPS}");
+        let found = validate(&parse(&yaml).unwrap(), &host).unwrap_err();
+        let reason = format!(
+            "Claude's default sign-in could not be read from {}",
+            file.display()
+        );
+        assert!(
+            found.iter().any(|e| matches!(
+                e,
+                ValidationError::BadAuth { profile, reason: given }
+                    if profile == "p" && *given == reason
+            )),
+            "{found:?}"
+        );
+        // A profile that names its sign-in never reads the default.
+        let yaml = with_profiles("{ engine: claude, auth: key }", "{ engine: codex }");
+        assert!(validate(&parse(&yaml).unwrap(), &host).is_ok());
+    }
+
+    #[test]
+    fn another_engines_profile_has_no_auth_in_its_json() {
+        let yaml = format!("{PREAMBLE}{MINIMAL_STEPS}");
+        let resolved = validate(&parse(&yaml).unwrap(), &KeyDefault).unwrap();
+        let codex = &resolved.steps[index(&resolved, "review")].profile;
+        assert_eq!(codex.auth, None);
+        // The JSON is exactly what it was before `auth` existed.
+        let json = serde_json::to_string(codex).unwrap();
+        assert_eq!(
+            json,
+            r#"{"engine":"codex","binary":"/bin/codex","model":null,"effort":null,"mode":"ask","approval_timeout_secs":"#
+                .to_owned()
+                + &codex.approval_timeout_secs.to_string()
+                + "}"
+        );
+        // A Claude profile's JSON names its sign-in.
+        let claude = &resolved.steps[index(&resolved, "research")].profile;
+        let json = serde_json::to_string(claude).unwrap();
+        assert!(json.ends_with(r#","auth":"key"}"#), "{json}");
     }
 
     #[test]

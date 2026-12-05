@@ -1496,8 +1496,8 @@ mod tests {
             fn resolve_binary(&self, engine: &str, _: Option<&Path>) -> Option<PathBuf> {
                 Some(PathBuf::from(format!("/bin/{engine}")))
             }
-            fn default_claude_auth(&self) -> String {
-                "subscription".into()
+            fn default_claude_auth(&self) -> Result<String, String> {
+                Ok("subscription".into())
             }
         }
         assert_eq!(visible("/bin/cl\u{200b}aude"), "/bin/cl\\u{200b}aude");

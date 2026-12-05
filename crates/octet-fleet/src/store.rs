@@ -800,9 +800,9 @@ mod tests {
         assert_eq!(at(1, 0xab), "f0000000001-00ab");
     }
 
-    #[tokio::test]
-    async fn the_workflow_hash_is_gits() {
-        let repo = TempDir::new("octet-fleet-store-git");
+    /// An empty git repository, made with no inherited git settings.
+    fn git_repo(prefix: &str) -> TempDir {
+        let repo = TempDir::new(prefix);
         std::fs::create_dir_all(repo.path()).expect("repo dir");
         let mut init = std::process::Command::new("git");
         init.args(["init", "--quiet"])
@@ -813,6 +813,61 @@ mod tests {
             init.env_remove(name);
         }
         assert!(init.status().expect("git").success());
+        repo
+    }
+
+    /// The trust hash of the shipped workflow's text `yaml`, validated on a
+    /// host whose default Claude sign-in is `auth`, as `octet fleet` hashes
+    /// it: the resolved workflow's JSON.
+    async fn hash_with_default(repo: &Path, yaml: &str, auth: &'static str) -> (String, String) {
+        struct Host(&'static str);
+        impl crate::validate::Host for Host {
+            fn engine_known(&self, _: &str) -> bool {
+                true
+            }
+            fn check_effort(&self, _: &str, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn resolve_binary(&self, engine: &str, _: Option<&Path>) -> Option<PathBuf> {
+                Some(PathBuf::from(format!("/bin/{engine}")))
+            }
+            fn default_claude_auth(&self) -> Result<String, String> {
+                Ok(self.0.to_owned())
+            }
+        }
+        let workflow = crate::definition::parse(yaml).expect("workflow");
+        let resolved = crate::validate::validate(&workflow, &Host(auth)).expect("valid");
+        let json = serde_json::to_vec(&resolved).expect("json");
+        let hash = workflow_hash(repo, &json).await.expect("hash");
+        (hash, String::from_utf8(json).expect("utf-8"))
+    }
+
+    #[tokio::test]
+    async fn only_a_claude_workflows_trust_hash_holds_its_sign_in() {
+        let repo = git_repo("octet-fleet-store-auth-hash");
+        let shipped = include_str!("../../../docs/fleet/research-plan-build.yaml");
+        // Claude profiles without `auth` take the default: the two resolved
+        // workflows differ only in it, and hash differently.
+        let (key, key_json) = hash_with_default(repo.path(), shipped, "key").await;
+        let (sub, sub_json) = hash_with_default(repo.path(), shipped, "subscription").await;
+        assert_eq!(
+            key_json.replace(r#""auth":"key""#, r#""auth":"subscription""#),
+            sub_json
+        );
+        assert_ne!(key, sub);
+        // With no Claude profile, nothing records a sign-in: the JSON has no
+        // `auth` at all, as before it existed, and the default changes nothing.
+        let others = shipped.replace("engine: claude", "engine: codex");
+        assert!(!others.contains("engine: claude"));
+        let (key, key_json) = hash_with_default(repo.path(), &others, "key").await;
+        let (sub, _) = hash_with_default(repo.path(), &others, "subscription").await;
+        assert!(!key_json.contains(r#""auth""#), "{key_json}");
+        assert_eq!(key, sub);
+    }
+
+    #[tokio::test]
+    async fn the_workflow_hash_is_gits() {
+        let repo = git_repo("octet-fleet-store-git");
 
         let json = serde_json::to_vec(&run_file().workflow).expect("json");
         let ours = workflow_hash(repo.path(), &json).await.expect("hash");
