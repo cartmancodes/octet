@@ -31,7 +31,7 @@ const MAC_NOT_FOUND: i32 = 44;
 const MAC_INTERACTION: [i32; 2] = [36, 51];
 
 /// Why the key could not be read, written or cleared.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StoreError {
     /// This machine has no keychain Octet can use.
     Unavailable,
@@ -390,7 +390,7 @@ struct FileStore {
 
 impl FileStore {
     fn path(&self) -> PathBuf {
-        self.dir.join(FILE)
+        key_file(&self.dir)
     }
 }
 
@@ -453,16 +453,19 @@ pub fn open(kind: StoreKind, data_dir: &Path) -> Box<dyn KeyStore> {
     }
 }
 
-/// The keychain if there is one to use, else the file store.
-pub fn pick(data_dir: &Path) -> Box<dyn KeyStore> {
-    open(
-        if keychain_available() {
-            StoreKind::Keychain
-        } else {
-            StoreKind::File
-        },
-        data_dir,
-    )
+/// The keychain if this machine has one, else the file store. A keychain that
+/// is there but locked or refusing is an error, never a reason to use the file.
+///
+/// # Errors
+///
+/// When a keychain service exists but cannot be used; the text says why.
+pub fn pick(data_dir: &Path) -> Result<Box<dyn KeyStore>, StoreError> {
+    let kind = if keychain_available()? {
+        StoreKind::Keychain
+    } else {
+        StoreKind::File
+    };
+    Ok(open(kind, data_dir))
 }
 
 /// The Linux call that asks whether a Secret Service answers. It looks up
@@ -476,30 +479,63 @@ fn linux_probe() -> ToolCall {
     }
 }
 
-/// Whether the probe found a Secret Service: it found nothing, quietly. A
-/// missing `secret-tool`, a D-Bus complaint or anything else is a no.
+/// What asking for a keychain service found, when it was not an error.
 #[cfg(any(target_os = "linux", test))]
-fn probe_available(done: &Result<Done, StoreError>) -> bool {
-    done.as_ref().is_ok_and(|done| {
-        done.status == 1 && done.stdout.trim().is_empty() && done.stderr.trim().is_empty()
-    })
+#[derive(Debug, PartialEq, Eq)]
+enum Probe {
+    /// A service answered.
+    Available,
+    /// There is no service to ask: no `secret-tool`, or no Secret Service on D-Bus.
+    NoService,
+}
+
+/// What the probe means. It found nothing, quietly: a service answered. A
+/// missing `secret-tool`, or D-Bus saying nothing provides the service, is no
+/// keychain. Anything else is a service that is there and cannot be used.
+#[cfg(any(target_os = "linux", test))]
+fn probe_outcome(done: &Result<Done, StoreError>) -> Result<Probe, StoreError> {
+    match done {
+        Err(StoreError::Unavailable) => Ok(Probe::NoService),
+        Err(error) => Err(error.clone()),
+        Ok(done) if done.status == 0 => Ok(Probe::Available),
+        Ok(done)
+            if done.status == 1
+                && done.stdout.trim().is_empty()
+                && done.stderr.trim().is_empty() =>
+        {
+            Ok(Probe::Available)
+        }
+        Ok(done) => match classify(SECRET_TOOL, done.status, &done.stderr) {
+            StoreError::Unavailable => Ok(Probe::NoService),
+            error => Err(error),
+        },
+    }
 }
 
 /// Whether the keychain can be used: on macOS always; on Linux when
 /// `secret-tool` is installed and a Secret Service answers it; elsewhere never.
-pub fn keychain_available() -> bool {
+///
+/// # Errors
+///
+/// On Linux, when a Secret Service exists but is locked or refuses.
+pub fn keychain_available() -> Result<bool, StoreError> {
     #[cfg(target_os = "macos")]
     {
-        true
+        Ok(true)
     }
     #[cfg(target_os = "linux")]
     {
-        probe_available(&run(&linux_probe()))
+        probe_outcome(&run(&linux_probe())).map(|probe| probe == Probe::Available)
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
-        false
+        Ok(false)
     }
+}
+
+/// Where the file store keeps the key inside `data_dir`.
+pub fn key_file(data_dir: &Path) -> PathBuf {
+    data_dir.join(FILE)
 }
 
 #[cfg(test)]
@@ -845,30 +881,78 @@ mod tests {
         );
     }
 
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "the shape of what `run` returns, which is what the probe judges"
+    )]
+    fn finished(status: i32, stdout: &str, stderr: &str) -> Result<Done, StoreError> {
+        Ok(Done {
+            status,
+            stdout: stdout.to_owned(),
+            stderr: stderr.to_owned(),
+            input_sent: true,
+        })
+    }
+
     #[test]
-    fn the_linux_probe_is_judged_by_its_silence() {
-        let done = |status: i32, stdout: &str, stderr: &str| {
-            Ok(Done {
-                status,
-                stdout: stdout.to_owned(),
-                stderr: stderr.to_owned(),
-                input_sent: true,
-            })
-        };
-        assert!(probe_available(&done(1, "", "")));
+    fn a_quiet_probe_finds_a_secret_service() {
+        assert_eq!(probe_outcome(&finished(1, "", "")), Ok(Probe::Available));
+        // Finding something would also prove a service answered.
+        assert_eq!(probe_outcome(&finished(0, "", "")), Ok(Probe::Available));
+    }
+
+    #[test]
+    fn a_probe_with_no_service_to_ask_is_no_keychain() {
+        assert_eq!(
+            probe_outcome(&Err(StoreError::Unavailable)),
+            Ok(Probe::NoService),
+            "secret-tool is not installed"
+        );
         for stderr in [
             "Cannot autolaunch D-Bus without X11 $DISPLAY",
             "The name org.freedesktop.secrets was not provided by any .service files",
             "No such secret collection at path: /org/freedesktop/secrets/collection/login",
-            "something unheard of",
         ] {
-            assert!(!probe_available(&done(1, "", stderr)), "{stderr}");
+            assert_eq!(
+                probe_outcome(&finished(1, "", stderr)),
+                Ok(Probe::NoService),
+                "{stderr}"
+            );
         }
-        assert!(!probe_available(&done(0, "", "")), "found something");
-        assert!(!probe_available(&done(0, "secret", "")));
-        assert!(!probe_available(&done(1, "output", "")));
-        assert!(!probe_available(&done(2, "", "")));
-        assert!(!probe_available(&Err(StoreError::Unavailable)));
-        assert!(!probe_available(&Err(StoreError::Failed("x".to_owned()))));
+    }
+
+    #[test]
+    fn a_probe_that_fails_any_other_way_is_an_error_not_a_fallback() {
+        let locked = probe_outcome(&finished(1, "", "User interaction is not allowed."));
+        assert!(matches!(locked, Err(StoreError::Locked(_))), "{locked:?}");
+        let refused = probe_outcome(&finished(1, "", "secret-tool: Access denied\nmore"));
+        assert_eq!(
+            refused,
+            Err(StoreError::Failed("secret-tool: Access denied".to_owned()))
+        );
+        assert!(matches!(
+            probe_outcome(&finished(2, "", "")),
+            Err(StoreError::Failed(_))
+        ));
+        assert!(matches!(
+            probe_outcome(&finished(1, "output", "")),
+            Err(StoreError::Failed(_))
+        ));
+        let spawn = StoreError::Failed("Could not run secret-tool: busy".to_owned());
+        assert_eq!(
+            probe_outcome(&Err(spawn)),
+            Err(StoreError::Failed(
+                "Could not run secret-tool: busy".to_owned()
+            ))
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_always_has_a_keychain_and_pick_never_runs_a_tool() {
+        assert_eq!(keychain_available(), Ok(true));
+        let dir = TempDir::new("octet-store-pick");
+        let store = pick(dir.path()).unwrap();
+        assert_eq!(store.kind(), StoreKind::Keychain);
     }
 }
