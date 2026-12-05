@@ -1,6 +1,6 @@
 //! Interactive vendor driver. A single owner correlates wire events while
 //! cancellation and shutdown use independent watch channels.
-use crate::auth::Auth;
+use crate::auth::{Auth, Secret};
 use octet_proc::ProcessConfig;
 use serde_json::Value;
 use std::{collections::VecDeque, ffi::OsString, path::PathBuf, time::Duration};
@@ -13,6 +13,7 @@ mod acp;
 mod activity;
 mod antigravity;
 mod claude;
+mod claude_auth;
 mod claude_settings;
 mod codex;
 mod demo;
@@ -27,6 +28,12 @@ pub use antigravity::{
     antigravity_stray_reply, antigravity_trust, antigravity_trusted, antigravity_workspace_config,
 };
 pub use claude::claude_stray_reply;
+/// The names of the variables key mode sets and removes, and the function
+/// that builds them from a key, for code elsewhere to use without spelling
+/// the names.
+pub mod claude_vars {
+    pub use super::claude_auth::{API_KEY_VAR, HEADERS_VAR, OAUTH_VAR, TOKEN_VAR, key_env};
+}
 pub use codex::codex_stray_reply;
 pub use image::{
     IMAGE_LIMIT, IMAGES_PER_PROMPT, ImageAttachment, ImageError, check_inline, encoded_len,
@@ -210,7 +217,7 @@ pub fn launch_env(config: &Config) -> Vec<(OsString, OsString)> {
 }
 
 /// What a provider's `prepare` step leaves for the driver.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Default, PartialEq, Eq)]
 pub struct Prepared {
     /// Notices to show before the session starts, in order.
     pub notices: Vec<String>,
@@ -220,6 +227,28 @@ pub struct Prepared {
     /// What the provider checked in the workspace before the launch
     /// (Antigravity: the fingerprint of its `.agents` configuration).
     pub workspace: Option<String>,
+    /// Variables to set on the CLI, after [`launch_env`]'s (Claude's key mode).
+    pub env: Vec<(OsString, OsString)>,
+    /// Inherited variables to remove from the CLI's environment.
+    pub env_remove: Vec<OsString>,
+    /// The key behind `env`, kept so the session can hide it from anything it
+    /// shows; it prints redacted.
+    pub secret: Option<Secret>,
+}
+
+/// Prints the names in `env` but never their values, which may be a key.
+impl std::fmt::Debug for Prepared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<&OsString> = self.env.iter().map(|(name, _)| name).collect();
+        f.debug_struct("Prepared")
+            .field("notices", &self.notices)
+            .field("scratch", &self.scratch)
+            .field("workspace", &self.workspace)
+            .field("env", &names)
+            .field("env_remove", &self.env_remove)
+            .field("secret", &self.secret)
+            .finish()
+    }
 }
 
 /// What runs before `config`'s vendor CLI starts: the driver calls it (a

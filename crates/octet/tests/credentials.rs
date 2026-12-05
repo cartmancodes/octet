@@ -26,10 +26,21 @@ const SECRET_SUFFIXES: [&str; 4] = ["API_KEY", "OAUTH_TOKEN", "SESSION_KEY", "AU
 /// The only files that may hold a marker or a secret name: each repo-relative
 /// path (with `/` separators) maps to the markers and names it may contain.
 /// Anything else in those files is still a violation.
-const ALLOWED: &[(&str, &[&str])] = &[(
-    "crates/octet-engine/src/auth/store.rs",
-    &["find-generic-password"],
-)];
+const ALLOWED: &[(&str, &[&str])] = &[
+    (
+        "crates/octet-engine/src/auth/store.rs",
+        &["find-generic-password"],
+    ),
+    (
+        "crates/octet-engine/src/live/claude_auth.rs",
+        &[
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_API_KEY",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "ANTHROPIC_CUSTOM_HEADERS",
+        ],
+    ),
+];
 
 /// A name ending in a secret suffix, anywhere on the line: in a literal
 /// (`.env(`, `set_var(`, an env list, a call rustfmt split across lines, a

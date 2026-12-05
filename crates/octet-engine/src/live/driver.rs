@@ -66,18 +66,25 @@ pub(super) async fn run<P: Protocol>(
         notices,
         scratch,
         workspace,
+        env,
+        env_remove,
+        secret: _,
     } = prepare(&config)?;
     // Declared before the process, so it is dropped after it: the folder goes
     // once the CLI has stopped, and when the spawn fails.
     let _scratch = Scratch(scratch);
-    let process = Process::spawn(&vendor_process(
+    let mut child_env = launch_env(&config);
+    child_env.extend(env);
+    let mut command = vendor_process(
         engine,
         config.binary.clone(),
         P::launch_args(&config),
-        launch_env(&config),
+        child_env,
         config.cwd.clone(),
-    ))
-    .map_err(|e| format!("Cannot start {engine}: {e}. Install the CLI and sign in first."))?;
+    );
+    command.env_remove = env_remove;
+    let process = Process::spawn(&command)
+        .map_err(|e| format!("Cannot start {engine}: {e}. Install the CLI and sign in first."))?;
     let mut driver = Driver {
         core: Core::new::<P>(config, limits, process, events),
         protocol: P::default(),

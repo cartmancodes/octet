@@ -47,7 +47,7 @@ pub(super) const PROVIDER: Provider = Provider {
     own_model_words: &[],
     launch_args: <ClaudeProtocol as Protocol>::launch_args,
     launch_env: super::no_env,
-    prepare: super::no_prepare,
+    prepare: super::claude_auth::prepare,
     start,
 };
 

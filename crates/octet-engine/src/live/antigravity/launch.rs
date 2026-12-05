@@ -130,6 +130,7 @@ pub fn antigravity_prepare(
         notices,
         scratch,
         workspace,
+        ..Prepared::default()
     })
 }
 
