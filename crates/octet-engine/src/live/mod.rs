@@ -116,6 +116,11 @@ pub(crate) fn deadline_after(d: Duration) -> tokio::time::Instant {
     now.checked_add(d).unwrap_or_else(|| now + ABOUT_NEVER)
 }
 
+/// What marks a cut in a text: where [`short`] ended it, or where a stderr
+/// tail starts mid-line. Key mode's mask treats it as a cut (a key's start
+/// may end just before it, a key's end start just after it).
+pub(crate) const CUT_MARK: &str = "…";
+
 /// `text` cut to 256 bytes, for vendor strings that should be short (a
 /// status, a method name) but come from an untrusted pipe.
 pub(crate) fn short(text: &str) -> String {
@@ -123,7 +128,7 @@ pub(crate) fn short(text: &str) -> String {
     if text.len() <= SHORT {
         text.to_owned()
     } else {
-        format!("{}…", &text[..text.floor_char_boundary(SHORT)])
+        format!("{}{CUT_MARK}", &text[..text.floor_char_boundary(SHORT)])
     }
 }
 
@@ -210,6 +215,9 @@ pub(crate) struct Channels {
     pub(crate) stopping: watch::Receiver<bool>,
     /// Events to the interface.
     pub(crate) events: mpsc::Sender<Event>,
+    /// The key the session masks, once its `prepare` step has one, so a
+    /// driver that panics is reported masked too.
+    pub(crate) key: std::sync::Arc<std::sync::OnceLock<Secret>>,
 }
 
 /// The arguments Octet launches `config`'s vendor CLI with: the one
@@ -1197,18 +1205,20 @@ pub fn spawn_with_limits(
         turns: std::sync::Arc::default(),
     };
     let task = tokio::spawn(async move {
+        let key = std::sync::Arc::new(std::sync::OnceLock::new());
         let channels = Channels {
             commands: rx,
             cancel,
             stopping,
             events: events.clone(),
+            key: std::sync::Arc::clone(&key),
         };
         // The driver runs as its own task, so a bug that panics in it still
         // ends the session with an error and `Stopped`.
         let driver = tokio::spawn((config.engine.provider().start)(config, limits, channels));
         let result = driver
             .await
-            .unwrap_or_else(|failure| Err(format!("The session's driver failed: {failure}")));
+            .unwrap_or_else(|failure| Err(driver_failed(&failure, key.get())));
         if let Err(error) = result {
             // After the driver stops, bounded waiting can deliver the final error.
             let _ = timeout(FINAL_WAIT, events.send(Event::Error(error))).await;
@@ -1218,9 +1228,42 @@ pub fn spawn_with_limits(
     (handle, output, task)
 }
 
+/// What the session says when its driver panicked: the panic's text, with
+/// the session's `key` masked in it.
+fn driver_failed(failure: &dyn std::fmt::Display, key: Option<&Secret>) -> String {
+    let text = format!("The session's driver failed: {failure}");
+    match key {
+        Some(key) => redact::Redactor::new(key).line(&text),
+        None => text,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn a_driver_panic_is_masked() {
+        const KEY: &str = "sk-ant-usr-0123456789abcdefghijklmnopqrstuvwxyz";
+        let key = crate::auth::check_key(KEY).unwrap();
+        // A panic whose text holds the key whole, and cut by `short`.
+        let cut = short(&format!("{}{}", "a".repeat(256 - 20), KEY));
+        assert!(cut.ends_with(&format!("{}{CUT_MARK}", &KEY[..20])));
+        for text in [format!("bad value {KEY} here"), cut] {
+            // Unwound without the panic hook, so the test prints nothing.
+            let failure = tokio::spawn(async move { std::panic::resume_unwind(Box::new(text)) })
+                .await
+                .unwrap_err();
+            let shown = driver_failed(&failure, Some(&key));
+            assert!(shown.starts_with("The session's driver failed: "));
+            assert!(shown.contains("sk-ant-usr…wxyz"), "masked");
+            assert!(!shown.contains(&KEY[10..20]), "nothing hidden shows");
+        }
+        // Without a key there is nothing to mask.
+        let failure = tokio::spawn(async { std::panic::resume_unwind(Box::new("plain")) })
+            .await
+            .unwrap_err();
+        assert!(driver_failed(&failure, None).contains("plain"));
+    }
     #[test]
     fn every_vendor_but_the_demo_forks() {
         for engine in [Engine::CODEX, Engine::CLAUDE, Engine::OPENCODE] {

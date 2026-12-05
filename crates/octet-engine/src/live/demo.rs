@@ -49,6 +49,7 @@ fn start(config: Config, _limits: Limits, channels: Channels) -> BoxFuture<Resul
             cancel,
             stopping,
             events,
+            key: _,
         } = channels;
         demo(
             config.mode,

@@ -4,7 +4,8 @@
 //! the key; the session passes everything it emits through one
 //! [`Redactor`], so the key reaches no journal, hub or phone.
 use super::{
-    ApprovalSummary, Event, HookOutcome, ModelInfo, Outcome, PREVIEW_CUT, SkillInfo, ToolCall,
+    ApprovalSummary, CUT_MARK, Event, HookOutcome, ModelInfo, Outcome, PREVIEW_CUT, SkillInfo,
+    ToolCall,
 };
 use crate::auth::Secret;
 use std::path::PathBuf;
@@ -12,6 +13,10 @@ use std::path::PathBuf;
 /// The shortest start of the key, cut off by a text's end, that is masked:
 /// shorter ones show at most one character the redacted form hides.
 const CUT_SHOWN: usize = 12;
+/// The shortest end of the key, its start cut off just before it, that is
+/// masked: the redacted form shows the last four characters, so shorter
+/// ones show at most one it hides.
+const CUT_TAIL_SHOWN: usize = 6;
 
 /// Masks one key in a session's output. Streamed text may split the key
 /// across deltas, so the end of the text seen so far that could begin the
@@ -53,29 +58,60 @@ impl Redactor {
         text
     }
 
-    /// The text held back, released: it was not the key.
+    /// The text held back, released: it was not the key, or the text ended
+    /// inside it. A start long enough to show what the redacted form hides
+    /// comes out as the redacted form.
     pub(crate) fn flush(&mut self) -> String {
-        std::mem::take(&mut self.pending)
+        let held = std::mem::take(&mut self.pending);
+        if held.len() >= CUT_SHOWN {
+            self.redacted.clone()
+        } else {
+            held
+        }
     }
 
-    /// `text` with every whole occurrence of the key masked, and the start
-    /// of one that a cut ended: at least [`CUT_SHOWN`] characters of it just
-    /// before the text's end or `limited`'s cut marker.
+    /// `text` with every whole occurrence of the key masked, the start of
+    /// one that a cut ended (at least [`CUT_SHOWN`] characters of it just
+    /// before the text's end, `limited`'s cut marker or [`CUT_MARK`]), and
+    /// the end of one whose start a cut dropped (at least [`CUT_TAIL_SHOWN`]
+    /// characters just after [`CUT_MARK`]).
     pub(crate) fn line(&self, text: &str) -> String {
         let mut text = self.whole(text);
-        let ends: Vec<usize> = text
+        let mut cuts: Vec<(usize, usize)> = text
             .match_indices(PREVIEW_CUT)
-            .map(|(at, _)| at)
-            .chain([text.len()])
+            .chain(text.match_indices(CUT_MARK))
+            .map(|(at, mark)| (at, mark.len()))
+            .chain([(text.len(), 0)])
             .collect();
+        cuts.sort_unstable();
         // From the last, so the earlier positions still hold.
-        for end in ends.into_iter().rev() {
-            let start = self.held_back(&text[..end]);
+        for (at, mark) in cuts.into_iter().rev() {
+            if mark == CUT_MARK.len() {
+                let after = at + mark;
+                let end = self.cut_tail(&text[after..]);
+                if end >= CUT_TAIL_SHOWN {
+                    text.replace_range(after..after + end, &self.redacted);
+                }
+            }
+            let start = self.held_back(&text[..at]);
             if start >= CUT_SHOWN {
-                text.replace_range(end - start..end, &self.redacted);
+                text.replace_range(at - start..at, &self.redacted);
             }
         }
         text
+    }
+
+    /// The length of the longest start of `text` that is a proper end of
+    /// the key: what may be the key's end, its start cut off before it.
+    fn cut_tail(&self, text: &str) -> usize {
+        let key = self.key.expose();
+        (1..key.len().min(text.len() + 1))
+            .rev()
+            .find(|&len| {
+                let from = key.len() - len;
+                key.is_char_boundary(from) && text.starts_with(&key[from..])
+            })
+            .unwrap_or(0)
     }
 
     /// `text` with every whole occurrence of the key masked.
@@ -116,7 +152,8 @@ impl Redactor {
     /// [`Redactor::line`] for an owned text, which it keeps when nothing in
     /// it could be the key or its cut start.
     fn string(&self, text: String) -> String {
-        if text.contains(&self.key.expose()[..CUT_SHOWN]) {
+        let key = self.key.expose();
+        if text.contains(&key[..CUT_SHOWN]) || text.contains(&key[key.len() - CUT_TAIL_SHOWN..]) {
             self.line(&text)
         } else {
             text
@@ -287,6 +324,72 @@ mod tests {
         );
         // A start too short to show anything hidden stays.
         assert_eq!(redactor.line("x sk-ant-usr-"), "x sk-ant-usr-");
+    }
+
+    #[test]
+    fn a_key_cut_by_short_is_masked() {
+        use crate::live::short;
+        let redactor = mask();
+        for kept in 1..KEY.len() {
+            // `short`'s real cut: `kept` characters of the key before its mark.
+            let cut = short(&format!("{}{KEY} after", "a".repeat(256 - kept)));
+            assert!(
+                cut.ends_with(&format!("{}{CUT_MARK}", &KEY[..kept])),
+                "{kept}"
+            );
+            let shown = redactor.line(&format!("Claude reports: {cut} (status)"));
+            assert!(!leaks(&shown), "{kept} kept");
+            if kept >= CUT_SHOWN {
+                assert!(
+                    shown.contains(&format!("{SHOWN}{CUT_MARK} (status)")),
+                    "{shown}"
+                );
+            }
+            // As an event's field, which goes through the same check.
+            let mut redactor = mask();
+            let shown = format!("{:?}", redactor.event(Event::Notice(cut)));
+            assert!(!leaks(&shown), "{kept} kept");
+        }
+        // The redacted form's own mark is no cut to mask again.
+        assert_eq!(redactor.line(SHOWN), SHOWN);
+        assert_eq!(
+            redactor.line(&format!("a {SHOWN} b")),
+            format!("a {SHOWN} b")
+        );
+    }
+
+    #[test]
+    fn a_key_whose_start_a_cut_dropped_is_masked() {
+        let redactor = mask();
+        for kept in CUT_TAIL_SHOWN..KEY.len() {
+            let text = format!("stderr: {CUT_MARK}{} rest", &KEY[KEY.len() - kept..]);
+            let shown = redactor.line(&text);
+            assert_eq!(shown, format!("stderr: {CUT_MARK}{SHOWN} rest"), "{kept}");
+            let mut redactor = mask();
+            let shown = format!("{:?}", redactor.event(Event::Error(text)));
+            assert!(!leaks(&shown), "{kept} kept");
+        }
+        // A shorter end shows nothing the redacted form hides; it stays.
+        let short_end = format!("{CUT_MARK}{}", &KEY[KEY.len() - 5..]);
+        assert_eq!(redactor.line(&short_end), short_end);
+    }
+
+    #[test]
+    fn a_flush_never_releases_a_long_start_of_the_key() {
+        let mut redactor = mask();
+        // The text ends inside the key: what is held is the key's start.
+        assert_eq!(redactor.text(format!("x {}", &KEY[..30])), "x ");
+        assert_eq!(redactor.flush(), SHOWN);
+        // And before another event.
+        assert_eq!(redactor.text(KEY[..CUT_SHOWN].to_owned()), "");
+        let events = redactor.event(Event::Notice("next".into()));
+        assert!(
+            matches!(&events[..], [Event::Text(held), Event::Notice(_)] if held == SHOWN),
+            "{events:?}"
+        );
+        // A start too short to show anything hidden is released as it was.
+        assert_eq!(redactor.text(KEY[..CUT_SHOWN - 1].to_owned()), "");
+        assert_eq!(redactor.flush(), KEY[..CUT_SHOWN - 1]);
     }
 
     #[test]

@@ -2,9 +2,9 @@
 //! lives in its own file as a `Protocol`; this loop owns the timers,
 //! approvals and commands, and calls the protocol for the rest.
 use super::{
-    BUSY, Channels, Command, Config, DriverError, Engine, Event, FULL_ACCESS_RECONNECTS, HEADROOM,
-    ImageAttachment, Limits, Mode, NO_TURN, NOT_SENT, Outcome, Prepared, TurnGate, deadline_after,
-    launch_env, prepare,
+    BUSY, CUT_MARK, Channels, Command, Config, DriverError, Engine, Event, FULL_ACCESS_RECONNECTS,
+    HEADROOM, ImageAttachment, Limits, Mode, NO_TURN, NOT_SENT, Outcome, Prepared, TurnGate,
+    deadline_after, launch_env, prepare,
     protocol::{Core, Phase, Protocol},
     redact::Redactor,
     vendor_process,
@@ -59,6 +59,7 @@ pub(super) async fn run<P: Protocol>(
         mut cancel,
         mut stopping,
         events,
+        key,
     } = channels;
     let engine = config.engine;
     if config.fork && !engine.provider().forks {
@@ -72,6 +73,10 @@ pub(super) async fn run<P: Protocol>(
         env_remove,
         secret,
     } = prepare(&config)?;
+    if let Some(secret) = &secret {
+        // Set once, here; a driver that panics later is reported masked.
+        let _ = key.set(secret.clone());
+    }
     // Key mode: the key is masked in the final error too, whose stderr tail
     // could print it.
     let mask = secret.as_ref().map(Redactor::new);
@@ -689,16 +694,22 @@ pub(super) fn with_stderr(error: DriverError, engine: Engine, tail: &[u8]) -> St
         return error.to_string();
     };
     let mut end = &tail[tail.len().saturating_sub(1024)..];
+    // Cut mid-stream with no whole line left: the text starts mid-line, and
+    // says so with the cut mark, which key mode's mask treats as a cut.
+    let mut mid_line = false;
     if end.len() < tail.len() {
         // Cut mid-stream: start at the next whole line.
-        if let Some(newline) = end.iter().position(|byte| *byte == b'\n') {
-            end = &end[newline + 1..];
+        match end.iter().position(|byte| *byte == b'\n') {
+            Some(newline) => end = &end[newline + 1..],
+            None => mid_line = true,
         }
     }
     let text = String::from_utf8_lossy(end);
     let text = text.trim();
     if text.is_empty() {
         error
+    } else if mid_line {
+        format!("{error}\n{engine} stderr: {CUT_MARK}{text}")
     } else {
         format!("{error}\n{engine} stderr: {text}")
     }
@@ -829,6 +840,37 @@ mod tests {
         let command = child_process(&config, Vec::new(), Vec::new(), Vec::new());
         assert!(command.env_remove.is_empty());
         assert!(command.env.iter().all(|(name, _)| name != TOKEN_VAR));
+    }
+    #[test]
+    fn a_stderr_tail_cut_mid_key_is_masked() {
+        use crate::live::redact::Redactor;
+        const KEY: &str = "sk-ant-usr-0123456789abcdefghijklmnopqrstuvwxyz";
+        let mask = Redactor::new(&crate::auth::check_key(KEY).unwrap());
+        // No newline in the last 1024 bytes: the cut lands inside the key,
+        // at every position.
+        for kept in 1..KEY.len() {
+            let mut tail = vec![b'a'; 1500];
+            tail.extend_from_slice(KEY.as_bytes());
+            tail.extend(std::iter::repeat_n(b'z', 1024 - kept));
+            let text = with_stderr("x".into(), Engine::CLAUDE, &tail);
+            assert!(
+                text.starts_with(&format!("x\nclaude stderr: {CUT_MARK}")),
+                "{kept}"
+            );
+            let shown = mask.line(&text);
+            let hidden = &KEY[10..KEY.len() - 4];
+            // No 6 characters of what the redacted form hides show.
+            let leaks =
+                (0..=hidden.len() - 6).any(|start| shown.contains(&hidden[start..start + 6]));
+            assert!(!leaks, "{kept} kept");
+        }
+        // A cut that finds a whole line keeps no mark.
+        let mut tail = vec![b'a'; 1500];
+        tail.extend_from_slice(b"\nlast\n");
+        assert_eq!(
+            with_stderr("x".into(), Engine::CLAUDE, &tail),
+            "x\nclaude stderr: last"
+        );
     }
     #[test]
     fn seconds_read_naturally() {
