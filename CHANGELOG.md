@@ -11,6 +11,20 @@ Claude Code and Codex CLIs.
 
 ### Added
 
+- Claude can sign in with your own Anthropic key instead of the subscription,
+  chosen per session. `octet auth` stores the key (`set-key`, `clear-key`,
+  `set-workspace`), sets the default (`use key|subscription`) and shows it
+  (`status`). `--auth key|subscription` picks it for one `--engine claude` run,
+  `/auth` shows or switches it in the interface, and a fleet profile's `auth:`
+  fixes it when a run starts. The key lives in the OS keychain (an owner-only
+  file only where there is no keychain service), is masked in everything a
+  session journals or sends, and is handed only to the `claude` process. A key
+  that fails never falls back to the subscription; a live test checks that.
+  Usage is billed to the key's account. See `docs/tui.md`.
+  - The models list is cached per sign-in.
+  - Existing fleet workflows that use Claude ask for trust once more after
+    upgrading, because the recorded sign-in is now part of what is trusted.
+    This is intended.
 - `octet fleet` runs a multi-step workflow across providers on a git work tree,
   headless: research ⇄ research review → plan ⇄ plan review → implement → test
   → final review, looping back after each rejection until the final reviewer

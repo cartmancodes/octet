@@ -16,8 +16,9 @@
 
 Octet runs the vendor's own `claude` or `codex` binary, streams its replies
 into one terminal screen, puts every permission request in front of you, and
-keeps a private journal of each session. It never touches the vendors'
-credentials: each CLI uses its own login.
+keeps a private journal of each session. It never reads the vendors' own
+logins. If you choose to sign Claude in with your own API key, Octet keeps that
+key in your OS keychain and hands it only to the `claude` process.
 
 It is a single Rust binary for macOS and Linux, with no browser, server or
 Python runtime. You can switch models and providers mid-session, leave a goal
@@ -240,6 +241,7 @@ octet --engine codex --cwd /path/to/project      # Codex (the default engine)
 | `/image PATH` | Attach an image to the next prompt |
 | `/sessions`, `/resume N` | List this workspace's recent sessions; reopen one |
 | `!cmd`, `!!cmd` | Run a shell command; `!` attaches its output to the next prompt |
+| `/auth [key \| subscription]` | Show or switch how Claude signs in (your own key, or the subscription) |
 | `/remote-control` | Check phone access |
 | `/help`, `/quit` (`/exit`) | Help; save and exit |
 

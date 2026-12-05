@@ -77,7 +77,10 @@ will not be merged.
   use its own login. It must not read, copy, store or forward credential
   files, keychains or tokens. `crates/octet/tests/credentials.rs` fails the
   build if a crate names a vendor credential store or sets a secret-looking
-  environment variable.
+  environment variable. The one exception is a key the owner gives Octet for
+  Claude (`octet auth set-key`). It lives in the OS keychain, only the files the
+  guard's allow-list names may touch it, and it is masked in everything a
+  session journals or sends.
 - **Approvals fail closed.** Octet never answers a vendor's permission request
   by itself. Anything expired, cancelled, too large to show, over the cap of
   eight waiting, or not understood is denied.

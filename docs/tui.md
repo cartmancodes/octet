@@ -19,7 +19,9 @@ make rust-build
 
 `make tui-demo` builds and opens the offline demo. `make tui` opens Codex.
 Vendor modes require the corresponding CLI on PATH and its normal login. Use
-`--binary /absolute/path/to/cli` when needed. Octet does not read credentials.
+`--binary /absolute/path/to/cli` when needed. Octet does not read the vendors'
+logins; the one key it holds is one you give it for Claude (see
+[Sign in to Claude with your own key](#sign-in-to-claude-with-your-own-key)).
 `--model MODEL` selects a model when opening the session. Antigravity's CLI is
 `agy`.
 
@@ -209,7 +211,7 @@ phone apps vary in whether they accept it.
 
 Commands: `/help`, `/model`, `/skills`, `/mode`, `/goal`, `/session`, `/new`, `/reconnect`, `/export [new-path]`, `/copy`,
 `/remote-control`, `/queue`, `/steer`, `/effort`, `/fork`, `/compact`, `/image`, `/sessions`, `/resume`,
-`/trust`, `/quit` (or `/exit`).
+`/auth`, `/trust`, `/quit` (or `/exit`).
 Help (F1) and the command palette (Ctrl+P) scroll when the screen is short;
 in the palette, typing filters the list (by name or summary) and Backspace
 edits the filter.
@@ -715,6 +717,47 @@ Octet displays all entries returned by the installed Claude CLI (up to the
 is its advertised picker catalog, not an exhaustive inventory of every historical
 Anthropic API model. Full custom IDs are accepted even when absent from the list.
 Update the vendor CLI separately with `claude update`, then `/reconnect` to refresh.
+
+## Sign in to Claude with your own key
+
+Claude can sign in two ways, chosen for each session: the subscription (the
+`claude` login you already have, and the default) or a stored Anthropic key.
+Octet never reads the subscription login. A key is the one credential it holds,
+and only because you give it one.
+
+```sh
+octet auth set-key               # asks for the key (input hidden), or reads one line from stdin
+octet auth use key               # new Claude sessions sign in with the key
+octet auth set-workspace wrkspc_…  # bill the key's usage to this workspace
+octet auth status                # the default sign-in, the key (redacted) and the workspace
+octet auth use subscription      # back to the subscription
+octet auth clear-key             # remove the stored key
+```
+
+- **Keys.** A key starts with `sk-ant-api` or `sk-ant-usr`. Both kinds are
+  passed to `claude` as a bearer token. `octet auth set-workspace --clear` goes
+  back to the key's default workspace; a key scoped to a workspace needs none.
+- **Where it lives.** The key is kept in the OS keychain (the macOS Keychain,
+  or the Linux Secret Service). Only when a machine has no keychain service
+  does it go in an owner-only (0600) file in the data folder. It is shown
+  only redacted, such as `sk-ant-usr…abcd`, and is masked in everything a
+  session journals or sends. Octet hands it to the `claude` process and no one
+  else. A locked or refusing keychain is an error; Octet never falls back to
+  the file then.
+- **Per session.** `--auth key` or `--auth subscription` (with
+  `--engine claude` only) overrides the default for that run. In the interface,
+  `/auth` shows the sign-in (`Claude sign-in: key (sk-ant-usr…abcd)`, or
+  `subscription`); `/auth key` and `/auth subscription` switch it and reconnect
+  to the same session. A resumed session keeps the sign-in its journal
+  recorded. Fleet profiles choose it with `auth:` (see
+  [Fleet workflows](fleet/README.md)).
+- **Billing.** In key mode the usage is billed to the key's account, and
+  Claude Code's traffic needs prepaid API credits there. The error
+  "credit balance is too low" means exactly that: add credits, or switch back
+  with `/auth subscription`. A key mode that fails never uses the
+  subscription instead.
+- **Models.** Each sign-in has its own cached model list, so a key never shows
+  the subscription's models, or the reverse.
 
 ## Plugins and skills
 
