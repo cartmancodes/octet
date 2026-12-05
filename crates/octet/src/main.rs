@@ -8,6 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 mod args;
+mod auth;
 mod fleet;
 mod headless;
 mod hub;
@@ -213,6 +214,17 @@ async fn run() -> Result<i32, CliError> {
                 PathBuf::new()
             };
             return fleet::fleet(action, directory, explicit).await;
+        }
+        Parsed::AuthHelp => {
+            print!("{}", auth::help());
+            return Ok(0);
+        }
+        Parsed::Auth {
+            action,
+            journal_dir,
+        } => {
+            let directory = data_dir(journal_dir)?;
+            return auth::run(action, &directory, &mut std::io::stdout());
         }
         Parsed::PairHelp => {
             print!("{}", pair_help());

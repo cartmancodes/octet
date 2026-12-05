@@ -48,7 +48,30 @@ pub(crate) enum Parsed {
         /// Where the hub's files live (`--journal-dir`).
         journal_dir: Option<PathBuf>,
     },
+    /// `octet auth --help`.
+    AuthHelp,
+    /// `octet auth ...`: the Claude sign-in and key.
+    Auth {
+        action: AuthAction,
+        /// Where the settings and the key file live (`--journal-dir`).
+        journal_dir: Option<PathBuf>,
+    },
     Run(Box<Args>),
+}
+
+/// What `octet auth` does.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AuthAction {
+    /// Show the default sign-in, the key (redacted) and the workspace.
+    Status,
+    /// Make this the default sign-in for new Claude sessions.
+    Use(Auth),
+    /// Ask for a key, or read one from stdin, and store it.
+    SetKey,
+    /// Remove the stored key.
+    ClearKey,
+    /// Store this workspace ID (checked), or clear it with `None`.
+    SetWorkspace(Option<String>),
 }
 
 /// What `octet hub` does.
@@ -252,6 +275,9 @@ pub(crate) fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Par
     }
     if args.next_if(|first| first == "pair").is_some() {
         return parse_pair(args);
+    }
+    if args.next_if(|first| first == "auth").is_some() {
+        return parse_auth(args);
     }
     if args.next_if(|first| first == "fleet").is_some() {
         return parse_fleet(args);
@@ -464,6 +490,65 @@ fn parse_pair(args: impl Iterator<Item = OsString>) -> Result<Parsed, CliError> 
         }
     }
     Ok(Parsed::Pair { journal_dir })
+}
+
+/// Parses the arguments after `auth`: an action and its operands. A rejected
+/// argument is never echoed: it may be a key typed where a command goes.
+fn parse_auth(args: impl Iterator<Item = OsString>) -> Result<Parsed, CliError> {
+    let mut args = args;
+    let (mut journal_dir, mut clear) = (None, false);
+    let mut words = Vec::new();
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--help" | "-h") => return Ok(Parsed::AuthHelp),
+            Some("--journal-dir") => {
+                journal_dir = Some(PathBuf::from(value(&mut args, "--journal-dir")?));
+            }
+            Some("--clear") => clear = true,
+            _ => words.push(arg.into_string().ok()),
+        }
+    }
+    let mut words = words.into_iter();
+    let name = match words.next() {
+        None => "status".to_owned(),
+        Some(name) => name.ok_or_else(|| usage("Unknown auth command. Use auth --help."))?,
+    };
+    let operands: Vec<Option<String>> = words.collect();
+    let action = match name.as_str() {
+        "status" if operands.is_empty() && !clear => AuthAction::Status,
+        "clear-key" if operands.is_empty() && !clear => AuthAction::ClearKey,
+        "set-key" if operands.is_empty() && !clear => AuthAction::SetKey,
+        "set-key" => {
+            return Err(usage(
+                "octet auth set-key takes no arguments: it asks for the key, or reads it from stdin",
+            ));
+        }
+        "use" => match (operands.as_slice(), clear) {
+            ([Some(word)], false) => Auth::parse(word)
+                .map(AuthAction::Use)
+                .ok_or_else(|| usage("octet auth use takes key or subscription"))?,
+            _ => return Err(usage("octet auth use takes key or subscription")),
+        },
+        "set-workspace" => match (operands.as_slice(), clear) {
+            ([], true) => AuthAction::SetWorkspace(None),
+            ([Some(id)], false) => AuthAction::SetWorkspace(Some(
+                octet_core::auth::check_workspace(id).map_err(usage)?,
+            )),
+            _ => {
+                return Err(usage(
+                    "octet auth set-workspace takes a workspace ID, or --clear",
+                ));
+            }
+        },
+        "status" | "clear-key" => {
+            return Err(usage(format!("octet auth {name} takes no arguments")));
+        }
+        _ => return Err(usage("Unknown auth command. Use auth --help.")),
+    };
+    Ok(Parsed::Auth {
+        action,
+        journal_dir,
+    })
 }
 
 /// The options of one `octet fleet` command, before they are matched to it.
@@ -730,6 +815,54 @@ mod tests {
             Err(CliError::Usage(message)) => message,
             other => panic!("{list:?}: {other:?}"),
         }
+    }
+
+    #[test]
+    fn auth_actions_parse_and_never_echo_a_rejected_argument() {
+        let action = |list: &[&str]| match parse(list) {
+            Ok(Parsed::Auth {
+                action,
+                journal_dir,
+            }) => (action, journal_dir),
+            other => panic!("{list:?}: {other:?}"),
+        };
+        assert_eq!(action(&["auth"]).0, AuthAction::Status);
+        assert_eq!(action(&["auth", "status"]).0, AuthAction::Status);
+        assert_eq!(
+            action(&["auth", "use", "key"]).0,
+            AuthAction::Use(Auth::Key)
+        );
+        assert_eq!(action(&["auth", "clear-key"]).0, AuthAction::ClearKey);
+        let (set, dir) = action(&["auth", "set-key", "--journal-dir", "/x"]);
+        assert_eq!((set, dir), (AuthAction::SetKey, Some("/x".into())));
+        assert_eq!(
+            action(&["auth", "set-workspace", "wrkspc_01Ab"]).0,
+            AuthAction::SetWorkspace(Some("wrkspc_01Ab".to_owned()))
+        );
+        assert_eq!(
+            action(&["auth", "set-workspace", "--clear"]).0,
+            AuthAction::SetWorkspace(None)
+        );
+        assert_eq!(parse(&["auth", "--help"]), Ok(Parsed::AuthHelp));
+        let secret = "sk-ant-usr-0123456789abcdefghijklmnopqrstuvwxyz";
+        for list in [
+            &["auth", "set-key", secret][..],
+            &["auth", "set-key", "--clear"],
+            &["auth", secret],
+            &["auth", "status", secret],
+            &["auth", "use", secret],
+            &["auth", "use", "key", "--clear"],
+            &["auth", "set-workspace", secret],
+            &["auth", "set-workspace", "--clear", "wrkspc_01Ab"],
+            &["auth", "set-workspace"],
+        ] {
+            let message = error(list);
+            assert!(!message.contains(secret), "{list:?}: {message}");
+        }
+        assert_eq!(
+            error(&["auth", "set-key", "x"]),
+            "octet auth set-key takes no arguments: it asks for the key, or reads it from stdin"
+        );
     }
 
     #[test]
