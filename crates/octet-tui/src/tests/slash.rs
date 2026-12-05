@@ -1880,7 +1880,7 @@ async fn auth_says_when_no_key_is_stored() {
     run_job(&mut app, action).await;
     assert_eq!(
         last_note(&app),
-        "Claude sign-in: key (no key stored: run octet auth set-key)"
+        "Claude sign-in: key. No key stored: run octet auth set-key"
     );
     // Settings that name no store hold no key either: nothing is probed.
     let bare = octet_testkit::TempDir::new("octet-tui-auth-bare");
@@ -1890,7 +1890,7 @@ async fn auth_says_when_no_key_is_stored() {
     run_job(&mut app, action).await;
     assert_eq!(
         last_note(&app),
-        "Claude sign-in: key (no key stored: run octet auth set-key)"
+        "Claude sign-in: key. No key stored: run octet auth set-key"
     );
 }
 
@@ -1905,7 +1905,10 @@ async fn auth_shows_a_store_error_not_a_key() {
     let action = command(&mut app, "/auth").await;
     run_job(&mut app, action).await;
     let said = last_note(&app);
-    assert!(said.starts_with("Claude sign-in: key ("), "{said}");
+    assert!(
+        said.starts_with("Claude sign-in: key. The key couldn't be read: "),
+        "{said}"
+    );
     assert!(said.contains("must be readable only by you"), "{said}");
     assert!(!said.contains(DUMMY));
 }
@@ -2021,4 +2024,36 @@ async fn auth_waits_for_a_running_job_and_keeps_the_draft() {
     app.job = Some(crate::jobs::Running::spawn(job));
     let again = commands::try_command(&mut app, &RecordingVendor::default(), "/auth").await;
     assert!(again.is_none());
+}
+
+/// What a finished `/auth` read says, as the event loop applies it to `app`.
+fn apply_auth_read(app: &mut App, journal: &str) {
+    crate::jobs::apply(
+        app,
+        crate::jobs::Ended::Done(crate::jobs::Done::Auth {
+            journal: journal.into(),
+            note: "Claude sign-in: key (sk-ant-usr…wxyz)".into(),
+        }),
+    );
+}
+
+#[tokio::test]
+async fn a_stale_auth_read_says_nothing() {
+    use octet_core::Auth;
+    // Still the session and sign-in it was read for: it speaks.
+    let mut same = claude_app(Auth::Key, None);
+    apply_auth_read(&mut same, "journal");
+    assert_eq!(last_note(&same), "Claude sign-in: key (sk-ant-usr…wxyz)");
+    // The sign-in was switched away while it ran.
+    let mut subscription = claude_app(Auth::Subscription, None);
+    apply_auth_read(&mut subscription, "journal");
+    assert_eq!(last_note(&subscription), "");
+    // The job moved to another provider's session.
+    let mut codex = app();
+    apply_auth_read(&mut codex, "journal");
+    assert_eq!(last_note(&codex), "");
+    // A reconnect (or /new, /resume) opened another journal in key mode.
+    let mut reconnected = claude_app(Auth::Key, None);
+    apply_auth_read(&mut reconnected, "older-journal");
+    assert_eq!(last_note(&reconnected), "");
 }

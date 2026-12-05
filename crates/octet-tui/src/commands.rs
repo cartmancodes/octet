@@ -261,7 +261,11 @@ fn auth_command(app: &mut App, argument: &str) -> Action {
             // The store may be a keychain tool: read it off the event loop.
             octet_core::Auth::Key => {
                 // Another job running keeps the draft, as for /sessions.
-                start_job(app, Job::auth(session_data_directory(app))).unwrap_or_else(|| {
+                start_job(
+                    app,
+                    Job::auth(session_data_directory(app), app.conn.journal.clone()),
+                )
+                .unwrap_or_else(|| {
                     app.refused = true;
                     Action::Continue
                 })
@@ -283,23 +287,26 @@ fn auth_command(app: &mut App, argument: &str) -> Action {
     }
 }
 
-/// The redacted stored key, for `/auth`; or why there is none to show. Never
-/// the key itself.
+/// What `/auth` says in key mode: the redacted stored key, or why there is
+/// none to show. Never the key itself.
 pub(crate) fn stored_key(data_dir: &std::path::Path) -> String {
     use octet_core::auth::{settings, store};
-    const NONE: &str = "no key stored: run octet auth set-key";
+    let unread = |why: &dyn std::fmt::Display| {
+        format!("Claude sign-in: key. The key couldn't be read: {why}")
+    };
+    let none = || "Claude sign-in: key. No key stored: run octet auth set-key".to_owned();
     // Settings that name no store hold no key: nothing is probed for one.
     let kind = match settings::load(data_dir) {
         Ok(settings) => settings.key_store,
-        Err(error) => return error,
+        Err(error) => return unread(&error),
     };
     let Some(kind) = kind else {
-        return NONE.into();
+        return none();
     };
     match store::open(kind, data_dir).read() {
-        Ok(Some(key)) => key.redacted(),
-        Ok(None) => NONE.into(),
-        Err(error) => error.to_string(),
+        Ok(Some(key)) => format!("Claude sign-in: key ({})", key.redacted()),
+        Ok(None) => none(),
+        Err(error) => unread(&error),
     }
 }
 

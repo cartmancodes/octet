@@ -18,8 +18,13 @@ pub(crate) enum Done {
     /// A pairing opened on the hub; its link is shown once, in the transcript only.
     Pair(remote::Opened),
     Sessions(Vec<RecentSession>),
-    /// What `/auth` says about the key mode's stored key.
-    Auth(String),
+    /// What `/auth` says about the stored key, and the interface it was read
+    /// for: a reconnect may have moved the job to another session or sign-in
+    /// by the time it ends, and then it says nothing.
+    Auth {
+        journal: PathBuf,
+        note: String,
+    },
     Exported {
         path: PathBuf,
         result: Result<(), ExportError>,
@@ -85,18 +90,20 @@ impl Job {
         }
     }
     /// The stored key's redacted form (or why there is none), for `/auth` in key mode.
-    pub(crate) fn auth(data_dir: PathBuf) -> Self {
+    pub(crate) fn auth(data_dir: PathBuf, journal: PathBuf) -> Self {
         Self {
             label: "Reading the stored key…",
             must_finish: false,
             asker: None,
             work: Box::pin(async move {
                 // The keychain tool may take a moment: off the event loop.
-                let said =
+                let note =
                     tokio::task::spawn_blocking(move || crate::commands::stored_key(&data_dir))
                         .await
-                        .unwrap_or_else(|error| format!("the key could not be read: {error}"));
-                Done::Auth(said)
+                        .unwrap_or_else(|error| {
+                            format!("Claude sign-in: key. The key couldn't be read: {error}")
+                        });
+                Done::Auth { journal, note }
             }),
         }
     }
@@ -196,7 +203,16 @@ pub(crate) fn apply(app: &mut App, ended: Ended) {
         }
         Done::Pair(opened) => remote::show(app, opened),
         Done::Sessions(listed) => crate::commands::show_sessions(app, listed),
-        Done::Auth(said) => app.note(format!("Claude sign-in: key ({said})")),
+        // Only for the session and sign-in it was read for: after a switch
+        // or a reconnect the note would be about something else.
+        Done::Auth { journal, note } => {
+            if app.conn.engine == octet_core::Engine::CLAUDE
+                && app.conn.auth == octet_core::Auth::Key
+                && app.conn.journal == journal
+            {
+                app.note(note);
+            }
+        }
         Done::Exported { path, result } => match result {
             Ok(()) => app.note(format!("Exported journal to {}", path.display())),
             Err(error) => app.error(export_failure(&error)),
