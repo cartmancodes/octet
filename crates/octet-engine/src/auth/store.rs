@@ -13,6 +13,10 @@ use std::{
 
 /// What the key is filed under, as the service (macOS) or attribute (Linux).
 const SERVICE: &str = "dev.octet.claude-key";
+/// A service name nothing is stored under, for asking whether a Secret Service
+/// is there without being able to read a secret.
+#[cfg(any(target_os = "linux", test))]
+const PROBE_SERVICE: &str = "dev.octet.availability-probe";
 /// The account (macOS) or attribute (Linux) the key is filed under.
 const ACCOUNT: &str = "octet";
 /// The name of the file store's file inside the data folder.
@@ -175,13 +179,15 @@ fn without_keys(text: &str) -> String {
         .map(|piece| {
             let word = piece
                 .trim_end_matches(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'));
-            if word.starts_with("sk-ant-") {
-                let shown = if word.chars().count() >= 40 {
-                    Secret(word.to_owned()).redacted()
+            // A key may be glued to what comes before it, as in `-wsk-ant-…`.
+            if let Some(start) = word.find("sk-ant-") {
+                let key = &word[start..];
+                let shown = if key.chars().count() >= 40 {
+                    Secret(key.to_owned()).redacted()
                 } else {
                     "sk-ant-…".to_owned()
                 };
-                format!("{shown}{}", &piece[word.len()..])
+                format!("{}{shown}{}", &word[..start], &piece[word.len()..])
             } else {
                 piece.to_owned()
             }
@@ -246,10 +252,24 @@ fn read_outcome(
 
 /// Whether a store call worked. `security -i` can report a failed command on
 /// its standard error and still exit cleanly, so any message there is a failure.
-fn write_outcome(program: &str, status: i32, stderr: &str) -> Result<(), StoreError> {
+/// Input that did not all reach the tool is a failure too: `security -i` given
+/// nothing exits cleanly and says nothing.
+fn write_outcome(
+    program: &str,
+    status: i32,
+    stderr: &str,
+    input_sent: bool,
+) -> Result<(), StoreError> {
     let quiet = program != SECURITY || stderr.trim().is_empty();
     if status == 0 && quiet {
-        Ok(())
+        if input_sent {
+            Ok(())
+        } else {
+            // A clean exit proves nothing when the tool may not have seen the key.
+            Err(StoreError::Failed(format!(
+                "Could not send the key to {program}"
+            )))
+        }
     } else {
         Err(classify(program, status, stderr))
     }
@@ -269,6 +289,8 @@ struct Done {
     status: i32,
     stdout: String,
     stderr: String,
+    /// Whether all of the input reached the tool.
+    input_sent: bool,
 }
 
 /// Runs a call with its stdin piped and its output captured.
@@ -290,10 +312,11 @@ fn run(call: &ToolCall) -> Result<Done, StoreError> {
                 StoreError::Failed(format!("Could not run {}: {error}", call.program))
             }
         })?;
-    if let (Some(text), Some(mut stdin)) = (&call.stdin, child.stdin.take()) {
-        // A tool that exits before reading its input is judged by its status.
-        let _ = stdin.write_all(text.as_bytes());
-    }
+    // The pipe closes when `stdin` drops, which is how the tool sees the end.
+    let input_sent = match (&call.stdin, child.stdin.take()) {
+        (Some(text), Some(mut stdin)) => stdin.write_all(text.as_bytes()).is_ok(),
+        _ => true,
+    };
     let output = child
         .wait_with_output()
         .map_err(|error| StoreError::Failed(format!("Could not run {}: {error}", call.program)))?;
@@ -301,6 +324,7 @@ fn run(call: &ToolCall) -> Result<Done, StoreError> {
         status: output.status.code().unwrap_or(-1),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        input_sent,
     })
 }
 
@@ -349,7 +373,7 @@ impl KeyStore for Keychain {
     fn write(&self, key: &Secret) -> Result<(), StoreError> {
         let call = (Self::calls()?.write)(key);
         let done = run(&call)?;
-        write_outcome(call.program, done.status, &done.stderr)
+        write_outcome(call.program, done.status, &done.stderr, done.input_sent)
     }
 
     fn clear(&self) -> Result<(), StoreError> {
@@ -441,6 +465,26 @@ pub fn pick(data_dir: &Path) -> Box<dyn KeyStore> {
     )
 }
 
+/// The Linux call that asks whether a Secret Service answers. It looks up
+/// attributes nothing stores, so it can never print a secret.
+#[cfg(any(target_os = "linux", test))]
+fn linux_probe() -> ToolCall {
+    ToolCall {
+        program: SECRET_TOOL,
+        args: strings(&["lookup", "service", PROBE_SERVICE, "account", ACCOUNT]),
+        stdin: None,
+    }
+}
+
+/// Whether the probe found a Secret Service: it found nothing, quietly. A
+/// missing `secret-tool`, a D-Bus complaint or anything else is a no.
+#[cfg(any(target_os = "linux", test))]
+fn probe_available(done: &Result<Done, StoreError>) -> bool {
+    done.as_ref().is_ok_and(|done| {
+        done.status == 1 && done.stdout.trim().is_empty() && done.stderr.trim().is_empty()
+    })
+}
+
 /// Whether the keychain can be used: on macOS always; on Linux when
 /// `secret-tool` is installed and a Secret Service answers it; elsewhere never.
 pub fn keychain_available() -> bool {
@@ -450,17 +494,7 @@ pub fn keychain_available() -> bool {
     }
     #[cfg(target_os = "linux")]
     {
-        let probe = ToolCall {
-            program: SECRET_TOOL,
-            args: strings(&["search", "service", SERVICE]),
-            stdin: None,
-        };
-        run(&probe).is_ok_and(|done| {
-            !matches!(
-                classify(SECRET_TOOL, done.status, &done.stderr),
-                StoreError::Unavailable
-            )
-        })
+        probe_available(&run(&linux_probe()))
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
@@ -660,9 +694,9 @@ mod tests {
         assert!(clear_outcome("/usr/bin/security", 44, "").is_ok());
         assert!(clear_outcome("secret-tool", 0, "").is_ok());
         assert!(clear_outcome("/usr/bin/security", 1, "boom").is_err());
-        assert!(write_outcome("/usr/bin/security", 0, "").is_ok());
-        assert!(write_outcome("/usr/bin/security", 0, "security: odd failure").is_err());
-        assert!(write_outcome("secret-tool", 1, "").is_err());
+        assert!(write_outcome("/usr/bin/security", 0, "", true).is_ok());
+        assert!(write_outcome("/usr/bin/security", 0, "security: odd failure", true).is_err());
+        assert!(write_outcome("secret-tool", 1, "", true).is_err());
     }
 
     #[test]
@@ -711,5 +745,130 @@ mod tests {
         store.write(&dummy()).unwrap();
         std::fs::write(dir.path().join("claude.key"), "not a key").unwrap();
         assert!(matches!(store.read(), Err(StoreError::Failed(_))));
+    }
+
+    #[test]
+    fn a_failed_write_to_stdin_is_a_failed_store() {
+        // A clean exit with nothing on stderr is no proof the tool saw the input.
+        let sent = write_outcome("/usr/bin/security", 0, "", true);
+        assert!(sent.is_ok(), "{sent:?}");
+        for program in ["/usr/bin/security", "secret-tool"] {
+            match write_outcome(program, 0, "", false) {
+                Err(StoreError::Failed(text)) => assert!(!text.contains("sk-ant"), "{text}"),
+                other => panic!("{other:?}"),
+            }
+        }
+        assert!(write_outcome("secret-tool", 1, "", false).is_err());
+    }
+
+    #[test]
+    fn run_reports_a_tool_that_never_read_its_input() {
+        // `true` exits at once; a megabyte cannot fit in the pipe.
+        let call = ToolCall {
+            program: "/usr/bin/true",
+            args: Vec::new(),
+            stdin: Some("x".repeat(1 << 20)),
+        };
+        let done = run(&call).unwrap();
+        assert_eq!(done.status, 0);
+        assert!(!done.input_sent);
+        assert!(write_outcome(call.program, done.status, &done.stderr, done.input_sent).is_err());
+    }
+
+    #[test]
+    fn run_captures_output_and_delivers_end_of_input() {
+        let call = ToolCall {
+            program: "/bin/cat",
+            args: Vec::new(),
+            stdin: Some("hello\nworld".to_owned()),
+        };
+        let done = run(&call).unwrap();
+        assert_eq!(done.status, 0);
+        assert_eq!(done.stdout, "hello\nworld");
+        assert_eq!(done.stderr, "");
+        assert!(done.input_sent);
+        let none = ToolCall {
+            program: "/bin/cat",
+            args: Vec::new(),
+            stdin: None,
+        };
+        let done = run(&none).unwrap();
+        assert_eq!(done.stdout, "");
+        assert!(done.input_sent, "nothing to send is nothing failed");
+    }
+
+    #[test]
+    fn run_maps_a_missing_program_to_unavailable() {
+        let call = ToolCall {
+            program: "/nonexistent/octet-no-such-tool",
+            args: Vec::new(),
+            stdin: None,
+        };
+        assert!(matches!(run(&call), Err(StoreError::Unavailable)));
+    }
+
+    #[test]
+    fn a_key_glued_to_a_prefix_is_still_replaced() {
+        let stderr = format!("bad option -w{DUMMY} here");
+        let shown = without_keys(&stderr);
+        assert_eq!(shown, "bad option -wsk-ant-usr\u{2026}wxyz here");
+        let stderr = "bad option -wsk-ant-usr-0123456789abcdefghijklmnopqrstuvwxyz here";
+        let shown = without_keys(stderr);
+        assert!(!shown.contains("abcdefghijklmnop"), "{shown}");
+        assert!(shown.starts_with("bad option -w"), "{shown}");
+        assert!(shown.ends_with(" here"), "{shown}");
+        match classify("/usr/bin/security", 1, stderr) {
+            StoreError::Failed(text) => assert!(!text.contains("abcdefghijklmnop"), "{text}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(without_keys("see sk-ant-x."), "see sk-ant-\u{2026}.");
+    }
+
+    #[test]
+    fn the_linux_probe_cannot_read_a_secret() {
+        let probe = linux_probe();
+        assert_eq!(probe.program, "secret-tool");
+        assert_eq!(
+            args(&probe),
+            [
+                "lookup",
+                "service",
+                "dev.octet.availability-probe",
+                "account",
+                "octet"
+            ]
+        );
+        assert_eq!(probe.stdin, None);
+        assert!(
+            !args(&probe).contains(&SERVICE),
+            "never the key's own attributes"
+        );
+    }
+
+    #[test]
+    fn the_linux_probe_is_judged_by_its_silence() {
+        let done = |status: i32, stdout: &str, stderr: &str| {
+            Ok(Done {
+                status,
+                stdout: stdout.to_owned(),
+                stderr: stderr.to_owned(),
+                input_sent: true,
+            })
+        };
+        assert!(probe_available(&done(1, "", "")));
+        for stderr in [
+            "Cannot autolaunch D-Bus without X11 $DISPLAY",
+            "The name org.freedesktop.secrets was not provided by any .service files",
+            "No such secret collection at path: /org/freedesktop/secrets/collection/login",
+            "something unheard of",
+        ] {
+            assert!(!probe_available(&done(1, "", stderr)), "{stderr}");
+        }
+        assert!(!probe_available(&done(0, "", "")), "found something");
+        assert!(!probe_available(&done(0, "secret", "")));
+        assert!(!probe_available(&done(1, "output", "")));
+        assert!(!probe_available(&done(2, "", "")));
+        assert!(!probe_available(&Err(StoreError::Unavailable)));
+        assert!(!probe_available(&Err(StoreError::Failed("x".to_owned()))));
     }
 }
