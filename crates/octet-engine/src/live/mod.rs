@@ -1,5 +1,6 @@
 //! Interactive vendor driver. A single owner correlates wire events while
 //! cancellation and shutdown use independent watch channels.
+use crate::auth::Auth;
 use octet_proc::ProcessConfig;
 use serde_json::Value;
 use std::{collections::VecDeque, ffi::OsString, path::PathBuf, time::Duration};
@@ -416,6 +417,8 @@ pub struct Config {
     /// trusted, as long as it is what Octet found when it started
     /// (`--trust-workspace-config`); `None` without the flag.
     pub trust_workspace: Option<TrustedAtStart>,
+    /// How Claude is signed in to (Claude only).
+    pub auth: Auth,
 }
 /// Whether the vendor's plugins load, and whether their hooks run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -450,6 +453,7 @@ impl Config {
             plugins: Plugins::default(),
             data_dir: None,
             trust_workspace: None,
+            auth: Auth::Subscription,
         }
     }
 }

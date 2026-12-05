@@ -2,4 +2,5 @@
 //! protocol gate that records live contract evidence is the `octet-gate` crate.
 #![forbid(unsafe_code)]
 
+pub mod auth;
 pub mod live;

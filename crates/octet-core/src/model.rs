@@ -80,6 +80,7 @@ impl Selection {
             plugins: current.plugins,
             data_dir: current.data_dir.clone(),
             trust_workspace: current.trust_workspace.clone(),
+            auth: current.auth,
             engine: self.provider,
             model: self.model.clone(),
             cwd: current.cwd.clone(),
