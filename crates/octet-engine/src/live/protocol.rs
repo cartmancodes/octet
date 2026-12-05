@@ -177,11 +177,11 @@ impl Core {
     }
 
     /// Hides `key` in everything the session says from now on, and gives
-    /// `hint` once something fails.
-    pub(super) fn hide_key(&mut self, key: &Secret, hint: String) {
+    /// `hint`, when there is one, once something fails.
+    pub(super) fn hide_key(&mut self, key: &Secret, hint: Option<String>) {
         self.key_mode = Some(Mutex::new(KeyMode {
             redactor: Redactor::new(key),
-            hint: Some(hint),
+            hint,
         }));
     }
 
@@ -560,6 +560,14 @@ mod tests {
         let events = mode.events(failed());
         assert!(matches!(&events[0], Event::Text(text) if text == "sk-ant"));
         assert_eq!(hint(&events), [false, true, false]);
+        // A key inherited in subscription mode is masked, with no hint.
+        let mut mode = KeyMode {
+            redactor: Redactor::new(&key),
+            hint: None,
+        };
+        let events = mode.events(Event::Error(key.expose().to_owned()));
+        assert!(matches!(&events[..], [Event::Error(text)] if text == "sk-ant-usr…wxyz"));
+        assert!(mode.ending(true).is_empty());
     }
     #[test]
     fn phase_answers_readiness_and_running_questions() {

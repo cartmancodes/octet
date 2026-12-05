@@ -34,7 +34,8 @@ pub use claude::claude_stray_reply;
 /// the names.
 pub mod claude_vars {
     pub use super::claude_auth::{
-        API_KEY_VAR, ChildEnv, HEADERS_VAR, OAUTH_VAR, TOKEN_VAR, key_env,
+        API_KEY_VAR, BASE_URL_VAR, BEDROCK_VAR, CREDENTIAL_VARS, ChildEnv, FOUNDRY_VAR,
+        HEADERS_VAR, OAUTH_VAR, ROUTING_VARS, TOKEN_VAR, VERTEX_VAR, key_env,
     };
 }
 pub use codex::codex_stray_reply;
@@ -239,8 +240,9 @@ pub struct Prepared {
     pub env: Vec<(OsString, OsString)>,
     /// Inherited variables to remove from the CLI's environment.
     pub env_remove: Vec<OsString>,
-    /// The key behind `env`, kept so the session can hide it from anything it
-    /// shows; it prints redacted.
+    /// A key the session hides from anything it shows: in key mode the one
+    /// behind `env`; in subscription mode a key-shaped credential inherited
+    /// from Octet's environment. It prints redacted.
     pub secret: Option<Secret>,
 }
 

@@ -32,6 +32,10 @@ const SHOWN_HEAD: usize = 10;
 /// How many characters of a key its redacted form shows last.
 const SHOWN_TAIL: usize = 4;
 
+/// The text when key mode has no key to use: the session's error, and the
+/// command line's usage error before a session starts.
+pub const NO_KEY: &str = "No key stored: run octet auth set-key, or use --auth subscription";
+
 /// How Claude is signed in to.
 #[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

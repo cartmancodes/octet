@@ -9,9 +9,10 @@ use super::{
     redact::Redactor,
     vendor_process,
 };
-use octet_proc::Process;
+use crate::auth::Auth;
+use octet_proc::{Process, ProcessConfig};
 use serde_json::Value;
-use std::{path::PathBuf, time::Duration};
+use std::{ffi::OsString, path::PathBuf, time::Duration};
 use tokio::{
     sync::{mpsc, watch},
     time::Instant,
@@ -81,16 +82,7 @@ pub(super) async fn run<P: Protocol>(
     // Declared before the process, so it is dropped after it: the folder goes
     // once the CLI has stopped, and when the spawn fails.
     let _scratch = Scratch(scratch);
-    let mut child_env = launch_env(&config);
-    child_env.extend(env);
-    let mut command = vendor_process(
-        engine,
-        config.binary.clone(),
-        P::launch_args(&config),
-        child_env,
-        config.cwd.clone(),
-    );
-    command.env_remove.extend(env_remove);
+    let command = child_process(&config, P::launch_args(&config), env, env_remove);
     let process = Process::spawn(&command)
         .map_err(|e| format!("Cannot start {engine}: {e}. Install the CLI and sign in first."))?;
     let mut driver = Driver {
@@ -101,9 +93,10 @@ pub(super) async fn run<P: Protocol>(
         switch_target: None,
     };
     if let Some(secret) = &secret {
-        driver
-            .core
-            .hide_key(secret, super::claude::key_hint(secret));
+        // The hint is key mode's: a key inherited in subscription mode is
+        // masked, and the notice at the start already named it.
+        let hint = (driver.core.config.auth == Auth::Key).then(|| super::claude::key_hint(secret));
+        driver.core.hide_key(secret, hint);
     }
     driver.protocol.prepared(workspace);
     let result = match notices
@@ -121,6 +114,29 @@ pub(super) async fn run<P: Protocol>(
     let report = driver.core.process.shutdown().await;
     let verified = report.reaped && report.descendants_stopped;
     masked(finish(result, verified, engine, &report.stderr_tail))
+}
+
+/// The vendor CLI's process for `config`: `args`, the provider's launch
+/// environment with `prepare`'s `env` set on top, and every inherited
+/// variable `prepare` asked to remove (key mode's credentials and routing)
+/// taken away.
+fn child_process(
+    config: &Config,
+    args: Vec<OsString>,
+    env: Vec<(OsString, OsString)>,
+    env_remove: Vec<OsString>,
+) -> ProcessConfig {
+    let mut child_env = launch_env(config);
+    child_env.extend(env);
+    let mut command = vendor_process(
+        config.engine,
+        config.binary.clone(),
+        args,
+        child_env,
+        config.cwd.clone(),
+    );
+    command.env_remove.extend(env_remove);
+    command
 }
 
 /// A folder made for one launch (`Prepared::scratch`), removed with what is
@@ -768,6 +784,51 @@ mod tests {
         long.extend_from_slice("\nlast line é\n".as_bytes());
         let text = with_stderr("x".into(), Engine::CODEX, &long);
         assert!(text.ends_with("codex stderr: last line é"), "{text}");
+    }
+    #[test]
+    fn key_mode_removes_every_variable_prepare_names_from_the_child() {
+        use crate::auth::{StoreKind, check_key, settings, store};
+        use crate::live::claude_vars::{CREDENTIAL_VARS, ROUTING_VARS, TOKEN_VAR};
+        const KEY: &str = "sk-ant-usr-0123456789abcdefghijklmnopqrstuvwxyz";
+        // Key mode on a file store in a temporary data folder: no keychain.
+        let data = octet_testkit::TempDir::new("octet-driver-child-env");
+        std::fs::create_dir_all(data.path()).unwrap();
+        let mut stored = settings::Settings::default();
+        stored.key_store = Some(StoreKind::File);
+        settings::save(data.path(), &stored).unwrap();
+        store::open(StoreKind::File, data.path())
+            .write(&check_key(KEY).unwrap())
+            .unwrap();
+        let mut config = Config::new(Engine::CLAUDE, "claude", "/w");
+        config.auth = Auth::Key;
+        config.data_dir = Some(data.path().to_path_buf());
+        // What the driver does: `prepare`, then the child from what it left.
+        let prepared = prepare(&config).unwrap();
+        let wanted = prepared.env_remove.clone();
+        let command = child_process(&config, Vec::new(), prepared.env, prepared.env_remove);
+        for name in CREDENTIAL_VARS.into_iter().chain(ROUTING_VARS) {
+            assert!(wanted.contains(&OsString::from(name)), "{name}");
+            assert!(
+                command.env_remove.contains(&OsString::from(name)),
+                "{name} is inherited by the child"
+            );
+        }
+        for name in &wanted {
+            assert!(command.env_remove.contains(name), "{name:?}");
+        }
+        // The token is set, as the stored key.
+        assert!(
+            command
+                .env
+                .iter()
+                .any(|(name, value)| name == TOKEN_VAR && value == KEY),
+            "the child gets the token"
+        );
+        // Subscription mode removes nothing and sets nothing.
+        let config = Config::new(Engine::CLAUDE, "claude", "/w");
+        let command = child_process(&config, Vec::new(), Vec::new(), Vec::new());
+        assert!(command.env_remove.is_empty());
+        assert!(command.env.iter().all(|(name, _)| name != TOKEN_VAR));
     }
     #[test]
     fn seconds_read_naturally() {

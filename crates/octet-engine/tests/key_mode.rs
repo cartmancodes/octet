@@ -179,9 +179,14 @@ async fn subscription_mode_child_sees_no_token() {
         .filter(|line| line.starts_with(&prefix))
         .collect();
     // Subscription mode changes nothing: the child has the variable only if
-    // the test itself was started with it.
-    let inherited = std::env::var(TOKEN_VAR).ok().map(|value| prefix + &value);
-    assert_eq!(seen, Vec::from_iter(inherited));
+    // the test itself was started with it. Only its presence is compared,
+    // so a failure never prints a developer's own value.
+    let inherited = std::env::var_os(TOKEN_VAR).is_some();
+    assert_eq!(
+        seen.len(),
+        usize::from(inherited),
+        "token lines in the child"
+    );
     assert!(!format!("{events:?}").contains(SHOWN));
     assert_eq!(hints(&events), 0);
 }
