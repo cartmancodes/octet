@@ -930,6 +930,7 @@ fn sessions_show_the_first_prompt_and_the_latest_when_it_differs() {
         session: format!("t-{first}"),
         first_prompt: Some(first.into()),
         last_prompt: Some(last.into()),
+        auth: None,
     };
     let listed = [
         summary("Reply OK1.", "Reply OK39."),

@@ -156,6 +156,9 @@ pub struct JournalSummary {
     /// The latest prompt the user sent, if any and if it is in the journal's
     /// last 256 KiB.
     pub last_prompt: Option<String>,
+    /// How a Claude session was signed in to (`subscription` or `key`), as
+    /// the header recorded it; `None` when it did not.
+    pub auth: Option<String>,
 }
 /// Summarises the journal at `path` from at most its first 64 KiB, and its
 /// latest prompt from at most its last 256 KiB. `None` if it is not a
@@ -193,6 +196,7 @@ pub async fn read_summary(path: &Path) -> Option<JournalSummary> {
         session: String::new(),
         first_prompt: None,
         last_prompt: None,
+        auth: data["auth"].as_str().map(str::to_owned),
     };
     for record in records {
         match (record["type"].as_str(), record["data"].as_str()) {
@@ -307,6 +311,21 @@ mod tests {
             summary.started,
             UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000)
         );
+    }
+    #[tokio::test]
+    async fn a_header_with_auth_is_summarised() {
+        let temp = octet_testkit::TempDir::new("octet-store-auth");
+        let mut header = header("claude").1;
+        header["auth"] = serde_json::json!("key");
+        let path = journal_file(temp.path(), 1, &[("session", header)], "");
+        let summary = read_summary(&path).await.unwrap();
+        assert_eq!(summary.auth.as_deref(), Some("key"));
+    }
+    #[tokio::test]
+    async fn a_header_without_auth_reads_as_none() {
+        let temp = octet_testkit::TempDir::new("octet-store-no-auth");
+        let path = journal_file(temp.path(), 1, &[header("claude")], "");
+        assert_eq!(read_summary(&path).await.unwrap().auth, None);
     }
     #[tokio::test]
     async fn summary_stops_at_a_bad_line_and_after_64_kib() {

@@ -1,6 +1,8 @@
 //! Presentation-independent session boundary. Persist events before publishing;
 //! disk and subscriber failures stop execution instead of losing output silently.
 #![forbid(unsafe_code)]
+pub use octet_engine::auth;
+pub use octet_engine::auth::Auth;
 pub use octet_engine::live::{
     APPROVAL_DEMO, APPROVAL_SCOPE, ApprovalSummary, Command, Config, DEFAULT_APPROVAL_TIMEOUT,
     Engine, Event, Handle, HookOutcome, IMAGE_LIMIT, IMAGES_PER_PROMPT, ImageAttachment,
@@ -16,6 +18,21 @@ use std::{
     time::Duration,
 };
 use tokio::{sync::mpsc, time::timeout};
+/// The journal's first record: what the session is. Claude's also records
+/// its sign-in (never the key), so a resume can sign in the same way.
+fn header(config: &Config) -> Value {
+    let mut header = json!({
+        "engine": config.engine.as_str(),
+        "cwd": config.cwd,
+        "resume": config.resume,
+        "model": config.model,
+        "mode": config.mode.label(),
+    });
+    if config.engine == Engine::CLAUDE {
+        header["auth"] = json!(config.auth.label());
+    }
+    header
+}
 /// A running session: commands go in through `handle`, journaled events
 /// come out of `events`.
 pub struct Session {
@@ -42,15 +59,8 @@ impl Session {
         let mut journal = Journal::create(&directory)
             .await
             .map_err(SessionError::Create)?;
-        let header = json!({
-            "engine": config.engine.as_str(),
-            "cwd": config.cwd,
-            "resume": config.resume,
-            "model": config.model,
-            "mode": config.mode.label(),
-        });
         journal
-            .append("session", header, true)
+            .append("session", header(&config), true)
             .await
             .map_err(SessionError::Write)?;
         let path = journal.path().to_path_buf();
@@ -294,6 +304,19 @@ pub use octet_engine::live::{ModelInfo, SkillInfo};
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_claude_header_records_its_sign_in() {
+        let mut config = Config::new(Engine::CLAUDE, "claude", "/work");
+        assert_eq!(header(&config)["auth"], "subscription");
+        config.auth = Auth::Key;
+        assert_eq!(header(&config)["auth"], "key");
+    }
+    #[test]
+    fn other_headers_have_no_auth() {
+        let mut config = Config::new(Engine::CODEX, "codex", "/work");
+        config.auth = Auth::Key;
+        assert!(header(&config).get("auth").is_none());
+    }
     #[test]
     fn a_hook_record_names_its_outcome_and_decision() {
         let hook = |outcome| Event::Hook {

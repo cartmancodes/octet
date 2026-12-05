@@ -1,5 +1,5 @@
 //! Recent vendor sessions in a workspace, read from Octet's own journals.
-use crate::Engine;
+use crate::{Auth, Engine};
 use octet_store::{JournalSummary, journal_stamp, read_summary};
 use std::path::{Path, PathBuf};
 
@@ -125,6 +125,32 @@ pub async fn known_workspaces(directory: &Path) -> Vec<PathBuf> {
         }
     }
     found
+}
+
+/// How the newest Claude journal of `session` signed in, among the 400
+/// newest journals in `directory` (the window [`recent_sessions`] reads). A journal from before sign-ins
+/// were recorded was a subscription's. `None` when no such journal is there.
+pub async fn journaled_auth(directory: &Path, session: &str) -> Option<Auth> {
+    if session.is_empty() {
+        return None;
+    }
+    for journal in newest_journals(directory).await {
+        let Some(summary) = read_summary(&journal).await else {
+            continue;
+        };
+        if summary.session == session && Engine::parse(&summary.engine) == Some(Engine::CLAUDE) {
+            // A label this build does not know signs in the way that
+            // sends no key.
+            return Some(
+                summary
+                    .auth
+                    .as_deref()
+                    .and_then(Auth::parse)
+                    .unwrap_or_default(),
+            );
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -280,6 +306,51 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].summary.first_prompt.as_deref(), Some("older"));
         assert_eq!(found[0].summary.last_prompt, None);
+    }
+
+    /// A Claude journal for `session` whose header records `auth` (none when `None`).
+    fn claude_journal(dir: &Path, stamp: u64, session: &str, auth: Option<&str>) {
+        let mut header =
+            json!({"engine":"claude","cwd":"/work","resume":null,"model":null,"mode":"ask"});
+        if let Some(auth) = auth {
+            header["auth"] = json!(auth);
+        }
+        let records = [("session", header), ("ready", json!(session))];
+        octet_testkit::write_journal(dir, stamp, &records, "");
+    }
+
+    #[tokio::test]
+    async fn journaled_auth_finds_the_newest_journal_of_a_session() {
+        let temp = octet_testkit::TempDir::new("octet-core-journaled-auth");
+        let dir = temp.path();
+        std::fs::create_dir_all(dir).unwrap();
+        claude_journal(dir, 1, "c-1", Some("subscription"));
+        claude_journal(dir, 2, "c-1", Some("key"));
+        claude_journal(dir, 3, "c-2", Some("subscription"));
+        assert_eq!(journaled_auth(dir, "c-1").await, Some(Auth::Key));
+        assert_eq!(journaled_auth(dir, "c-2").await, Some(Auth::Subscription));
+    }
+
+    #[tokio::test]
+    async fn journaled_auth_is_none_for_an_unknown_session() {
+        let temp = octet_testkit::TempDir::new("octet-core-journaled-none");
+        let dir = temp.path();
+        std::fs::create_dir_all(dir).unwrap();
+        claude_journal(dir, 1, "c-1", Some("key"));
+        // Another provider's session of the same ID is not Claude's.
+        journal(dir, 2, "codex", "/work", "t-1", None);
+        assert_eq!(journaled_auth(dir, "c-9").await, None);
+        assert_eq!(journaled_auth(dir, "t-1").await, None);
+        assert_eq!(journaled_auth(&dir.join("missing"), "c-1").await, None);
+    }
+
+    #[tokio::test]
+    async fn an_old_claude_journal_reads_as_subscription() {
+        let temp = octet_testkit::TempDir::new("octet-core-journaled-old");
+        let dir = temp.path();
+        std::fs::create_dir_all(dir).unwrap();
+        claude_journal(dir, 1, "c-1", None);
+        assert_eq!(journaled_auth(dir, "c-1").await, Some(Auth::Subscription));
     }
 
     #[tokio::test]
