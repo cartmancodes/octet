@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 mod common;
 
-const MARKERS: [&str; 12] = [
+const MARKERS: [&str; 13] = [
     ".credentials.json",
     "credentials.json",
     "/auth.json",
@@ -20,6 +20,7 @@ const MARKERS: [&str; 12] = [
     "OPENAI_API_KEY",
     "OPENAI_SESSION_KEY",
     "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_CUSTOM_HEADERS",
 ];
 const SECRET_SUFFIXES: [&str; 4] = ["API_KEY", "OAUTH_TOKEN", "SESSION_KEY", "AUTH_TOKEN"];
 
@@ -173,6 +174,10 @@ fn allowed_findings_apply_only_to_their_file() {
     let other = "~/.codex/auth.json find-generic-password";
     let found = violations_in("crates/octet-engine/src/auth/store.rs", other);
     assert_eq!(found.len(), 3, "{found:?}"); // .codex/auth, auth.json, /auth.json
+    // The workspace header's variable: only key mode's module may name it.
+    let headers = "cmd.env(\"ANTHROPIC_CUSTOM_HEADERS\", workspace);";
+    assert!(violations_in("crates/octet-engine/src/live/claude_auth.rs", headers).is_empty());
+    assert!(!violations_in("crates/octet-engine/src/live/driver.rs", headers).is_empty());
 }
 
 #[test]

@@ -186,6 +186,7 @@ octet --engine codex --cwd /path/to/project      # Codex (the default engine)
 | Option | Meaning |
 | --- | --- |
 | `--engine codex\|claude\|demo` | Which CLI to drive (default `codex`) |
+| `--auth key\|subscription` | How Claude signs in for this run (`--engine claude` only; default: `octet auth use`'s choice) |
 | `--cwd PATH` | Workspace directory (default: the current one) |
 | `--model MODEL` | Model to open the session with |
 | `--mode MODE` | `ask` (default), `accept-edits`, `auto` or `full-access` |

@@ -741,16 +741,32 @@ octet auth clear-key             # remove the stored key
   or the Linux Secret Service). Only when a machine has no keychain service
   does it go in an owner-only (0600) file in the data folder. It is shown
   only redacted, such as `sk-ant-usr…abcd`, and is masked in everything a
-  session journals or sends. Octet hands it to the `claude` process and no one
-  else. A locked or refusing keychain is an error; Octet never falls back to
-  the file then.
+  session journals or sends. Octet hands it only to the `claude` process, in
+  its environment. The commands, hooks and MCP servers Claude runs inherit
+  that environment, key included, and Claude Code's own transcript files are
+  not masked by Octet. A locked or refusing keychain is an error; Octet never
+  falls back to the file then.
+- **Forcing the file on Linux.** When the Secret Service check itself fails
+  (`octet auth set-key` reports an error instead of choosing a store), you can
+  choose the file by hand: add `"key_store": "file"` to
+  `settings.json` in the data folder, then run `octet auth set-key` again.
+- **Where the key goes.** In key mode Octet removes `ANTHROPIC_BASE_URL`,
+  `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` and
+  `CLAUDE_CODE_USE_FOUNDRY` from Claude's environment, so the key goes only to
+  Anthropic's API, and a start notice names any of them that was set.
 - **Per session.** `--auth key` or `--auth subscription` (with
   `--engine claude` only) overrides the default for that run. In the interface,
   `/auth` shows the sign-in (`Claude sign-in: key (sk-ant-usr…abcd)`, or
   `subscription`); `/auth key` and `/auth subscription` switch it and reconnect
-  to the same session. A resumed session keeps the sign-in its journal
-  recorded. Fleet profiles choose it with `auth:` (see
-  [Fleet workflows](fleet/README.md)).
+  to the same session. While Claude runs on the key, the header shows
+  `· key` after the model, so the bill is never a surprise. A resumed session
+  keeps the sign-in its journal recorded. Fleet profiles choose it with
+  `auth:` (see [Fleet workflows](fleet/README.md)).
+- **Subscription mode.** Octet passes its own environment to `claude`
+  unchanged. If that environment sets `ANTHROPIC_AUTH_TOKEN` or
+  `ANTHROPIC_API_KEY`, Claude Code uses it instead of your subscription, so a
+  start notice names the variable (never its value); unset it to use the
+  subscription. A value shaped like a key is masked like a stored key.
 - **Billing.** In key mode the usage is billed to the key's account, and
   Claude Code's traffic needs prepaid API credits there. The error
   "credit balance is too low" means exactly that: add credits, or switch back
