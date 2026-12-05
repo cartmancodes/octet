@@ -145,6 +145,7 @@ silently ignored.
 | `mode` | `ask` (default), `accept-edits`, `auto` or `full-access`. |
 | `binary` | The vendor CLI to run (default: the provider's usual binary on `PATH`). A bare name is looked up on `PATH` (absolute entries only); a relative path such as `./bin/wrapper` is relative to the work tree (`--cwd`), not to where you ran `octet`. |
 | `approval_timeout` | How long an approval request may wait for an answer (default `2m`). |
+| `auth` | How Claude signs in: `key` (the stored Anthropic key) or `subscription`. Without it, the default stored by `octet auth` when the run starts. Applies only to `engine: claude`, and is fixed when the run starts, so a resumed run keeps it. |
 
 Durations are `<n>s`, `<n>m` or `<n>h`, with `n` at least 1.
 

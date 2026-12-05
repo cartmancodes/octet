@@ -105,6 +105,7 @@ impl Bench {
                 effort: None,
                 mode: "ask".into(),
                 approval_timeout_secs: 60,
+                auth: None,
             },
             session: SessionPolicy::Fresh,
             refs,

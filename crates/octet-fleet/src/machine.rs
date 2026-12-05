@@ -786,6 +786,9 @@ mod tests {
         fn resolve_binary(&self, engine: &str, _: Option<&Path>) -> Option<PathBuf> {
             Some(PathBuf::from(format!("/bin/{engine}")))
         }
+        fn default_claude_auth(&self) -> String {
+            "subscription".into()
+        }
     }
 
     /// A run log written by hand, one accepted outcome at a time, driven by

@@ -21,7 +21,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use octet_core::ApprovalSummary;
+use octet_core::{ApprovalSummary, Auth, auth};
 use octet_fleet::definition::parse;
 use octet_fleet::record::{
     Accepted, CandidateId, Decision, Failure, Origin, PauseReason, Record, Severity,
@@ -63,12 +63,17 @@ steps:
   - { id: review_change, role: reviewer, profile: doc, reviews: implement, evidence_from: test }
 "#;
 
+/// A dummy key; the stored one in the sign-in tests.
+const DUMMY_KEY: &str = "sk-ant-usr-0123456789abcdefghijklmnopqrstuvwxyz";
+
 /// How long any one runner call may take.
 const PATIENCE: Duration = Duration::from_secs(120);
 
 /// A host whose every engine runs `vendor`.
 struct FakeHost {
     vendor: PathBuf,
+    /// What the stored default says (`key` or `subscription`).
+    auth: &'static str,
 }
 
 impl Host for FakeHost {
@@ -80,6 +85,9 @@ impl Host for FakeHost {
     }
     fn resolve_binary(&self, _: &str, _: Option<&Path>) -> Option<PathBuf> {
         Some(self.vendor.clone())
+    }
+    fn default_claude_auth(&self) -> String {
+        self.auth.to_owned()
     }
 }
 
@@ -138,6 +146,8 @@ struct Bench {
     script: PathBuf,
     turns: PathBuf,
     vendor: PathBuf,
+    /// Where the vendor wrapper notes, per start, whether the key was given.
+    auth_log: PathBuf,
 }
 
 impl Bench {
@@ -155,11 +165,14 @@ impl Bench {
         git(&work, &["commit", "--quiet", "-m", "base"]);
         let script = dir.path().join("script.json");
         let turns_log = dir.path().join("turns.log");
+        let auth_log = dir.path().join("auth.log");
         let vendor = write_script(
             &dir.path().join("bin"),
             "vendor",
             &format!(
-                "OCTET_FLEET_SCRIPT='{}' exec '{}' \"$@\"",
+                "if env | grep -q '={DUMMY_KEY}$'; then echo key; else echo other; fi \
+                 >> '{}'\nOCTET_FLEET_SCRIPT='{}' exec '{}' \"$@\"",
+                auth_log.display(),
                 script.display(),
                 octet_testkit::protocol_child().display()
             ),
@@ -171,6 +184,7 @@ impl Bench {
             script,
             turns: turns_log,
             vendor,
+            auth_log,
         };
         bench.script(turns);
         bench
@@ -185,8 +199,14 @@ impl Bench {
     /// `yaml`, validated against this bench's vendor, with every tests
     /// step's commands replaced by `commands`.
     fn workflow(&self, yaml: &str, commands: &[&str]) -> Resolved {
+        self.workflow_signed_in(yaml, commands, "subscription")
+    }
+
+    /// [`Bench::workflow`] where the host's stored default sign-in is `auth`.
+    fn workflow_signed_in(&self, yaml: &str, commands: &[&str], auth: &'static str) -> Resolved {
         let host = FakeHost {
             vendor: self.vendor.clone(),
+            auth,
         };
         let mut workflow = validate(&parse(yaml).unwrap(), &host).unwrap();
         for step in &mut workflow.steps {
@@ -1129,4 +1149,80 @@ async fn a_clone_that_cannot_be_discarded_pauses_the_run() {
     std::fs::remove_file(&clone).unwrap();
     let (end, _) = resume_with(&bench, Some(Decision::Retry)).await;
     assert_eq!(end, RunEnd::Completed);
+}
+
+/// Stores [`DUMMY_KEY`] in the data directory's file store, and the settings
+/// that say so, with `auth` as the stored default. The file store keeps a
+/// test off any keychain.
+fn store_dummy_key(data: &Path, auth: Auth) {
+    std::fs::create_dir_all(data).unwrap();
+    let mut settings = auth::settings::Settings::default();
+    settings.claude_auth = auth;
+    settings.key_store = Some(auth::StoreKind::File);
+    auth::settings::save(data, &settings).unwrap();
+    let key = auth::check_key(DUMMY_KEY).unwrap();
+    auth::store::open(auth::StoreKind::File, data)
+        .write(&key)
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_recovered_run_keeps_its_recorded_auth() {
+    let mut turns = happy_turns();
+    turns["research#1"] = json!([
+        {"hold": "before_write"},
+        {"reply": "The repository holds one README."},
+    ]);
+    let bench = Bench::new(&turns);
+    store_dummy_key(&bench.data, Auth::Key);
+    // The stored default says `key` when the run starts.
+    let workflow = bench.workflow_signed_in(SHIPPED, &["test -f feature.txt"], "key");
+    let Io {
+        runner: io,
+        events,
+        signal,
+    } = channels();
+    let log = bench.turns.clone();
+    let (end, _) = patiently(start(bench.start(workflow), io), events, |event| {
+        if matches!(event, FleetEvent::AttemptStarted { step, .. } if step == "research") {
+            let (signal, log) = (Arc::clone(&signal), log.clone());
+            tokio::spawn(async move {
+                while !std::fs::read_to_string(&log).is_ok_and(|text| text.contains("research#1")) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                signal.send(Some("SIGINT")).unwrap();
+            });
+        }
+    })
+    .await;
+    assert_eq!(end, RunEnd::Interrupted("SIGINT"));
+    let id = bench.run_id().await;
+    let (_, file) = store::open(&bench.data, &id).await.unwrap();
+    let recorded: Vec<_> = file
+        .workflow
+        .steps
+        .iter()
+        .map(|step| (step.profile.engine.as_str(), step.profile.auth.as_deref()))
+        .collect();
+    assert_eq!(recorded[0], ("claude", Some("key")));
+    assert!(
+        recorded
+            .iter()
+            .filter(|(engine, _)| *engine != "claude")
+            .all(|(_, auth)| auth.is_none()),
+        "{recorded:?}"
+    );
+
+    // The stored default changes while the run is stopped; the run does not.
+    store_dummy_key(&bench.data, Auth::Subscription);
+    let (end, _) = resume_with(&bench, None).await;
+    assert_eq!(end, RunEnd::Completed);
+    let seen = std::fs::read_to_string(&bench.auth_log).unwrap();
+    let starts: Vec<&str> = seen.lines().collect();
+    // The researcher is Claude: its first start, before the stop, and its
+    // second, after the stored default changed, both used the key. Other
+    // vendors are given none.
+    assert!(starts.len() >= 3, "{starts:?}");
+    assert_eq!(starts[..2], ["key", "key"], "{starts:?}");
+    assert!(starts[2..].contains(&"other"), "{starts:?}");
 }

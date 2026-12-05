@@ -74,7 +74,8 @@ Exit codes: 0 completed, 1 failed, 2 usage or validation error, 3 paused, 130 SI
 }
 
 /// Runs one fleet command; the process's exit code. `data_dir` is where runs
-/// live (`validate` and `--help` touch no storage and are given none; `run`
+/// live (`validate` and `--help` touch no storage; `validate` is given the
+/// path only to read the stored sign-in default, and `--help` none; `run`
 /// is given the path, not made yet, and makes it once the work tree is
 /// known not to snapshot it), and
 /// `explicit` says `--journal-dir` named it, so the commands printed back name
@@ -90,7 +91,9 @@ pub(crate) async fn fleet(
             stdout(help());
             Ok(0)
         }
-        FleetAction::Validate { workflow, cwd } => validate_command(&workflow, cwd).await,
+        FleetAction::Validate { workflow, cwd } => {
+            validate_command(&workflow, cwd, &data_dir).await
+        }
         FleetAction::Status { run } => {
             status_command(&data_dir, run.as_deref(), journal_dir.as_deref()).await
         }
@@ -278,9 +281,21 @@ async fn load_workflow(spec: &str, cwd: &Path) -> Result<Workflow, CliError> {
 }
 
 /// Every error, or the validated workflow; a relative `binary` is found
-/// under `cwd`.
-fn validated(workflow: &Workflow, cwd: &Path) -> Result<Resolved, Vec<ValidationError>> {
-    validate(workflow, &CoreHost::in_dir(cwd))
+/// under `cwd`, and a Claude profile without `auth` takes the default stored
+/// in `data_dir`'s settings.
+fn validated(
+    workflow: &Workflow,
+    cwd: &Path,
+    data_dir: &Path,
+) -> Result<Resolved, Vec<ValidationError>> {
+    let host = CoreHost::in_dir(cwd);
+    // `validate` is given no path when there is no home to look in.
+    let host = if data_dir.as_os_str().is_empty() {
+        host
+    } else {
+        host.with_data_dir(data_dir)
+    };
+    validate(workflow, &host)
 }
 
 fn report_errors(errors: &[ValidationError]) -> i32 {
@@ -291,13 +306,17 @@ fn report_errors(errors: &[ValidationError]) -> i32 {
 }
 
 /// `validate`: static, side-effect free; every error, not only the first.
-async fn validate_command(spec: &str, cwd: Option<PathBuf>) -> Result<i32, CliError> {
+async fn validate_command(
+    spec: &str,
+    cwd: Option<PathBuf>,
+    data_dir: &Path,
+) -> Result<i32, CliError> {
     let cwd = workspace(&match cwd {
         Some(cwd) => cwd,
         None => std::env::current_dir().map_err(|e| CliError::Run(e.to_string()))?,
     })?;
     let workflow = load_workflow(spec, &cwd).await?;
-    match validated(&workflow, &cwd) {
+    match validated(&workflow, &cwd, data_dir) {
         Ok(resolved) => {
             outln!(
                 "{}: valid, {} steps",
@@ -327,11 +346,15 @@ fn trust_summary(resolved: &Resolved) -> String {
     {
         let _ = writeln!(
             text,
-            "  {}: {} {} (mode {})",
+            "  {}: {} {} (mode {}{})",
             visible(id),
             visible(&profile.engine),
             visible(&profile.binary.display().to_string()),
-            visible(&profile.mode)
+            visible(&profile.mode),
+            profile
+                .auth
+                .as_deref()
+                .map_or_else(String::new, |auth| format!(", sign-in {}", visible(auth)))
         );
         if let octet_fleet::validate::Refs::Tests { commands, .. } = refs {
             for command in commands {
@@ -1251,7 +1274,7 @@ async fn run_command(
         }
     };
     let workflow = load_workflow(&spec, &cwd).await?;
-    let resolved = match validated(&workflow, &cwd) {
+    let resolved = match validated(&workflow, &cwd, &data_dir) {
         Ok(resolved) => resolved,
         Err(errors) => return Ok(report_errors(&errors)),
     };
@@ -1473,6 +1496,9 @@ mod tests {
             fn resolve_binary(&self, engine: &str, _: Option<&Path>) -> Option<PathBuf> {
                 Some(PathBuf::from(format!("/bin/{engine}")))
             }
+            fn default_claude_auth(&self) -> String {
+                "subscription".into()
+            }
         }
         assert_eq!(visible("/bin/cl\u{200b}aude"), "/bin/cl\\u{200b}aude");
         assert_eq!(visible("rm \u{202e}gpj.sh"), "rm \\u{202e}gpj.sh");
@@ -1489,6 +1515,8 @@ mod tests {
         }
         let text = trust_summary(&resolved);
         assert!(text.contains("/opt/cl\\u{202e}de\\u{a}sh"), "{text}");
+        // A Claude step shows how it signs in; another engine's does not.
+        assert!(text.contains("(mode ask, sign-in subscription)"), "{text}");
         assert!(
             text.contains("      $ make test\n        rm -rf \\u{200b}/tmp/x\n"),
             "{text}"

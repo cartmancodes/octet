@@ -685,6 +685,7 @@ mod tests {
                 effort: None,
                 mode: "ask".to_owned(),
                 approval_timeout_secs: 60,
+                auth: None,
             },
             session: SessionPolicy::Fresh,
             refs,

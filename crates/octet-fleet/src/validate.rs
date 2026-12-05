@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use octet_core::{DEFAULT_APPROVAL_TIMEOUT, Engine, Mode};
+use octet_core::{Auth, DEFAULT_APPROVAL_TIMEOUT, Engine, Mode, auth};
 use serde::{Deserialize, Serialize};
 
 use crate::definition::{
@@ -34,6 +34,10 @@ pub trait Host {
     /// The absolute binary to run for `engine`: `given` when the profile names
     /// one, else the provider's default. `None` when it cannot be found.
     fn resolve_binary(&self, engine: &str, given: Option<&Path>) -> Option<PathBuf>;
+
+    /// How Claude is signed in to when a profile does not say: `key` or
+    /// `subscription`. Read once, when the run starts.
+    fn default_claude_auth(&self) -> String;
 }
 
 /// The real host: `octet_core`'s engines and the process's `PATH`. A
@@ -42,6 +46,7 @@ pub trait Host {
 #[derive(Debug, Clone, Default)]
 pub struct CoreHost {
     base: Option<PathBuf>,
+    data_dir: Option<PathBuf>,
 }
 
 impl CoreHost {
@@ -50,7 +55,16 @@ impl CoreHost {
     pub fn in_dir(dir: &Path) -> Self {
         Self {
             base: Some(dir.to_path_buf()),
+            data_dir: None,
         }
+    }
+
+    /// The same host, reading Claude's default sign-in from the settings in
+    /// `dir`, Octet's data directory.
+    #[must_use]
+    pub fn with_data_dir(mut self, dir: &Path) -> Self {
+        self.data_dir = Some(dir.to_path_buf());
+        self
     }
 }
 
@@ -94,6 +108,19 @@ impl Host for CoreHost {
         }
         let path = std::env::var_os("PATH")?;
         search(std::env::split_paths(&path), &wanted)
+    }
+
+    /// The settings' `claude_auth`. With no data directory, no settings file,
+    /// or settings that cannot be read, the subscription: the same as the
+    /// CLI, where no settings mean no key.
+    fn default_claude_auth(&self) -> String {
+        self.data_dir
+            .as_deref()
+            .and_then(|dir| auth::settings::load(dir).ok())
+            .map(|settings| settings.claude_auth)
+            .unwrap_or_default()
+            .label()
+            .to_owned()
     }
 }
 
@@ -204,6 +231,11 @@ pub struct ResolvedProfile {
     pub mode: String,
     /// How long to wait on an approval, in seconds.
     pub approval_timeout_secs: u64,
+    /// How Claude is signed in to, `key` or `subscription`: set for a Claude
+    /// profile, fixed when the run starts, and `None` for any other engine.
+    /// Run state written before this existed has none.
+    #[serde(default)]
+    pub auth: Option<String>,
 }
 
 impl Step {
@@ -313,6 +345,14 @@ pub enum ValidationError {
         profile: String,
         /// The mode named.
         mode: String,
+    },
+    /// A profile's `auth` is not allowed: not for this engine, or not `key`
+    /// or `subscription`.
+    BadAuth {
+        /// The profile.
+        profile: String,
+        /// Why it is refused.
+        reason: String,
     },
     /// A profile's binary cannot be found.
     BinaryNotFound {
@@ -448,6 +488,7 @@ impl fmt::Display for ValidationError {
             Self::BadMode { profile, mode } => {
                 write!(f, "profile {profile}: mode {mode} is not a mode")
             }
+            Self::BadAuth { profile, reason } => write!(f, "profile {profile}: {reason}"),
             Self::BinaryNotFound { profile, binary } => {
                 write!(f, "profile {profile}: binary {binary} was not found")
             }
@@ -635,6 +676,37 @@ pub fn validate(workflow: &Workflow, host: &dyn Host) -> Result<Resolved, Vec<Va
     }
 }
 
+/// The profile's sign-in: set for a Claude profile (its `auth`, else the
+/// host's default now, so the run keeps it however the default changes),
+/// `None` for another engine, which has none to choose.
+fn resolve_auth(
+    name: &str,
+    profile: &Profile,
+    host: &dyn Host,
+    errors: &mut Vec<ValidationError>,
+) -> Option<String> {
+    let mut refuse = |reason: &str| {
+        errors.push(ValidationError::BadAuth {
+            profile: name.to_owned(),
+            reason: reason.to_owned(),
+        });
+        None
+    };
+    let is_claude = Engine::parse(&profile.engine) == Some(Engine::CLAUDE);
+    match profile.auth.as_deref() {
+        Some(_) if !is_claude => refuse("auth applies only to engine claude"),
+        Some(given) => match Auth::parse(given) {
+            Some(auth) => Some(auth.label().to_owned()),
+            None => refuse("auth must be key or subscription"),
+        },
+        None if is_claude => {
+            let default = host.default_claude_auth();
+            Some(Auth::parse(&default).unwrap_or_default().label().to_owned())
+        }
+        None => None,
+    }
+}
+
 fn resolve_profile(
     name: &str,
     profile: &Profile,
@@ -679,6 +751,7 @@ fn resolve_profile(
             |d| d.as_secs(),
         ),
     };
+    let auth = resolve_auth(name, profile, host, errors);
     let binary = host.resolve_binary(&profile.engine, profile.binary.as_deref());
     if binary.is_none() {
         errors.push(ValidationError::BinaryNotFound {
@@ -699,6 +772,7 @@ fn resolve_profile(
         effort: profile.effort.clone(),
         mode: mode.to_owned(),
         approval_timeout_secs,
+        auth,
     })
 }
 
@@ -1045,6 +1119,9 @@ mod tests {
         fn resolve_binary(&self, engine: &str, _given: Option<&Path>) -> Option<PathBuf> {
             Some(PathBuf::from(format!("/bin/{engine}")))
         }
+        fn default_claude_auth(&self) -> String {
+            "subscription".into()
+        }
     }
 
     struct NoBinaries;
@@ -1057,6 +1134,9 @@ mod tests {
         }
         fn resolve_binary(&self, _: &str, _: Option<&Path>) -> Option<PathBuf> {
             None
+        }
+        fn default_claude_auth(&self) -> String {
+            "subscription".into()
         }
     }
 
@@ -1407,6 +1487,145 @@ steps:
             e,
             ValidationError::BadEffort { profile, .. } if profile == "claude-research"
         )));
+    }
+
+    /// A host whose stored default sign-in says `key`.
+    struct KeyDefault;
+    impl Host for KeyDefault {
+        fn engine_known(&self, engine: &str) -> bool {
+            FakeHost.engine_known(engine)
+        }
+        fn check_effort(&self, engine: &str, effort: &str) -> Result<(), String> {
+            FakeHost.check_effort(engine, effort)
+        }
+        fn resolve_binary(&self, engine: &str, given: Option<&Path>) -> Option<PathBuf> {
+            FakeHost.resolve_binary(engine, given)
+        }
+        fn default_claude_auth(&self) -> String {
+            "key".into()
+        }
+    }
+
+    /// The custom workflow with its `p` (Claude) and `r` (Codex) profiles
+    /// replaced.
+    fn with_profiles(claude: &str, codex: &str) -> String {
+        let yaml = format!("{PREAMBLE}{MINIMAL_STEPS}")
+            .replacen("p: { engine: claude }", &format!("p: {claude}"), 1)
+            .replacen("r: { engine: codex }", &format!("r: {codex}"), 1);
+        assert!(yaml.contains(claude) && yaml.contains(codex));
+        yaml
+    }
+
+    fn auth_of(resolved: &Resolved, step: &str) -> Option<String> {
+        resolved.steps[index(resolved, step)].profile.auth.clone()
+    }
+
+    #[test]
+    fn auth_on_a_codex_profile_is_rejected() {
+        let found = errors(check(&with_profiles(
+            "{ engine: claude }",
+            "{ engine: codex, auth: key }",
+        )));
+        assert!(found.iter().any(|e| matches!(
+            e,
+            ValidationError::BadAuth { profile, reason }
+                if profile == "r" && reason == "auth applies only to engine claude"
+        )));
+        for engine in ["opencode", "antigravity"] {
+            let found = errors(check(&with_profiles(
+                "{ engine: claude }",
+                &format!("{{ engine: {engine}, auth: subscription }}"),
+            )));
+            assert!(found.iter().any(|e| matches!(
+                e,
+                ValidationError::BadAuth { reason, .. }
+                    if reason == "auth applies only to engine claude"
+            )));
+        }
+    }
+
+    #[test]
+    fn a_bad_auth_value_is_rejected() {
+        for bad in ["Key", "SUBSCRIPTION", "api", "\"\""] {
+            let found = errors(check(&with_profiles(
+                &format!("{{ engine: claude, auth: {bad} }}"),
+                "{ engine: codex }",
+            )));
+            assert!(
+                found.iter().any(|e| matches!(
+                    e,
+                    ValidationError::BadAuth { profile, reason }
+                        if profile == "p" && reason == "auth must be key or subscription"
+                )),
+                "{bad}: {found:?}"
+            );
+        }
+        let shown = ValidationError::BadAuth {
+            profile: "p".into(),
+            reason: "auth must be key or subscription".into(),
+        }
+        .to_string();
+        assert_eq!(shown, "profile p: auth must be key or subscription");
+    }
+
+    #[test]
+    fn a_claude_profile_names_its_auth() {
+        for (given, host) in [
+            ("key", &FakeHost as &dyn Host),
+            ("subscription", &KeyDefault),
+        ] {
+            let yaml = with_profiles(
+                &format!("{{ engine: claude, auth: {given} }}"),
+                "{ engine: codex }",
+            );
+            let resolved = validate(&parse(&yaml).unwrap(), host).unwrap();
+            assert_eq!(auth_of(&resolved, "research").as_deref(), Some(given));
+            assert_eq!(auth_of(&resolved, "review"), None);
+        }
+    }
+
+    #[test]
+    fn a_claude_profile_without_auth_takes_the_default_at_validation() {
+        let yaml = format!("{PREAMBLE}{MINIMAL_STEPS}");
+        let resolved = validate(&parse(&yaml).unwrap(), &KeyDefault).unwrap();
+        assert_eq!(auth_of(&resolved, "research").as_deref(), Some("key"));
+        // Another engine has no sign-in to choose, whatever the default.
+        assert_eq!(auth_of(&resolved, "review"), None);
+        let resolved = check(&yaml).unwrap();
+        assert_eq!(
+            auth_of(&resolved, "research").as_deref(),
+            Some("subscription")
+        );
+        // The choice is in the persisted form, so a recovered run keeps it.
+        let json =
+            serde_json::to_string(&validate(&parse(&yaml).unwrap(), &KeyDefault).unwrap()).unwrap();
+        let back: Resolved = serde_json::from_str(&json).unwrap();
+        assert_eq!(auth_of(&back, "research").as_deref(), Some("key"));
+    }
+
+    #[test]
+    fn the_real_host_reads_its_claude_auth_default_from_settings() {
+        let data = octet_testkit::TempDir::new("octet-fleet-host-auth");
+        std::fs::create_dir_all(data.path()).unwrap();
+        let host = CoreHost::default().with_data_dir(data.path());
+        // No settings file: no key was ever chosen.
+        assert_eq!(host.default_claude_auth(), "subscription");
+        let mut settings = auth::settings::Settings::default();
+        settings.claude_auth = Auth::Key;
+        auth::settings::save(data.path(), &settings).unwrap();
+        assert_eq!(host.default_claude_auth(), "key");
+        // Settings that cannot be read fall back, as the CLI does.
+        std::fs::write(data.path().join(auth::settings::FILE), "{ not json").unwrap();
+        assert_eq!(host.default_claude_auth(), "subscription");
+        assert_eq!(CoreHost::default().default_claude_auth(), "subscription");
+    }
+
+    #[test]
+    fn old_run_state_without_auth_loads() {
+        let old = r#"{"engine":"claude","binary":"/bin/claude","model":null,"effort":null,
+            "mode":"ask","approval_timeout_secs":60}"#;
+        let profile: ResolvedProfile = serde_json::from_str(old).unwrap();
+        assert_eq!(profile.auth, None);
     }
 
     #[test]

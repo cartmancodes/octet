@@ -205,9 +205,13 @@ async fn run() -> Result<i32, CliError> {
         } => {
             let explicit = journal_dir.is_some();
             // `--help` and `validate` touch no storage, so none is made for them;
-            // `run` makes it once it has checked where it is.
+            // `run` makes it once it has checked where it is. `validate` is
+            // given the path, if there is one, to read Claude's stored default
+            // sign-in; with none it assumes the subscription.
             let directory = if matches!(action, args::FleetAction::Run { .. }) {
                 data_dir_path(journal_dir)?
+            } else if matches!(action, args::FleetAction::Validate { .. }) {
+                data_dir_path(journal_dir).unwrap_or_default()
             } else if action.stores() {
                 data_dir(journal_dir)?
             } else {

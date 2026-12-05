@@ -90,6 +90,10 @@ pub struct Profile {
     /// How long to wait on an approval, as a duration string.
     #[serde(default)]
     pub approval_timeout: Option<String>,
+    /// How Claude is signed in to: `key` or `subscription` (Claude only).
+    /// Without it, the stored default at the time the run starts.
+    #[serde(default)]
+    pub auth: Option<String>,
 }
 
 /// What a role's step produces.

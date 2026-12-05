@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use octet_core::background::Background;
 use octet_core::{
-    ApprovalSummary, Command, Config, Engine, Event, Mode, Outcome, SendError, Session,
+    ApprovalSummary, Auth, Command, Config, Engine, Event, Mode, Outcome, SendError, Session,
 };
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -262,6 +262,11 @@ async fn open(plan: &AttemptPlan<'_>, engine: Engine, mode: Mode) -> Result<Sess
     config.approval_timeout = Duration::from_secs(profile.approval_timeout_secs);
     config.resume.clone_from(&plan.dispatch.resume_session);
     config.data_dir = Some(plan.data_dir.clone());
+    config.auth = profile
+        .auth
+        .as_deref()
+        .and_then(Auth::parse)
+        .unwrap_or_default();
     Session::open(config, dir.clone())
         .await
         .map_err(|error| format!("Cannot open the session: {error}"))
