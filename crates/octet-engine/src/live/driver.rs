@@ -82,7 +82,7 @@ pub(super) async fn run<P: Protocol>(
         child_env,
         config.cwd.clone(),
     );
-    command.env_remove = env_remove;
+    command.env_remove.extend(env_remove);
     let process = Process::spawn(&command)
         .map_err(|e| format!("Cannot start {engine}: {e}. Install the CLI and sign in first."))?;
     let mut driver = Driver {

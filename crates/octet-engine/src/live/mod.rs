@@ -32,7 +32,9 @@ pub use claude::claude_stray_reply;
 /// that builds them from a key, for code elsewhere to use without spelling
 /// the names.
 pub mod claude_vars {
-    pub use super::claude_auth::{API_KEY_VAR, HEADERS_VAR, OAUTH_VAR, TOKEN_VAR, key_env};
+    pub use super::claude_auth::{
+        API_KEY_VAR, ChildEnv, HEADERS_VAR, OAUTH_VAR, TOKEN_VAR, key_env,
+    };
 }
 pub use codex::codex_stray_reply;
 pub use image::{

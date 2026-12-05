@@ -3,7 +3,7 @@
 //! [`prepare`] returns to the `claude` child, and to nothing else.
 use super::{Config, Prepared};
 use crate::auth::{
-    Auth, Secret,
+    Auth, Secret, check_workspace,
     settings::{self, Settings},
     store::{self, KeyStore},
 };
@@ -19,18 +19,31 @@ pub const OAUTH_VAR: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 /// The variable for extra request headers, which carries the workspace.
 pub const HEADERS_VAR: &str = "ANTHROPIC_CUSTOM_HEADERS";
 
+/// The text when the stored workspace ID is not a workspace ID. It never
+/// shows the stored value.
+const BAD_WORKSPACE: &str = concat!(
+    "The stored workspace ID is not valid: run octet auth set-workspace ID, ",
+    "or octet auth set-workspace --clear"
+);
+
 /// The text when key mode has no key to use.
 const NO_KEY: &str = "No key stored: run octet auth set-key, or use --auth subscription";
 
+/// The variables to set on the child, and the inherited ones to remove.
+pub type ChildEnv = (Vec<(OsString, OsString)>, Vec<OsString>);
+
 /// What the child's environment is in key mode: the variables to set, and
 /// the inherited ones to remove (all four credential variables, so nothing
-/// the shell exported can override or shadow the stored key).
-pub fn key_env(
-    key: &Secret,
-    workspace: Option<&str>,
-) -> (Vec<(OsString, OsString)>, Vec<OsString>) {
+/// the shell exported can override or shadow the stored key). A workspace ID
+/// is checked here, so no text of any other shape (a newline would add a
+/// header) reaches the environment.
+///
+/// # Errors
+/// The workspace ID is not of the right shape; the text does not repeat it.
+pub fn key_env(key: &Secret, workspace: Option<&str>) -> Result<ChildEnv, String> {
     let mut set = vec![(OsString::from(TOKEN_VAR), OsString::from(key.expose()))];
     if let Some(id) = workspace {
+        let id = check_workspace(id).map_err(|_| BAD_WORKSPACE.to_owned())?;
         set.push((
             OsString::from(HEADERS_VAR),
             OsString::from(format!("anthropic-workspace-id: {id}")),
@@ -40,7 +53,7 @@ pub fn key_env(
         .into_iter()
         .map(OsString::from)
         .collect();
-    (set, remove)
+    Ok((set, remove))
 }
 
 /// Claude's `prepare` step: nothing in subscription mode; in key mode, the
@@ -79,7 +92,7 @@ pub(crate) fn prepare_with(
         .read()
         .map_err(|error| error.to_string())?
         .ok_or_else(|| NO_KEY.to_owned())?;
-    let (env, env_remove) = key_env(&key, settings.workspace.as_deref());
+    let (env, env_remove) = key_env(&key, settings.workspace.as_deref())?;
     Ok(Prepared {
         env,
         env_remove,
@@ -130,7 +143,7 @@ mod tests {
     #[test]
     fn both_key_kinds_use_the_token_variable() {
         for text in [USER_KIND, API_KIND] {
-            let (set, _) = key_env(&key(text), None);
+            let (set, _) = key_env(&key(text), None).unwrap();
             assert_eq!(set, vec![(os(TOKEN_VAR), os(text))]);
             assert!(set.iter().all(|(name, _)| name != API_KEY_VAR));
         }
@@ -138,7 +151,7 @@ mod tests {
 
     #[test]
     fn key_mode_removes_inherited_credentials() {
-        let (_, remove) = key_env(&key(USER_KIND), Some("wrkspc_abc"));
+        let (_, remove) = key_env(&key(USER_KIND), Some("wrkspc_abc")).unwrap();
         assert_eq!(remove, ALL.map(os).to_vec());
         let prepared = prepare_with(
             &key_config(),
@@ -153,7 +166,7 @@ mod tests {
 
     #[test]
     fn a_workspace_adds_the_header() {
-        let (set, _) = key_env(&key(USER_KIND), Some("wrkspc_abc"));
+        let (set, _) = key_env(&key(USER_KIND), Some("wrkspc_abc")).unwrap();
         assert_eq!(
             set,
             vec![
@@ -161,8 +174,31 @@ mod tests {
                 (os(HEADERS_VAR), os("anthropic-workspace-id: wrkspc_abc")),
             ]
         );
-        let (set, _) = key_env(&key(USER_KIND), None);
+        let (set, _) = key_env(&key(USER_KIND), None).unwrap();
         assert!(set.iter().all(|(name, _)| name != HEADERS_VAR));
+    }
+
+    #[test]
+    fn a_bad_workspace_never_reaches_the_environment() {
+        for bad in [
+            "wrkspc_a\nX-Evil: 1",
+            "wrkspc_a\0b",
+            "wrkspc_",
+            "abc",
+            "",
+            " wrkspc_abc",
+        ] {
+            let error = key_env(&key(USER_KIND), Some(bad)).unwrap_err();
+            assert!(
+                error.contains("octet auth set-workspace --clear"),
+                "{error}"
+            );
+            assert!(!error.contains("Evil"), "{error}");
+            let mut settings = Settings::default();
+            settings.workspace = Some(bad.to_owned());
+            let prepared = prepare_with(&key_config(), &MemStore(Some(key(USER_KIND))), &settings);
+            assert_eq!(prepared.unwrap_err(), error);
+        }
     }
 
     #[test]
