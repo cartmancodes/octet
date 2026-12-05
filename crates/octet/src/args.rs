@@ -510,6 +510,11 @@ fn parse_auth(args: impl Iterator<Item = OsString>) -> Result<Parsed, CliError> 
     }
     let mut words = words.into_iter();
     let name = match words.next() {
+        None if clear => {
+            return Err(usage(
+                "Unknown octet auth action --clear. Use octet auth --help",
+            ));
+        }
         None => "status".to_owned(),
         Some(name) => name.ok_or_else(|| usage("Unknown auth command. Use auth --help."))?,
     };
@@ -855,10 +860,15 @@ mod tests {
             &["auth", "set-workspace", secret],
             &["auth", "set-workspace", "--clear", "wrkspc_01Ab"],
             &["auth", "set-workspace"],
+            &["auth", "--clear"],
         ] {
             let message = error(list);
             assert!(!message.contains(secret), "{list:?}: {message}");
         }
+        assert_eq!(
+            error(&["auth", "--clear"]),
+            "Unknown octet auth action --clear. Use octet auth --help"
+        );
         assert_eq!(
             error(&["auth", "set-key", "x"]),
             "octet auth set-key takes no arguments: it asks for the key, or reads it from stdin"

@@ -206,10 +206,10 @@ pub fn classify(program: &str, status: i32, stderr: &str) -> StoreError {
     {
         return StoreError::Locked(first);
     }
+    // "No such secret collection" is not here: a service answered, so it exists.
     let missing_service = [
         "was not provided by any .service files",
         "Cannot autolaunch",
-        "No such secret collection",
     ];
     if missing_service.iter().any(|text| stderr.contains(text)) {
         return StoreError::Unavailable;
@@ -663,13 +663,24 @@ mod tests {
         for stderr in [
             "Cannot autolaunch D-Bus without X11 $DISPLAY",
             "The name org.freedesktop.secrets was not provided by any .service files",
-            "No such secret collection at path: /org/freedesktop/secrets/collection/login",
         ] {
             assert!(
                 matches!(classify("secret-tool", 1, stderr), StoreError::Unavailable),
                 "{stderr}"
             );
         }
+        // A service that answers "no such collection" is there, so this is an error.
+        assert_eq!(
+            classify(
+                "secret-tool",
+                1,
+                "No such secret collection at path: /org/freedesktop/secrets/collection/login\n"
+            ),
+            StoreError::Failed(
+                "No such secret collection at path: /org/freedesktop/secrets/collection/login"
+                    .to_owned()
+            )
+        );
         match classify(
             "/usr/bin/security",
             1,
@@ -911,7 +922,6 @@ mod tests {
         for stderr in [
             "Cannot autolaunch D-Bus without X11 $DISPLAY",
             "The name org.freedesktop.secrets was not provided by any .service files",
-            "No such secret collection at path: /org/freedesktop/secrets/collection/login",
         ] {
             assert_eq!(
                 probe_outcome(&finished(1, "", stderr)),
@@ -925,6 +935,13 @@ mod tests {
     fn a_probe_that_fails_any_other_way_is_an_error_not_a_fallback() {
         let locked = probe_outcome(&finished(1, "", "User interaction is not allowed."));
         assert!(matches!(locked, Err(StoreError::Locked(_))), "{locked:?}");
+        let collection =
+            "No such secret collection at path: /org/freedesktop/secrets/collection/login";
+        assert_eq!(
+            probe_outcome(&finished(1, "", collection)),
+            Err(StoreError::Failed(collection.to_owned())),
+            "a Secret Service that answers exists, so this is no reason to use the file"
+        );
         let refused = probe_outcome(&finished(1, "", "secret-tool: Access denied\nmore"));
         assert_eq!(
             refused,

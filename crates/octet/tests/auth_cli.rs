@@ -1,5 +1,9 @@
-//! `octet auth`, as a process. Every run names a data folder whose settings
-//! already record the file store, so no keychain is ever touched.
+//! `octet auth`, as a process. Nothing here may reach the real keychain: the
+//! macOS login keychain, or the Linux Secret Service. That is enforced, not
+//! just meant. Every run goes through `auth`, which first checks the data
+//! folder's settings (`guard`) and panics, before spawning anything, unless the
+//! store recorded there is the file store. A `set-key` with no recorded store
+//! would pick the real keychain, so it panics too.
 #![expect(
     clippy::unwrap_used,
     reason = "test code: an unwrap that fails is the test failing"
@@ -27,8 +31,33 @@ fn data(prefix: &str) -> TempDir {
     dir
 }
 
-/// Runs `octet auth ARGS --journal-dir DIR` with `stdin` as its input.
+thread_local! {
+    /// How many times this test thread has started the binary.
+    static SPAWNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Panics unless running `octet auth ARGS` in `dir` is certain to stay off the
+/// real keychain: the settings there must record the file store. With no
+/// store recorded, only an action that never opens a store may run; `set-key`
+/// would pick the real keychain.
+fn guard(dir: &Path, args: &[&str]) {
+    let text = std::fs::read(dir.join("settings.json")).unwrap_or_default();
+    let settings: serde_json::Value = serde_json::from_slice(&text).unwrap_or_default();
+    match settings.get("key_store").and_then(|store| store.as_str()) {
+        Some("file") => {}
+        None if !args.contains(&"set-key") => {}
+        other => panic!(
+            "refusing to run `octet auth {args:?}`: key_store is {other:?}, not \"file\", \
+             so it could reach the real keychain"
+        ),
+    }
+}
+
+/// Runs `octet auth ARGS --journal-dir DIR` with `stdin` as its input, after
+/// the guard has agreed to it.
 fn auth(dir: &Path, args: &[&str], stdin: &str) -> Output {
+    guard(dir, args);
+    SPAWNED.set(SPAWNED.get() + 1);
     let mut child = Command::new(env!("CARGO_BIN_EXE_octet"))
         .arg("auth")
         .args(args)
@@ -119,13 +148,13 @@ fn set_key_rejects_a_bad_shape() {
     let dir = data("octet-auth-cli-shape");
     let bad = "sk-ant-usr-tooshort";
     let output = auth(dir.path(), &["set-key"], &format!("{bad}\n"));
-    assert_ne!(output.status.code(), Some(0));
+    assert_eq!(output.status.code(), Some(1));
     for text in [out(&output), err(&output)] {
         assert!(!text.contains(bad), "{text}");
     }
     assert!(!dir.path().join("claude.key").exists());
     let output = auth(dir.path(), &["set-key"], "");
-    assert_ne!(output.status.code(), Some(0), "an empty line is not a key");
+    assert_eq!(output.status.code(), Some(1), "an empty line is not a key");
     assert!(!dir.path().join("claude.key").exists());
 }
 
@@ -268,4 +297,43 @@ fn other_usage_errors_exit_2_without_echoing() {
     let help = auth(dir.path(), &["--help"], "");
     assert_eq!(help.status.code(), Some(0));
     assert!(out(&help).contains("octet auth"), "{}", out(&help));
+}
+
+#[test]
+fn the_guard_stops_a_set_key_that_could_reach_the_real_keychain() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let dir = TempDir::new("octet-auth-cli-guard");
+    std::fs::create_dir_all(dir.path()).unwrap();
+    let spawned = SPAWNED.get();
+    let refused = |dir: &Path| {
+        let caught = catch_unwind(AssertUnwindSafe(|| auth(dir, &["set-key"], DUMMY)));
+        let message = caught.expect_err("the guard must panic");
+        let text = message
+            .downcast_ref::<String>()
+            .cloned()
+            .unwrap_or_default();
+        assert!(text.contains("refusing to run"), "{text}");
+        assert!(!text.contains(DUMMY), "{text}");
+    };
+    // No settings at all: `set-key` would pick the real keychain.
+    refused(dir.path());
+    // Settings with no store recorded.
+    std::fs::write(dir.path().join("settings.json"), r#"{"claude_auth":"key"}"#).unwrap();
+    refused(dir.path());
+    // The keychain recorded: even a read would touch it.
+    std::fs::write(
+        dir.path().join("settings.json"),
+        r#"{"key_store":"keychain"}"#,
+    )
+    .unwrap();
+    refused(dir.path());
+    let caught = catch_unwind(AssertUnwindSafe(|| auth(dir.path(), &["status"], "")));
+    assert!(caught.is_err(), "status would read the real keychain");
+    // Not one of those started the binary.
+    assert_eq!(SPAWNED.get(), spawned, "the binary was started");
+    assert!(!dir.path().join("claude.key").exists());
+    // An action that never opens a store may run with none recorded.
+    std::fs::write(dir.path().join("settings.json"), "{}").unwrap();
+    assert_eq!(auth(dir.path(), &["status"], "").status.code(), Some(0));
+    assert_eq!(SPAWNED.get(), spawned + 1);
 }
