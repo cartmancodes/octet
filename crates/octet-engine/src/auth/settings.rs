@@ -1,21 +1,13 @@
 //! `<data dir>/settings.json`: what Octet remembers about how Claude is
 //! signed in to. Settings it does not know yet are kept, so a later version's
 //! choices survive a save by this one.
-use super::{Auth, StoreKind};
+use super::{Auth, StoreKind, write_private};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::{
-    io::Write as _,
-    os::unix::fs::OpenOptionsExt as _,
-    path::Path,
-    sync::atomic::{AtomicU64, Ordering},
-};
+use std::path::Path;
 
 /// The file's name inside the data folder.
 pub const FILE: &str = "settings.json";
-
-/// Numbers temporary file names, so two saves in one process never share one.
-static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 /// What the settings file holds.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,23 +57,7 @@ pub fn save(data_dir: &Path, settings: &Settings) -> Result<(), String> {
         |error: &dyn std::fmt::Display| format!("Could not write {}: {error}", path.display());
     let mut text = serde_json::to_string_pretty(settings).map_err(|error| failed(&error))?;
     text.push('\n');
-    let temp = data_dir.join(format!(
-        "{FILE}.{}.{}.tmp",
-        std::process::id(),
-        NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temp)
-        .and_then(|mut file| file.write_all(text.as_bytes()))
-        .and_then(|()| std::fs::rename(&temp, &path))
-        .map_err(|error| {
-            // Removing a temporary file this call may not even have made.
-            let _ = std::fs::remove_file(&temp);
-            failed(&error)
-        })
+    write_private(data_dir, FILE, text.as_bytes()).map_err(|error| failed(&error))
 }
 
 #[cfg(test)]

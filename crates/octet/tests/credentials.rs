@@ -1,6 +1,7 @@
-//! Octet never reads vendor credentials or holds an API key: each vendor
-//! CLI authenticates itself. This guard fails the build if harness source
-//! names a credential store or a secret-looking environment variable.
+//! Octet never reads vendor credentials. It holds one key only when the owner
+//! gives it one (Claude BYOK), and the allow-list names the only files that
+//! may touch it. This guard fails the build if harness source names a
+//! credential store or a secret-looking environment variable anywhere else.
 //! It replaces the Python guard (`backend/app/invariants.py`) removed with the
 //! Python code; the marker list is unchanged.
 use std::path::{Path, PathBuf};
@@ -21,6 +22,14 @@ const MARKERS: [&str; 12] = [
     "ANTHROPIC_AUTH_TOKEN",
 ];
 const SECRET_SUFFIXES: [&str; 4] = ["API_KEY", "OAUTH_TOKEN", "SESSION_KEY", "AUTH_TOKEN"];
+
+/// The only files that may hold a marker or a secret name: each repo-relative
+/// path (with `/` separators) maps to the markers and names it may contain.
+/// Anything else in those files is still a violation.
+const ALLOWED: &[(&str, &[&str])] = &[(
+    "crates/octet-engine/src/auth/store.rs",
+    &["find-generic-password"],
+)];
 
 /// A name ending in a secret suffix, anywhere on the line: in a literal
 /// (`.env(`, `set_var(`, an env list, a call rustfmt split across lines, a
@@ -51,6 +60,36 @@ fn violations(source: &str) -> Vec<(usize, String)> {
         }
     }
     found
+}
+
+/// The violations in `source`, found in the file at repo-relative `path`,
+/// less the findings `ALLOWED` grants that path.
+fn violations_in(path: &str, source: &str) -> Vec<(usize, String)> {
+    let allowed: Vec<String> = ALLOWED
+        .iter()
+        .filter(|(allowed_path, _)| *allowed_path == path)
+        .flat_map(|(_, names)| names.iter())
+        .flat_map(|name| {
+            [
+                format!("credential store {name:?}"),
+                format!("secret variable {name:?}"),
+            ]
+        })
+        .collect();
+    violations(source)
+        .into_iter()
+        .filter(|(_, rule)| !allowed.contains(rule))
+        .collect()
+}
+
+/// A file's path from the repository root, written with `/` separators.
+fn repo_relative(path: &Path) -> String {
+    path.strip_prefix(common::root())
+        .unwrap_or(path)
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// Everything the guard reads: the crates' Rust sources, and the scripts
@@ -103,7 +142,7 @@ fn workspace_names_no_credential_store() {
         let bytes = std::fs::read(&file)
             .unwrap_or_else(|error| panic!("cannot read {}: {error}", file.display()));
         let source = String::from_utf8_lossy(&bytes);
-        for (line, rule) in violations(&source) {
+        for (line, rule) in violations_in(&repo_relative(&file), &source) {
             report.push(format!("{}:{line}: {rule}", file.display()));
         }
     }
@@ -112,6 +151,28 @@ fn workspace_names_no_credential_store() {
         "credential guard violations:\n{}",
         report.join("\n")
     );
+}
+
+#[test]
+fn allowed_findings_apply_only_to_their_file() {
+    let sample = "find-generic-password";
+    assert!(violations_in("crates/octet-engine/src/auth/store.rs", sample).is_empty());
+    assert!(!violations_in("crates/octet/src/main.rs", sample).is_empty());
+    // Only the marker the path is granted: nothing else rides along.
+    let other = "~/.codex/auth.json find-generic-password";
+    let found = violations_in("crates/octet-engine/src/auth/store.rs", other);
+    assert_eq!(found.len(), 3, "{found:?}"); // .codex/auth, auth.json, /auth.json
+}
+
+#[test]
+fn every_allowed_path_exists() {
+    for (path, names) in ALLOWED {
+        assert!(!names.is_empty(), "{path} is allowed nothing");
+        assert!(
+            common::root().join(path).is_file(),
+            "{path} is not a file under the repo root"
+        );
+    }
 }
 
 #[test]

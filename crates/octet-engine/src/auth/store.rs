@@ -1,0 +1,715 @@
+//! Where the Claude key is kept: the operating system's keychain (macOS
+//! `security`, Linux `secret-tool`) when there is one, else a private file in
+//! Octet's data folder. The key reaches those tools only on their standard
+//! input, never as an argument.
+use super::{Secret, StoreKind, check_key, write_private};
+use std::{
+    fmt,
+    io::Write as _,
+    os::unix::fs::PermissionsExt as _,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+/// What the key is filed under, as the service (macOS) or attribute (Linux).
+const SERVICE: &str = "dev.octet.claude-key";
+/// The account (macOS) or attribute (Linux) the key is filed under.
+const ACCOUNT: &str = "octet";
+/// The name of the file store's file inside the data folder.
+const FILE: &str = "claude.key";
+/// The macOS tool.
+const SECURITY: &str = "/usr/bin/security";
+/// The Linux tool.
+const SECRET_TOOL: &str = "secret-tool";
+/// What `security` exits with when it finds no such item.
+const MAC_NOT_FOUND: i32 = 44;
+/// What `security` exits with when the keychain wants the user at the Mac.
+const MAC_INTERACTION: [i32; 2] = [36, 51];
+
+/// Why the key could not be read, written or cleared.
+#[derive(Debug, PartialEq, Eq)]
+pub enum StoreError {
+    /// This machine has no keychain Octet can use.
+    Unavailable,
+    /// The keychain is locked; the text says what the tool reported.
+    Locked(String),
+    /// Anything else, as a sentence for the user.
+    Failed(String),
+}
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unavailable => f.write_str("No keychain is available on this machine"),
+            Self::Locked(_) => {
+                f.write_str("The keychain is locked: unlock it (log in at the Mac) and try again")
+            }
+            Self::Failed(text) => f.write_str(text),
+        }
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+/// A place the one key is kept.
+pub trait KeyStore: Send + Sync {
+    /// Which store this is.
+    fn kind(&self) -> StoreKind;
+
+    /// The stored key; `None` when there is none.
+    ///
+    /// # Errors
+    ///
+    /// When the store cannot be read.
+    fn read(&self) -> Result<Option<Secret>, StoreError>;
+
+    /// Stores the key, replacing any old one.
+    ///
+    /// # Errors
+    ///
+    /// When the store cannot be written.
+    fn write(&self, key: &Secret) -> Result<(), StoreError>;
+
+    /// Removes the key; there being none is fine.
+    ///
+    /// # Errors
+    ///
+    /// When the store cannot be changed.
+    fn clear(&self) -> Result<(), StoreError>;
+}
+
+/// A tool to run. These are built apart from running them so tests can check
+/// them without a keychain. The key may be in `stdin`, and nowhere else.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ToolCall {
+    /// The program to run.
+    pub program: &'static str,
+    /// Its arguments.
+    pub args: Vec<String>,
+    /// What to send it on standard input.
+    pub stdin: Option<String>,
+}
+
+impl fmt::Debug for ToolCall {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ToolCall")
+            .field("program", &self.program)
+            .field("args", &self.args)
+            .field("stdin", &self.stdin.as_ref().map(|_| "<hidden>"))
+            .finish()
+    }
+}
+
+fn strings(parts: &[&str]) -> Vec<String> {
+    parts.iter().map(|part| (*part).to_owned()).collect()
+}
+
+/// The macOS call that stores `key`: one `add-generic-password` command, fed
+/// to an interactive `security` so the key is not in its arguments.
+pub fn mac_write(key: &Secret) -> ToolCall {
+    ToolCall {
+        program: SECURITY,
+        args: strings(&["-i"]),
+        stdin: Some(format!(
+            "add-generic-password -U -s {SERVICE} -a {ACCOUNT} -w {}\n",
+            key.expose()
+        )),
+    }
+}
+
+/// The macOS call that prints the stored key.
+pub fn mac_read() -> ToolCall {
+    ToolCall {
+        program: SECURITY,
+        args: strings(&["find-generic-password", "-s", SERVICE, "-a", ACCOUNT, "-w"]),
+        stdin: None,
+    }
+}
+
+/// The macOS call that deletes the stored key.
+pub fn mac_clear() -> ToolCall {
+    ToolCall {
+        program: SECURITY,
+        args: strings(&["delete-generic-password", "-s", SERVICE, "-a", ACCOUNT]),
+        stdin: None,
+    }
+}
+
+/// The Linux call that stores `key`, which `secret-tool` reads from stdin.
+pub fn linux_write(key: &Secret) -> ToolCall {
+    ToolCall {
+        program: SECRET_TOOL,
+        args: strings(&[
+            "store",
+            "--label=Octet Claude key",
+            "service",
+            SERVICE,
+            "account",
+            ACCOUNT,
+        ]),
+        stdin: Some(key.expose().to_owned()),
+    }
+}
+
+/// The Linux call that prints the stored key.
+pub fn linux_read() -> ToolCall {
+    ToolCall {
+        program: SECRET_TOOL,
+        args: strings(&["lookup", "service", SERVICE, "account", ACCOUNT]),
+        stdin: None,
+    }
+}
+
+/// The Linux call that deletes the stored key.
+pub fn linux_clear() -> ToolCall {
+    ToolCall {
+        program: SECRET_TOOL,
+        args: strings(&["clear", "service", SERVICE, "account", ACCOUNT]),
+        stdin: None,
+    }
+}
+
+/// The text with every key-looking word replaced by its redacted form.
+fn without_keys(text: &str) -> String {
+    text.split_inclusive(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        .map(|piece| {
+            let word = piece
+                .trim_end_matches(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+            if word.starts_with("sk-ant-") {
+                let shown = if word.chars().count() >= 40 {
+                    Secret(word.to_owned()).redacted()
+                } else {
+                    "sk-ant-…".to_owned()
+                };
+                format!("{shown}{}", &piece[word.len()..])
+            } else {
+                piece.to_owned()
+            }
+        })
+        .collect()
+}
+
+/// What a tool's failure means. A message that holds a key comes back with
+/// the key replaced by its redacted form.
+pub fn classify(program: &str, status: i32, stderr: &str) -> StoreError {
+    let stderr = without_keys(stderr);
+    let first = stderr.lines().next().unwrap_or("").trim().to_owned();
+    let mac = program == SECURITY;
+    if stderr.contains("User interaction is not allowed")
+        || (mac && MAC_INTERACTION.contains(&status) && stderr.contains("interaction"))
+    {
+        return StoreError::Locked(first);
+    }
+    let missing_service = [
+        "was not provided by any .service files",
+        "Cannot autolaunch",
+        "No such secret collection",
+    ];
+    if missing_service.iter().any(|text| stderr.contains(text)) {
+        return StoreError::Unavailable;
+    }
+    if first.is_empty() {
+        StoreError::Failed(format!("{program} failed with status {status}"))
+    } else {
+        StoreError::Failed(first)
+    }
+}
+
+/// What `lookup` and `find` printed, as a key, or nothing when there was no
+/// key to find.
+fn read_outcome(
+    program: &str,
+    status: i32,
+    stdout: &str,
+    stderr: &str,
+) -> Result<Option<Secret>, StoreError> {
+    let mac = program == SECURITY;
+    if status == 0 {
+        return check_key(stdout).map(Some).map_err(|_| {
+            StoreError::Failed(
+                "The keychain holds something that is not an Anthropic key: run octet auth set-key again"
+                    .to_owned(),
+            )
+        });
+    }
+    let none_found = if mac {
+        status == MAC_NOT_FOUND
+    } else {
+        status == 1 && stdout.trim().is_empty() && stderr.trim().is_empty()
+    };
+    if none_found {
+        Ok(None)
+    } else {
+        Err(classify(program, status, stderr))
+    }
+}
+
+/// Whether a store call worked. `security -i` can report a failed command on
+/// its standard error and still exit cleanly, so any message there is a failure.
+fn write_outcome(program: &str, status: i32, stderr: &str) -> Result<(), StoreError> {
+    let quiet = program != SECURITY || stderr.trim().is_empty();
+    if status == 0 && quiet {
+        Ok(())
+    } else {
+        Err(classify(program, status, stderr))
+    }
+}
+
+/// Whether a clear worked; there being no key to clear is fine.
+fn clear_outcome(program: &str, status: i32, stderr: &str) -> Result<(), StoreError> {
+    if status == 0 || (program == SECURITY && status == MAC_NOT_FOUND) {
+        Ok(())
+    } else {
+        Err(classify(program, status, stderr))
+    }
+}
+
+/// What a finished tool left: its exit status, standard output and standard error.
+struct Done {
+    status: i32,
+    stdout: String,
+    stderr: String,
+}
+
+/// Runs a call with its stdin piped and its output captured.
+fn run(call: &ToolCall) -> Result<Done, StoreError> {
+    let mut child = Command::new(call.program)
+        .args(&call.args)
+        .stdin(if call.stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                StoreError::Unavailable
+            } else {
+                StoreError::Failed(format!("Could not run {}: {error}", call.program))
+            }
+        })?;
+    if let (Some(text), Some(mut stdin)) = (&call.stdin, child.stdin.take()) {
+        // A tool that exits before reading its input is judged by its status.
+        let _ = stdin.write_all(text.as_bytes());
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|error| StoreError::Failed(format!("Could not run {}: {error}", call.program)))?;
+    Ok(Done {
+        status: output.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    })
+}
+
+/// The calls this operating system's keychain tool takes.
+struct Calls {
+    write: fn(&Secret) -> ToolCall,
+    read: fn() -> ToolCall,
+    clear: fn() -> ToolCall,
+}
+
+#[cfg(target_os = "macos")]
+static CALLS: Option<Calls> = Some(Calls {
+    write: mac_write,
+    read: mac_read,
+    clear: mac_clear,
+});
+#[cfg(target_os = "linux")]
+static CALLS: Option<Calls> = Some(Calls {
+    write: linux_write,
+    read: linux_read,
+    clear: linux_clear,
+});
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+static CALLS: Option<Calls> = None;
+
+/// The operating system's keychain, through its command-line tool.
+struct Keychain;
+
+impl Keychain {
+    fn calls() -> Result<&'static Calls, StoreError> {
+        CALLS.as_ref().ok_or(StoreError::Unavailable)
+    }
+}
+
+impl KeyStore for Keychain {
+    fn kind(&self) -> StoreKind {
+        StoreKind::Keychain
+    }
+
+    fn read(&self) -> Result<Option<Secret>, StoreError> {
+        let call = (Self::calls()?.read)();
+        let done = run(&call)?;
+        read_outcome(call.program, done.status, &done.stdout, &done.stderr)
+    }
+
+    fn write(&self, key: &Secret) -> Result<(), StoreError> {
+        let call = (Self::calls()?.write)(key);
+        let done = run(&call)?;
+        write_outcome(call.program, done.status, &done.stderr)
+    }
+
+    fn clear(&self) -> Result<(), StoreError> {
+        let call = (Self::calls()?.clear)();
+        let done = run(&call)?;
+        clear_outcome(call.program, done.status, &done.stderr)
+    }
+}
+
+/// A private file in the data folder.
+struct FileStore {
+    dir: PathBuf,
+}
+
+impl FileStore {
+    fn path(&self) -> PathBuf {
+        self.dir.join(FILE)
+    }
+}
+
+impl KeyStore for FileStore {
+    fn kind(&self) -> StoreKind {
+        StoreKind::File
+    }
+
+    fn read(&self) -> Result<Option<Secret>, StoreError> {
+        let path = self.path();
+        let failed = |what: &str| StoreError::Failed(format!("{}: {what}", path.display()));
+        let mode = match std::fs::metadata(&path) {
+            Ok(meta) => meta.permissions().mode(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(failed(&format!("could not be read: {error}"))),
+        };
+        if mode & 0o077 != 0 {
+            return Err(StoreError::Failed(format!(
+                "{} must be readable only by you (chmod 600)",
+                path.display()
+            )));
+        }
+        let text = std::fs::read_to_string(&path)
+            .map_err(|error| failed(&format!("could not be read: {error}")))?;
+        check_key(&text)
+            .map(Some)
+            .map_err(|_| failed("does not hold an Anthropic key: run octet auth set-key again"))
+    }
+
+    fn write(&self, key: &Secret) -> Result<(), StoreError> {
+        std::fs::create_dir_all(&self.dir)
+            .and_then(|()| write_private(&self.dir, FILE, key.expose().as_bytes()))
+            .map_err(|error| {
+                StoreError::Failed(format!(
+                    "Could not write {}: {error}",
+                    self.path().display()
+                ))
+            })
+    }
+
+    fn clear(&self) -> Result<(), StoreError> {
+        match std::fs::remove_file(self.path()) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(StoreError::Failed(format!(
+                "Could not remove {}: {error}",
+                self.path().display()
+            ))),
+        }
+    }
+}
+
+/// The store of this kind, with `data_dir` for the file store.
+pub fn open(kind: StoreKind, data_dir: &Path) -> Box<dyn KeyStore> {
+    match kind {
+        StoreKind::Keychain => Box::new(Keychain),
+        StoreKind::File => Box::new(FileStore {
+            dir: data_dir.to_path_buf(),
+        }),
+    }
+}
+
+/// The keychain if there is one to use, else the file store.
+pub fn pick(data_dir: &Path) -> Box<dyn KeyStore> {
+    open(
+        if keychain_available() {
+            StoreKind::Keychain
+        } else {
+            StoreKind::File
+        },
+        data_dir,
+    )
+}
+
+/// Whether the keychain can be used: on macOS always; on Linux when
+/// `secret-tool` is installed and a Secret Service answers it; elsewhere never.
+pub fn keychain_available() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        true
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let probe = ToolCall {
+            program: SECRET_TOOL,
+            args: strings(&["search", "service", SERVICE]),
+            stdin: None,
+        };
+        run(&probe).is_ok_and(|done| {
+            !matches!(
+                classify(SECRET_TOOL, done.status, &done.stderr),
+                StoreError::Unavailable
+            )
+        })
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::check_key;
+    use octet_testkit::TempDir;
+
+    /// A made-up key.
+    const DUMMY: &str = "sk-ant-usr-0123456789abcdefghijklmnopqrstuvwxyz";
+
+    fn dummy() -> Secret {
+        check_key(DUMMY).unwrap()
+    }
+
+    fn args(call: &ToolCall) -> Vec<&str> {
+        call.args.iter().map(String::as_str).collect()
+    }
+
+    #[test]
+    fn key_is_never_an_argument() {
+        let key = dummy();
+        let calls = [
+            mac_write(&key),
+            mac_read(),
+            mac_clear(),
+            linux_write(&key),
+            linux_read(),
+            linux_clear(),
+        ];
+        for call in &calls {
+            assert!(!call.args.join(" ").contains(DUMMY), "{call:?}");
+            assert!(!format!("{call:?}").contains(DUMMY), "Debug leaks the key");
+        }
+        for call in [&calls[0], &calls[3]] {
+            assert!(call.stdin.as_deref().unwrap().contains(DUMMY));
+        }
+        for call in [&calls[1], &calls[2], &calls[4], &calls[5]] {
+            assert_eq!(call.stdin, None);
+        }
+    }
+
+    #[test]
+    fn mac_write_sends_one_command_on_stdin() {
+        let call = mac_write(&dummy());
+        assert_eq!(call.program, "/usr/bin/security");
+        assert_eq!(args(&call), ["-i"]);
+        assert_eq!(
+            call.stdin.as_deref(),
+            Some(
+                format!("add-generic-password -U -s dev.octet.claude-key -a octet -w {DUMMY}\n")
+                    .as_str()
+            )
+        );
+    }
+
+    #[test]
+    fn mac_read_and_clear_shapes() {
+        let read = mac_read();
+        assert_eq!(read.program, "/usr/bin/security");
+        assert_eq!(
+            args(&read),
+            [
+                "find-generic-password",
+                "-s",
+                "dev.octet.claude-key",
+                "-a",
+                "octet",
+                "-w"
+            ]
+        );
+        let clear = mac_clear();
+        assert_eq!(clear.program, "/usr/bin/security");
+        assert_eq!(
+            args(&clear),
+            [
+                "delete-generic-password",
+                "-s",
+                "dev.octet.claude-key",
+                "-a",
+                "octet"
+            ]
+        );
+    }
+
+    #[test]
+    fn linux_shapes() {
+        let write = linux_write(&dummy());
+        assert_eq!(write.program, "secret-tool");
+        assert_eq!(
+            args(&write),
+            [
+                "store",
+                "--label=Octet Claude key",
+                "service",
+                "dev.octet.claude-key",
+                "account",
+                "octet"
+            ]
+        );
+        assert_eq!(write.stdin.as_deref(), Some(DUMMY), "no newline");
+        let attributes = ["service", "dev.octet.claude-key", "account", "octet"];
+        assert_eq!(args(&linux_read()), [&["lookup"][..], &attributes].concat());
+        assert_eq!(args(&linux_clear()), [&["clear"][..], &attributes].concat());
+        assert_eq!(linux_read().program, "secret-tool");
+        assert_eq!(linux_clear().program, "secret-tool");
+    }
+
+    #[test]
+    fn store_errors_are_classified() {
+        let locked = classify(
+            "/usr/bin/security",
+            36,
+            "security: SecKeychainItemCreateFromContent (<unknown>): User interaction is not allowed.\n",
+        );
+        assert!(matches!(locked, StoreError::Locked(_)), "{locked:?}");
+        assert_eq!(
+            locked.to_string(),
+            "The keychain is locked: unlock it (log in at the Mac) and try again"
+        );
+        assert!(matches!(
+            classify("/usr/bin/security", 51, "interaction not possible"),
+            StoreError::Locked(_)
+        ));
+        for stderr in [
+            "Cannot autolaunch D-Bus without X11 $DISPLAY",
+            "The name org.freedesktop.secrets was not provided by any .service files",
+            "No such secret collection at path: /org/freedesktop/secrets/collection/login",
+        ] {
+            assert!(
+                matches!(classify("secret-tool", 1, stderr), StoreError::Unavailable),
+                "{stderr}"
+            );
+        }
+        match classify(
+            "/usr/bin/security",
+            1,
+            "security: something odd\nsecond line\n",
+        ) {
+            StoreError::Failed(text) => assert_eq!(text, "security: something odd"),
+            other => panic!("{other:?}"),
+        }
+        match classify("secret-tool", 1, "") {
+            StoreError::Failed(text) => assert!(text.contains("secret-tool"), "{text}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_key_in_stderr_is_replaced() {
+        let stderr = format!("security: bad value {DUMMY} for -w\n");
+        match classify("/usr/bin/security", 1, &stderr) {
+            StoreError::Failed(text) => {
+                assert!(!text.contains(DUMMY), "{text}");
+                assert!(text.contains("sk-ant-usr…wxyz"), "{text}");
+            }
+            other => panic!("{other:?}"),
+        }
+        let locked = classify(
+            "/usr/bin/security",
+            36,
+            &format!("User interaction is not allowed {DUMMY}"),
+        );
+        assert!(!format!("{locked:?}").contains(DUMMY));
+    }
+
+    #[test]
+    fn tool_output_reads_as_a_key_or_nothing() {
+        let found = format!("{DUMMY}\n");
+        let key = read_outcome("/usr/bin/security", 0, &found, "")
+            .unwrap()
+            .unwrap();
+        assert_eq!(key.expose(), DUMMY);
+        assert_eq!(
+            read_outcome("/usr/bin/security", 44, "", "not found").unwrap(),
+            None
+        );
+        assert_eq!(read_outcome("secret-tool", 1, "", "").unwrap(), None);
+        assert!(matches!(
+            read_outcome("secret-tool", 1, "", "Cannot autolaunch D-Bus"),
+            Err(StoreError::Unavailable)
+        ));
+        assert!(matches!(
+            read_outcome("/usr/bin/security", 1, "", "boom"),
+            Err(StoreError::Failed(_))
+        ));
+        // A stored value that is not a key is reported without its text.
+        match read_outcome("secret-tool", 0, "hunter2-not-a-key", "") {
+            Err(StoreError::Failed(text)) => assert!(!text.contains("hunter2"), "{text}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(clear_outcome("/usr/bin/security", 44, "").is_ok());
+        assert!(clear_outcome("secret-tool", 0, "").is_ok());
+        assert!(clear_outcome("/usr/bin/security", 1, "boom").is_err());
+        assert!(write_outcome("/usr/bin/security", 0, "").is_ok());
+        assert!(write_outcome("/usr/bin/security", 0, "security: odd failure").is_err());
+        assert!(write_outcome("secret-tool", 1, "").is_err());
+    }
+
+    #[test]
+    fn file_store_round_trips_and_is_owner_only() {
+        let dir = TempDir::new("octet-auth-store-file");
+        let store = open(StoreKind::File, dir.path());
+        assert_eq!(store.kind(), StoreKind::File);
+        assert_eq!(store.read().unwrap(), None);
+        store.write(&dummy()).unwrap();
+        let path = dir.path().join("claude.key");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), DUMMY, "no newline");
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(store.read().unwrap().unwrap().expose(), DUMMY);
+        let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(left.len(), 1, "no temporary file is left behind");
+        store.clear().unwrap();
+        assert_eq!(store.read().unwrap(), None);
+        store.clear().unwrap();
+    }
+
+    #[test]
+    fn file_store_refuses_a_readable_file() {
+        let dir = TempDir::new("octet-auth-store-readable");
+        let store = open(StoreKind::File, dir.path());
+        store.write(&dummy()).unwrap();
+        let path = dir.path().join("claude.key");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        match store.read() {
+            Err(StoreError::Failed(text)) => {
+                assert!(text.contains(&path.display().to_string()), "{text}");
+                assert!(
+                    text.ends_with("must be readable only by you (chmod 600)"),
+                    "{text}"
+                );
+                assert!(!text.contains(DUMMY));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn file_store_rejects_a_file_that_is_not_a_key() {
+        let dir = TempDir::new("octet-auth-store-bad");
+        let store = open(StoreKind::File, dir.path());
+        store.write(&dummy()).unwrap();
+        std::fs::write(dir.path().join("claude.key"), "not a key").unwrap();
+        assert!(matches!(store.read(), Err(StoreError::Failed(_))));
+    }
+}

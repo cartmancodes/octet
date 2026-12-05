@@ -3,9 +3,19 @@
 //! types for that choice, the shape checks a key and a workspace ID must
 //! pass, and the settings file that remembers the choice.
 pub mod settings;
+pub mod store;
 
 use serde::{Deserialize, Serialize};
-use std::fmt;
+use std::{
+    fmt,
+    io::Write as _,
+    os::unix::fs::OpenOptionsExt as _,
+    path::Path,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+/// Numbers temporary file names, so two writes in one process never share one.
+static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 /// Most bytes a key may have.
 const KEY_MAX: usize = 256;
@@ -95,6 +105,33 @@ impl fmt::Display for Secret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.redacted())
     }
+}
+
+/// Writes `bytes` to `dir/name` so that no one else can read them: to a
+/// temporary file in `dir` at mode 0600, which is then renamed over any old
+/// file. A failed write leaves no temporary file behind.
+///
+/// # Errors
+///
+/// When the file cannot be written.
+pub(crate) fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    let path = dir.join(name);
+    let temp = dir.join(format!(
+        "{name}.{}.{}.tmp",
+        std::process::id(),
+        NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temp)
+        .and_then(|mut file| file.write_all(bytes))
+        .and_then(|()| std::fs::rename(&temp, &path))
+        .inspect_err(|_| {
+            // Removing a temporary file this call may not even have made.
+            let _ = std::fs::remove_file(&temp);
+        })
 }
 
 /// Checks the shape of a key, after dropping one trailing newline. A key
