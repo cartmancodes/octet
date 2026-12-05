@@ -2,6 +2,7 @@
 //! runs headless (`--print`, `--rpc`).
 #![forbid(unsafe_code)]
 use args::{CliError, HubAction, Parsed, Prompt, Run};
+use octet_core::{Auth, Engine};
 use std::{
     io::IsTerminal,
     path::{Path, PathBuf},
@@ -61,6 +62,7 @@ fn help() -> String {
         "                 [--print PROMPT|- [--output text|json] | --rpc]",
         "       octet hub [serve|devices|revoke NAME|watch|install|uninstall] (the phone hub; octet hub --help)",
         "       octet pair [--journal-dir PATH] (pair a phone; octet pair --help)",
+        "       octet auth status|use|set-key|clear-key|set-workspace (Claude sign-in; octet auth --help)",
         "       octet fleet run|resume|stop|status|validate (workflows; octet fleet --help)",
         "       octet --version | --help",
         "",
@@ -92,7 +94,7 @@ fn help() -> String {
         .map(|engine| engine.as_str())
         .collect();
     let mut text = format!(
-        "Octet — terminal coding workspace (preview)\n\nUsage: octet [--engine {}] [--cwd PATH]\n",
+        "Octet — terminal coding workspace (preview)\n\nUsage: octet [--engine {}] [--auth key|subscription] [--cwd PATH]\n",
         engines.join("|")
     );
     text.push_str(&HEAD.join("\n"));
@@ -167,6 +169,10 @@ pub(crate) fn make_data_dir(directory: &Path) -> Result<PathBuf, CliError> {
 }
 
 /// Reads the options and runs; the process's exit code.
+#[expect(
+    clippy::too_many_lines,
+    reason = "a flat match over the commands, one short arm each"
+)]
 async fn run() -> Result<i32, CliError> {
     let args = match args::parse_args(std::env::args_os().skip(1))? {
         Parsed::Help => {
@@ -244,6 +250,7 @@ async fn run() -> Result<i32, CliError> {
     };
     let mut config = args.config(args::workspace(&cwd)?);
     let directory = data_dir(args.journal_dir.clone())?;
+    config.auth = resolve_auth(args.auth, args.engine, args.resume.as_deref(), &directory).await?;
     config.data_dir = Some(directory.clone());
     let result = match args.run {
         Run::Interface => octet_tui::run(
@@ -270,9 +277,113 @@ async fn run() -> Result<i32, CliError> {
     result.map_err(CliError::Run)
 }
 
+/// How the session signs in, for every session the binary starts, the hub's included (it passes
+/// `--resume`): another provider's is always `Subscription`; else `--auth`; else, on
+/// a resume, how that session's journal signed in; else the stored default. The settings file is
+/// read only when it is needed.
+///
+/// # Errors
+///
+/// A run error naming the settings file when it cannot be read or is malformed.
+async fn resolve_auth(
+    explicit: Option<Auth>,
+    engine: Engine,
+    resume: Option<&str>,
+    directory: &Path,
+) -> Result<Auth, CliError> {
+    if engine != Engine::CLAUDE {
+        return Ok(Auth::Subscription);
+    }
+    if let Some(auth) = explicit {
+        return Ok(auth);
+    }
+    if let Some(session) = resume
+        && let Some(auth) = octet_core::sessions::journaled_auth(directory, session).await
+    {
+        return Ok(auth);
+    }
+    octet_core::auth::settings::load(directory)
+        .map(|settings| settings.claude_auth)
+        .map_err(CliError::Run)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A data directory holding settings whose default is `default`, and a Claude
+    /// journal for session `s1` that signed in with `journaled`.
+    fn data_with(prefix: &str, default: Auth, journaled: Option<Auth>) -> octet_testkit::TempDir {
+        let temp = octet_testkit::TempDir::new(prefix);
+        std::fs::create_dir_all(temp.path()).unwrap();
+        let mut settings = octet_core::auth::settings::Settings::default();
+        settings.claude_auth = default;
+        octet_core::auth::settings::save(temp.path(), &settings).unwrap();
+        if let Some(auth) = journaled {
+            let header = serde_json::json!({
+                "engine": "claude", "cwd": "/work", "resume": null,
+                "model": null, "mode": "ask", "auth": auth.label(),
+            });
+            let records = [("session", header), ("ready", serde_json::json!("s1"))];
+            octet_testkit::write_journal(temp.path(), 1, &records, "");
+        }
+        temp
+    }
+
+    #[tokio::test]
+    async fn explicit_auth_wins() {
+        let temp = data_with("octet-auth-explicit", Auth::Key, Some(Auth::Key));
+        for explicit in [Auth::Subscription, Auth::Key] {
+            let resolved =
+                resolve_auth(Some(explicit), Engine::CLAUDE, Some("s1"), temp.path()).await;
+            assert_eq!(resolved, Ok(explicit));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_resume_keeps_the_journaled_auth() {
+        let temp = data_with("octet-auth-resume", Auth::Subscription, Some(Auth::Key));
+        let resolved = resolve_auth(None, Engine::CLAUDE, Some("s1"), temp.path()).await;
+        assert_eq!(resolved, Ok(Auth::Key));
+        // A session with no journal here falls back to the stored default.
+        let resolved = resolve_auth(None, Engine::CLAUDE, Some("other"), temp.path()).await;
+        assert_eq!(resolved, Ok(Auth::Subscription));
+    }
+
+    #[tokio::test]
+    async fn a_new_session_takes_the_stored_default() {
+        let temp = data_with("octet-auth-default", Auth::Key, Some(Auth::Subscription));
+        let resolved = resolve_auth(None, Engine::CLAUDE, None, temp.path()).await;
+        assert_eq!(resolved, Ok(Auth::Key));
+    }
+
+    #[tokio::test]
+    async fn other_engines_are_always_subscription() {
+        let temp = data_with("octet-auth-others", Auth::Key, Some(Auth::Key));
+        for engine in [Engine::CODEX, Engine::DEMO] {
+            let resolved = resolve_auth(None, engine, Some("s1"), temp.path()).await;
+            assert_eq!(resolved, Ok(Auth::Subscription), "{engine:?}");
+        }
+        // Not even a malformed settings file matters to them.
+        std::fs::write(temp.path().join("settings.json"), "{").unwrap();
+        let resolved = resolve_auth(None, Engine::CODEX, None, temp.path()).await;
+        assert_eq!(resolved, Ok(Auth::Subscription));
+    }
+
+    #[tokio::test]
+    async fn a_malformed_settings_file_is_a_run_error_naming_it() {
+        let temp = data_with("octet-auth-malformed", Auth::Key, None);
+        std::fs::write(temp.path().join("settings.json"), "{").unwrap();
+        let Err(CliError::Run(message)) =
+            resolve_auth(None, Engine::CLAUDE, None, temp.path()).await
+        else {
+            panic!("a run error");
+        };
+        assert!(message.contains("settings.json"), "{message}");
+        // An explicit sign-in never reads it.
+        let resolved = resolve_auth(Some(Auth::Key), Engine::CLAUDE, None, temp.path()).await;
+        assert_eq!(resolved, Ok(Auth::Key));
+    }
 
     #[test]
     fn a_relative_data_directory_becomes_absolute_and_exists() {

@@ -203,6 +203,8 @@ pub(crate) fn start_args(
         args.push("--remote-by".into());
         args.push(tmux_argument(OsStr::new(&device)));
     }
+    // No `--auth`: the binary resolves the sign-in itself, from a resume's journal and then the
+    // stored default, for sessions a phone starts as for any other.
     for (flag, value) in [
         ("--resume", request.resume.as_deref()),
         ("--model", request.model.as_deref()),

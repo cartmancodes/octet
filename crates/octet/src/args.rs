@@ -1,7 +1,7 @@
 //! The command line, parsed once into `Args`. Usage errors (exit 2) are kept
 //! apart from failures while running (exit 1), so a script driving
 //! `--print` can tell a bad flag from a failed turn.
-use octet_core::{Config, Engine, Mode, Plugins};
+use octet_core::{Auth, Config, Engine, Mode, Plugins};
 use std::{ffi::OsString, path::PathBuf, time::Duration};
 use thiserror::Error;
 
@@ -161,6 +161,9 @@ pub(crate) struct Args {
     pub(crate) cwd: Option<PathBuf>,
     pub(crate) model: Option<String>,
     pub(crate) resume: Option<String>,
+    /// `--auth`: how Claude signs in, when the command line says. Otherwise a resume's journal,
+    /// then the stored default decide (`resolve_auth` in `main.rs`).
+    pub(crate) auth: Option<Auth>,
     pub(crate) journal_dir: Option<PathBuf>,
     pub(crate) mode: Mode,
     pub(crate) approval_timeout: Duration,
@@ -189,6 +192,8 @@ impl Args {
         Config {
             model: self.model.clone(),
             resume: self.resume.clone(),
+            // The command line's word; `main` resolves the rest once the data directory is known.
+            auth: self.auth.unwrap_or_default(),
             mode: self.mode,
             approval_timeout: self.approval_timeout,
             effort: self.effort.clone(),
@@ -256,6 +261,7 @@ pub(crate) fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Par
     let mut cwd = None;
     let mut model = None;
     let mut resume = None;
+    let mut auth = None;
     let mut journal_dir = None;
     let mut mode = Mode::Ask;
     let mut approval_timeout = octet_core::DEFAULT_APPROVAL_TIMEOUT;
@@ -295,6 +301,12 @@ pub(crate) fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Par
             "--cwd" => cwd = Some(PathBuf::from(value(&mut args, name)?)),
             "--model" => model = Some(text(&mut args, name)?),
             "--resume" => resume = Some(text(&mut args, name)?),
+            "--auth" => {
+                auth = Some(
+                    Auth::parse(&text(&mut args, name)?)
+                        .ok_or_else(|| usage("--auth must be key or subscription"))?,
+                );
+            }
             "--journal-dir" => journal_dir = Some(PathBuf::from(value(&mut args, name)?)),
             "--mode" => {
                 let value = text(&mut args, name)?;
@@ -338,6 +350,9 @@ pub(crate) fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Par
             octet_core::model::engine_choices()
         ))
     })?;
+    if auth.is_some() && engine != Engine::CLAUDE {
+        return Err(usage("--auth applies only to --engine claude"));
+    }
     if let Some(level) = &effort {
         engine.check_effort(level).map_err(usage)?;
     }
@@ -362,6 +377,7 @@ pub(crate) fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Par
         cwd,
         model,
         resume,
+        auth,
         journal_dir,
         mode,
         approval_timeout,
@@ -906,6 +922,47 @@ mod tests {
         assert_eq!(config.approval_timeout, Duration::from_secs(10));
         assert_eq!(config.effort.as_deref(), Some("max"));
         assert!(!config.fork);
+    }
+
+    #[test]
+    fn auth_parses_for_claude() {
+        assert_eq!(args(&["--engine", "claude"]).auth, None);
+        for (word, auth) in [("key", Auth::Key), ("subscription", Auth::Subscription)] {
+            let parsed = args(&["--engine", "claude", "--auth", word]);
+            assert_eq!(parsed.auth, Some(auth), "{word}");
+            let config = parsed.config(PathBuf::from("/w"));
+            assert_eq!(config.auth, auth, "{word}");
+        }
+    }
+
+    #[test]
+    fn auth_with_codex_is_a_usage_error() {
+        for list in [
+            &["--auth", "key"][..],
+            &["--engine", "codex", "--auth", "subscription"][..],
+            &["--auth", "key", "--engine", "demo"][..],
+        ] {
+            let parsed = parse_args(list.iter().map(OsString::from));
+            assert_eq!(
+                parsed,
+                Err(CliError::Usage(
+                    "--auth applies only to --engine claude".into()
+                )),
+                "{list:?}"
+            );
+            assert_eq!(parsed.unwrap_err().code(), 2);
+        }
+    }
+
+    #[test]
+    fn a_bad_auth_value_is_a_usage_error() {
+        for value in ["token", "Key", ""] {
+            assert_eq!(
+                error(&["--engine", "claude", "--auth", value]),
+                "--auth must be key or subscription",
+                "{value:?}"
+            );
+        }
     }
 
     #[test]
