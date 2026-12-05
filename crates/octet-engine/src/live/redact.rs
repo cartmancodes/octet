@@ -3,9 +3,15 @@
 //! environment, so a tool's output, a hook's or Claude's own reply can hold
 //! the key; the session passes everything it emits through one
 //! [`Redactor`], so the key reaches no journal, hub or phone.
-use super::{ApprovalSummary, Event, HookOutcome, ModelInfo, Outcome, SkillInfo, ToolCall};
+use super::{
+    ApprovalSummary, Event, HookOutcome, ModelInfo, Outcome, PREVIEW_CUT, SkillInfo, ToolCall,
+};
 use crate::auth::Secret;
 use std::path::PathBuf;
+
+/// The shortest start of the key, cut off by a text's end, that is masked:
+/// shorter ones show at most one character the redacted form hides.
+const CUT_SHOWN: usize = 12;
 
 /// Masks one key in a session's output. Streamed text may split the key
 /// across deltas, so the end of the text seen so far that could begin the
@@ -39,7 +45,9 @@ impl Redactor {
         } else {
             std::mem::take(&mut self.pending) + &chunk
         };
-        text = self.string(text);
+        if text.contains(self.key.expose()) {
+            text = self.whole(&text);
+        }
         let held = self.held_back(&text);
         self.pending = text.split_off(text.len() - held);
         text
@@ -50,8 +58,28 @@ impl Redactor {
         std::mem::take(&mut self.pending)
     }
 
-    /// `text` with every whole occurrence of the key masked.
+    /// `text` with every whole occurrence of the key masked, and the start
+    /// of one that a cut ended: at least [`CUT_SHOWN`] characters of it just
+    /// before the text's end or `limited`'s cut marker.
     pub(crate) fn line(&self, text: &str) -> String {
+        let mut text = self.whole(text);
+        let ends: Vec<usize> = text
+            .match_indices(PREVIEW_CUT)
+            .map(|(at, _)| at)
+            .chain([text.len()])
+            .collect();
+        // From the last, so the earlier positions still hold.
+        for end in ends.into_iter().rev() {
+            let start = self.held_back(&text[..end]);
+            if start >= CUT_SHOWN {
+                text.replace_range(end - start..end, &self.redacted);
+            }
+        }
+        text
+    }
+
+    /// `text` with every whole occurrence of the key masked.
+    fn whole(&self, text: &str) -> String {
         text.replace(self.key.expose(), &self.redacted)
     }
 
@@ -85,10 +113,10 @@ impl Redactor {
             .unwrap_or(0)
     }
 
-    /// [`Redactor::line`] for an owned text, which it keeps when the key is
-    /// not in it.
+    /// [`Redactor::line`] for an owned text, which it keeps when nothing in
+    /// it could be the key or its cut start.
     fn string(&self, text: String) -> String {
-        if text.contains(self.key.expose()) {
+        if text.contains(&self.key.expose()[..CUT_SHOWN]) {
             self.line(&text)
         } else {
             text
@@ -228,6 +256,37 @@ mod tests {
                 _ => "",
             })
             .collect()
+    }
+
+    #[test]
+    fn a_key_cut_by_the_preview_limit_is_masked() {
+        use crate::live::{EVENT_BYTES, limited};
+        let mut redactor = mask();
+        for kept in 1..KEY.len() {
+            // The real cut: `kept` characters of the key before it.
+            let cut = limited(&format!("{}{KEY} after", "a".repeat(EVENT_BYTES - kept)));
+            assert!(cut.ends_with("[detail exceeds preview limit]"));
+            let shown = redactor.line(&cut);
+            assert!(
+                !leaks(&shown),
+                "{kept} kept: {}",
+                &shown[shown.len() - 80..]
+            );
+            assert!(shown.ends_with("[detail exceeds preview limit]"));
+            // Inside a longer message, as the mode refusal shows it, and as
+            // an event's field.
+            let shown = redactor.line(&format!("Mode change refused by Claude: {cut}"));
+            assert!(!leaks(&shown), "{kept} kept");
+            let shown = format!("{:?}", redactor.event(Event::Error(cut)));
+            assert!(!leaks(&shown), "{kept} kept");
+        }
+        // A key cut by the text's own end.
+        assert_eq!(
+            redactor.line(&format!("x {}", &KEY[..30])),
+            format!("x {SHOWN}")
+        );
+        // A start too short to show anything hidden stays.
+        assert_eq!(redactor.line("x sk-ant-usr-"), "x sk-ant-usr-");
     }
 
     #[test]

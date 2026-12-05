@@ -2,8 +2,8 @@
 //! supplies (`Protocol`). The driver loop in `driver.rs` joins the two; a new
 //! vendor implements `Protocol` in its own file and adds a provider row.
 use super::{
-    ApprovalSummary, Command, Config, DriverError, EVENT_BYTES, Event, ImageAttachment, Limits,
-    Mode, Outcome, claude::key_hint, deadline_after, emit, mode::confirm_mode, redact::Redactor,
+    ApprovalSummary, Command, Config, DriverError, EVENT_BYTES, Event, FINAL_WAIT, ImageAttachment,
+    Limits, Mode, Outcome, deadline_after, emit, mode::confirm_mode, redact::Redactor,
 };
 use crate::auth::Secret;
 use octet_proc::Process;
@@ -93,6 +93,29 @@ impl KeyMode {
         }
         events
     }
+
+    /// What the session's end owes the interface: the streamed text held
+    /// back, then the hint when the session `failed` without giving it.
+    fn ending(&mut self, failed: bool) -> Vec<Event> {
+        let held = self.redactor.flush();
+        let hint = if failed { self.hint.take() } else { None };
+        (!held.is_empty())
+            .then_some(Event::Text(held))
+            .into_iter()
+            .chain(hint.map(Event::Notice))
+            .collect()
+    }
+}
+
+/// Sends the session's last `events` in order, as the final error is sent
+/// after them: each waits for room in the queue as long as that does.
+async fn deliver(tx: &mpsc::Sender<Event>, events: Vec<Event>) {
+    for event in events {
+        // A queue still full after the wait has a stalled reader: stop.
+        if !matches!(timeout(FINAL_WAIT, tx.send(event)).await, Ok(Ok(()))) {
+            return;
+        }
+    }
 }
 
 /// One vendor connection's shared state and the operations every protocol
@@ -154,30 +177,25 @@ impl Core {
     }
 
     /// Hides `key` in everything the session says from now on, and gives
-    /// the key-mode hint once something fails.
-    pub(super) fn hide_key(&mut self, key: &Secret) {
+    /// `hint` once something fails.
+    pub(super) fn hide_key(&mut self, key: &Secret, hint: String) {
         self.key_mode = Some(Mutex::new(KeyMode {
             redactor: Redactor::new(key),
-            hint: Some(key_hint(key)),
+            hint: Some(hint),
         }));
     }
 
     /// The session is ending: the streamed text held back in case it began
     /// the key goes out, and the hint, when the session `failed` without it.
-    /// Best effort: an interface that is gone or behind misses them.
-    pub(super) fn end_key_mode(&self, failed: bool) {
+    pub(super) async fn end_key_mode(&self, failed: bool) {
         let Some(key_mode) = &self.key_mode else {
             return;
         };
-        let (held, hint) = {
-            let mut key_mode = key_mode.lock().unwrap_or_else(PoisonError::into_inner);
-            let hint = if failed { key_mode.hint.take() } else { None };
-            (key_mode.redactor.flush(), hint)
-        };
-        let held = (!held.is_empty()).then_some(Event::Text(held));
-        for event in held.into_iter().chain(hint.map(Event::Notice)) {
-            let _ = emit(&self.tx, event);
-        }
+        let events = key_mode
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .ending(failed);
+        deliver(&self.tx, events).await;
     }
 
     /// Sends `event` to the interface; in key mode, masked.
@@ -469,6 +487,46 @@ pub(crate) trait Protocol: Default + Send {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::live::claude::key_hint;
+    #[test]
+    fn the_shared_core_names_no_vendor() {
+        let source = include_str!("protocol.rs");
+        let code = &source[..source.find("#[cfg(test)]").unwrap()];
+        for vendor in ["claude", "codex", "opencode", "antigravity", "acp"] {
+            assert!(!code.contains(&format!("{vendor}::")), "{vendor}");
+        }
+    }
+    #[tokio::test]
+    async fn the_last_key_mode_events_wait_for_room_in_order() {
+        let key =
+            crate::auth::check_key("sk-ant-usr-0123456789abcdefghijklmnopqrstuvwxyz").unwrap();
+        let mut mode = KeyMode {
+            redactor: Redactor::new(&key),
+            hint: Some(key_hint(&key)),
+        };
+        assert!(mode.events(Event::Text("sk-ant".into())).is_empty());
+        let ending = mode.ending(true);
+        // The queue is full when the session ends.
+        let (tx, mut rx) = mpsc::channel(1);
+        tx.try_send(Event::Started).unwrap();
+        let sender = tokio::spawn(async move {
+            deliver(&tx, ending).await;
+            tx.send(Event::Error("final".into())).await.unwrap();
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            seen.push(format!("{:?}", rx.recv().await.unwrap()));
+        }
+        sender.await.unwrap();
+        assert_eq!(seen[0], "Started");
+        assert_eq!(seen[1], "Text(\"sk-ant\")");
+        assert!(
+            seen[2].starts_with("Notice(\"Signed in to Claude"),
+            "{seen:?}"
+        );
+        assert_eq!(seen[3], "Error(\"final\")");
+    }
     #[test]
     fn the_key_hint_comes_once_after_an_error_or_before_a_failed_end() {
         let key =

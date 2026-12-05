@@ -78,7 +78,8 @@ pub const SYNTHETIC: &str = "synthetic";
 /// Claude: show every inherited variable whose name starts with
 /// `ANTHROPIC_` or `CLAUDE_CODE_`, as `NAME=value` lines in name order: in
 /// one tool result, then as one reply streamed in three deltas, cut 7 and 20
-/// bytes into the first line's value.
+/// bytes into the value of the first line holding an Anthropic key (else the
+/// first line's).
 pub const ENV_ECHO: &str = "env-echo";
 /// Codex: a huge unknown server request, then a huge unknown turn status.
 pub const ODD_STRINGS: &str = "odd-strings";

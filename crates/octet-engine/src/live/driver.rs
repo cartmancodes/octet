@@ -101,7 +101,9 @@ pub(super) async fn run<P: Protocol>(
         switch_target: None,
     };
     if let Some(secret) = &secret {
-        driver.core.hide_key(secret);
+        driver
+            .core
+            .hide_key(secret, super::claude::key_hint(secret));
     }
     driver.protocol.prepared(workspace);
     let result = match notices
@@ -114,7 +116,8 @@ pub(super) async fn run<P: Protocol>(
     driver.protocol.stopping(&driver.core);
     driver
         .core
-        .end_key_mode(matches!(result, Err(DriverError::Vendor(_))));
+        .end_key_mode(matches!(result, Err(DriverError::Vendor(_))))
+        .await;
     let report = driver.core.process.shutdown().await;
     let verified = report.reaped && report.descendants_stopped;
     masked(finish(result, verified, engine, &report.stderr_tail))

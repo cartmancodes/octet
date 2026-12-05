@@ -155,9 +155,17 @@ async fn the_child_sees_the_token_and_no_api_key_variable() {
             "{lines:?}"
         );
     }
-    // The reply streamed the key cut in three; it shows masked, whole.
+    // The reply streamed the key cut in three: the delta that ended with
+    // its start was held back there, and it shows masked, whole.
+    let name = format!("{TOKEN_VAR}=");
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Event::Text(text) if text.ends_with(&name))),
+        "{events:?}"
+    );
     let reply = text(&events);
-    assert!(reply.starts_with(&token), "{reply}");
+    assert!(reply.lines().any(|line| line == token), "{reply}");
     assert!(!leaks(&events), "{events:?}");
     assert_eq!(hints(&events), 0);
 }

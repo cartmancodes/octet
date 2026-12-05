@@ -56,6 +56,11 @@ pub const PROMPT_LIMIT: usize = 64 * 1024;
 pub const WIRE_LIMIT: usize = 4 * PROMPT_LIMIT;
 const EVENT_CAPACITY: usize = 128;
 const EVENT_BYTES: usize = 32 * 1024;
+/// How long a session's last events (key mode's held text and hint, then
+/// the final error and `Stopped`) each wait for room in the queue.
+const FINAL_WAIT: Duration = Duration::from_secs(2);
+/// What `limited` puts after a text it cut.
+const PREVIEW_CUT: &str = "\n[detail exceeds preview limit]";
 
 /// How long an approval waits for an answer before it is denied, unless
 /// `Config::approval_timeout` says otherwise.
@@ -1110,7 +1115,7 @@ fn limited(text: &str) -> String {
     if end == text.len() {
         text.to_owned()
     } else {
-        format!("{}\n[detail exceeds preview limit]", &text[..end])
+        format!("{}{PREVIEW_CUT}", &text[..end])
     }
 }
 /// How long a probe may take before it gives up.
@@ -1204,9 +1209,9 @@ pub fn spawn_with_limits(
             .unwrap_or_else(|failure| Err(format!("The session's driver failed: {failure}")));
         if let Err(error) = result {
             // After the driver stops, bounded waiting can deliver the final error.
-            let _ = timeout(Duration::from_secs(2), events.send(Event::Error(error))).await;
+            let _ = timeout(FINAL_WAIT, events.send(Event::Error(error))).await;
         }
-        let _ = timeout(Duration::from_secs(2), events.send(Event::Stopped)).await;
+        let _ = timeout(FINAL_WAIT, events.send(Event::Stopped)).await;
     });
     (handle, output, task)
 }

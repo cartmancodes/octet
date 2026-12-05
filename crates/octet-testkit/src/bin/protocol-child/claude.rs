@@ -431,8 +431,17 @@ fn env_echo(sid: &str) {
     emit(
         &json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_env","content":text,"is_error":false}]}}),
     );
-    // The cuts fall 7 and 20 bytes into the first value, on a character.
-    let start = vars.first().map_or(0, |(name, _)| name.len() + 1);
+    // The cuts fall 7 and 20 bytes into the value of the first line that
+    // holds an Anthropic key (else the first line's), on a character.
+    let line = vars
+        .iter()
+        .position(|(_, value)| value.starts_with("sk-ant-"))
+        .unwrap_or(0);
+    let start = lines[..line]
+        .iter()
+        .map(|text| text.len() + 1)
+        .sum::<usize>()
+        + vars.get(line).map_or(0, |(name, _)| name.len() + 1);
     let cut = |offset: usize| {
         let mut at = (start + offset).min(text.len());
         while !text.is_char_boundary(at) {
