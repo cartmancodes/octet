@@ -58,6 +58,7 @@ pub(crate) async fn try_command(app: &mut App, vendor: &dyn Vendor, input: &str)
         Cmd::Help => app.overlay.help = true,
         Cmd::Queue => queue_command(app, argument),
         Cmd::Effort => return unless_refused(app, |app| effort_command(app, vendor, argument)),
+        Cmd::Auth => return unless_refused(app, |app| auth_command(app, argument)),
         Cmd::Fork => return Some(fork_command(app)),
         Cmd::Compact => compact_command(app, vendor),
         // A failed /image leaves the line in the prompt box to correct.
@@ -242,6 +243,72 @@ fn effort_command(app: &mut App, vendor: &dyn Vendor, argument: &str) -> Action 
     } else {
         Action::Exit(Exit::Effort(level))
     }
+}
+
+/// `/auth`: show how Claude is signed in to, or switch between the
+/// subscription and the stored key; the switch reconnects to the same session.
+fn auth_command(app: &mut App, argument: &str) -> Action {
+    if app.conn.engine != octet_core::Engine::CLAUDE {
+        app.note("Only Claude has a sign-in choice");
+        return Action::Continue;
+    }
+    if argument.is_empty() {
+        return match app.conn.auth {
+            octet_core::Auth::Subscription => {
+                app.note("Claude sign-in: subscription");
+                Action::Continue
+            }
+            // The store may be a keychain tool: read it off the event loop.
+            octet_core::Auth::Key => {
+                // Another job running keeps the draft, as for /sessions.
+                start_job(app, Job::auth(session_data_directory(app))).unwrap_or_else(|| {
+                    app.refused = true;
+                    Action::Continue
+                })
+            }
+        };
+    }
+    let Some(wanted) = octet_core::Auth::parse(argument) else {
+        app.note("Use /auth, /auth key or /auth subscription");
+        return Action::Continue;
+    };
+    if wanted == app.conn.auth {
+        app.note(format!("Already signed in with {}", wanted.label()));
+        Action::Continue
+    } else if can_reconnect(app).is_err() {
+        app.refuse("Wait for the turn to finish, or interrupt it, then /auth");
+        Action::Continue
+    } else {
+        Action::Exit(Exit::Auth(wanted))
+    }
+}
+
+/// The redacted stored key, for `/auth`; or why there is none to show. Never
+/// the key itself.
+pub(crate) fn stored_key(data_dir: &std::path::Path) -> String {
+    use octet_core::auth::{settings, store};
+    const NONE: &str = "no key stored: run octet auth set-key";
+    // Settings that name no store hold no key: nothing is probed for one.
+    let kind = match settings::load(data_dir) {
+        Ok(settings) => settings.key_store,
+        Err(error) => return error,
+    };
+    let Some(kind) = kind else {
+        return NONE.into();
+    };
+    match store::open(kind, data_dir).read() {
+        Ok(Some(key)) => key.redacted(),
+        Ok(None) => NONE.into(),
+        Err(error) => error.to_string(),
+    }
+}
+
+/// Where Octet keeps its settings and key file: the session's data directory.
+fn session_data_directory(app: &App) -> std::path::PathBuf {
+    app.conn
+        .data_dir
+        .clone()
+        .unwrap_or_else(|| data_directory(app))
 }
 
 /// Whether a command may end this session to reconnect: not while a turn
@@ -570,10 +637,22 @@ fn resume_command(app: &mut App, argument: &str) -> Action {
         app.note("That is this session");
         return Action::Continue;
     }
+    // Claude's session signs in the way its journal says; one with no record
+    // (from before sign-ins were kept, or a label this build does not know)
+    // used the subscription.
+    let auth = (entry.engine == octet_core::Engine::CLAUDE).then(|| {
+        entry
+            .summary
+            .auth
+            .as_deref()
+            .and_then(octet_core::Auth::parse)
+            .unwrap_or_default()
+    });
     Action::Exit(Exit::Resume {
         engine: entry.engine,
         session: entry.summary.session.clone(),
         model: entry.summary.model.clone(),
+        auth,
     })
 }
 

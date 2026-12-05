@@ -991,10 +991,13 @@ async fn resume_picks_the_listed_session() {
             engine,
             session,
             model,
+            auth,
         }) => {
             assert_eq!(engine, Engine::CLAUDE);
             assert_eq!(session, "c-1");
             assert_eq!(model.as_deref(), Some("m1"));
+            // A journal from before sign-ins were recorded was a subscription's.
+            assert_eq!(auth, Some(octet_core::Auth::Subscription));
         }
         _ => panic!("expected a resume"),
     }
@@ -1387,6 +1390,7 @@ fn a_live_list_is_cached() {
             plugins: octet_core::Plugins::default(),
             data_dir: None,
             trust_workspace: None,
+            auth: octet_core::Auth::default(),
         },
     );
     app.event(octet_core::Event::Models(vec![listed("opus")]));
@@ -1741,4 +1745,280 @@ async fn a_listed_goal_command_does_not_replace_octets_goal() {
         "{sent:?}"
     );
     assert!(sent.contains(&Command::Compact), "{sent:?}");
+}
+
+/// A key that only looks like one.
+const DUMMY: &str = "sk-ant-usr-0123456789abcdefghijklmnopqrstuvwxyz";
+
+/// A connected Claude interface signed in with `auth`, keeping its files in `data`.
+fn claude_app(auth: octet_core::Auth, data: Option<&std::path::Path>) -> App {
+    let mut config = Config::new(Engine::CLAUDE, "claude", "/tmp");
+    config.auth = auth;
+    config.data_dir = data.map(std::path::Path::to_path_buf);
+    let mut app = App::new(&config, "journal".into());
+    crate::test_support::idle(&mut app);
+    app
+}
+
+/// A data folder whose settings name the file store, holding `key` when given.
+/// Never the keychain: the settings say where the key is kept.
+fn data_with_file_store(name: &str, key: Option<&str>) -> octet_testkit::TempDir {
+    use octet_core::auth::{StoreKind, settings, store};
+    let dir = octet_testkit::TempDir::new(name);
+    std::fs::create_dir_all(dir.path()).unwrap();
+    let mut stored = settings::Settings::default();
+    stored.key_store = Some(StoreKind::File);
+    settings::save(dir.path(), &stored).unwrap();
+    if let Some(key) = key {
+        let secret = octet_core::auth::check_key(key).unwrap();
+        store::open(StoreKind::File, dir.path())
+            .write(&secret)
+            .unwrap();
+    }
+    dir
+}
+
+#[tokio::test]
+async fn auth_switch_reconnects_the_same_session() {
+    use octet_core::Auth;
+    let mut app = claude_app(Auth::Subscription, None);
+    assert!(matches!(
+        command(&mut app, "/auth key").await,
+        Action::Exit(Exit::Auth(Auth::Key))
+    ));
+    let mut app = claude_app(Auth::Key, None);
+    assert!(matches!(
+        command(&mut app, "/auth subscription").await,
+        Action::Exit(Exit::Auth(Auth::Subscription))
+    ));
+}
+
+#[tokio::test]
+async fn auth_is_refused_mid_turn() {
+    use octet_core::Auth;
+    let refusal = "Wait for the turn to finish, or interrupt it, then /auth";
+    let mut app = claude_app(Auth::Subscription, None);
+    app.conn.start_turn();
+    let action = commands::try_command(&mut app, &RecordingVendor::default(), "/auth key").await;
+    // Refused: the draft stays in the prompt box.
+    assert!(action.is_none());
+    assert_eq!(app.status_line, refusal);
+    // Neither does a connection still opening take it.
+    let mut connecting = App::new(
+        &Config::new(Engine::CLAUDE, "claude", "/tmp"),
+        "journal".into(),
+    );
+    let action =
+        commands::try_command(&mut connecting, &RecordingVendor::default(), "/auth key").await;
+    assert!(action.is_none());
+    assert_eq!(connecting.status_line, refusal);
+}
+
+#[tokio::test]
+async fn auth_on_codex_says_only_claude() {
+    let mut app = app();
+    for input in ["/auth", "/auth key", "/auth subscription"] {
+        assert!(matches!(command(&mut app, input).await, Action::Continue));
+        assert_eq!(
+            last_note(&app),
+            "Only Claude has a sign-in choice",
+            "{input}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn auth_to_the_same_sign_in_changes_nothing() {
+    use octet_core::Auth;
+    let mut app = claude_app(Auth::Key, None);
+    assert!(matches!(
+        command(&mut app, "/auth key").await,
+        Action::Continue
+    ));
+    assert_eq!(last_note(&app), "Already signed in with key");
+    let mut app = claude_app(Auth::Subscription, None);
+    assert!(matches!(
+        command(&mut app, "/auth subscription").await,
+        Action::Continue
+    ));
+    assert_eq!(last_note(&app), "Already signed in with subscription");
+    assert!(matches!(
+        command(&mut app, "/auth sideways").await,
+        Action::Continue
+    ));
+    assert_eq!(
+        last_note(&app),
+        "Use /auth, /auth key or /auth subscription"
+    );
+}
+
+#[tokio::test]
+async fn auth_shows_the_subscription_without_reading_a_store() {
+    use octet_core::Auth;
+    let mut app = claude_app(Auth::Subscription, None);
+    assert!(matches!(command(&mut app, "/auth").await, Action::Continue));
+    assert_eq!(last_note(&app), "Claude sign-in: subscription");
+}
+
+#[tokio::test]
+async fn auth_shows_only_the_redacted_key() {
+    use octet_core::Auth;
+    let dir = data_with_file_store("octet-tui-auth-shows", Some(DUMMY));
+    let mut app = claude_app(Auth::Key, Some(dir.path()));
+    let action = command(&mut app, "/auth").await;
+    run_job(&mut app, action).await;
+    assert_eq!(last_note(&app), "Claude sign-in: key (sk-ant-usr…wxyz)");
+    assert!(!app.entries_text().contains(DUMMY));
+}
+
+#[tokio::test]
+async fn auth_says_when_no_key_is_stored() {
+    use octet_core::Auth;
+    let dir = data_with_file_store("octet-tui-auth-empty", None);
+    let mut app = claude_app(Auth::Key, Some(dir.path()));
+    let action = command(&mut app, "/auth").await;
+    run_job(&mut app, action).await;
+    assert_eq!(
+        last_note(&app),
+        "Claude sign-in: key (no key stored: run octet auth set-key)"
+    );
+    // Settings that name no store hold no key either: nothing is probed.
+    let bare = octet_testkit::TempDir::new("octet-tui-auth-bare");
+    std::fs::create_dir_all(bare.path()).unwrap();
+    let mut app = claude_app(Auth::Key, Some(bare.path()));
+    let action = command(&mut app, "/auth").await;
+    run_job(&mut app, action).await;
+    assert_eq!(
+        last_note(&app),
+        "Claude sign-in: key (no key stored: run octet auth set-key)"
+    );
+}
+
+#[tokio::test]
+async fn auth_shows_a_store_error_not_a_key() {
+    use octet_core::Auth;
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = data_with_file_store("octet-tui-auth-open-file", Some(DUMMY));
+    let file = octet_core::auth::store::key_file(dir.path());
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let mut app = claude_app(Auth::Key, Some(dir.path()));
+    let action = command(&mut app, "/auth").await;
+    run_job(&mut app, action).await;
+    let said = last_note(&app);
+    assert!(said.starts_with("Claude sign-in: key ("), "{said}");
+    assert!(said.contains("must be readable only by you"), "{said}");
+    assert!(!said.contains(DUMMY));
+}
+
+#[tokio::test]
+async fn resume_takes_the_journaled_auth() {
+    use octet_core::Auth;
+    let dir = octet_testkit::TempDir::new("octet-tui-resume-auth");
+    for (stamp, engine, session, auth) in [
+        (1, "claude", "c-key", Some("key")),
+        (2, "claude", "c-old", None),
+        (3, "claude", "c-odd", Some("something-new")),
+        (4, "codex", "t-1", Some("key")),
+    ] {
+        let mut data = serde_json::json!({"engine":engine,"cwd":"/work","resume":null,"model":"m1","mode":"ask"});
+        if let Some(auth) = auth {
+            data["auth"] = auth.into();
+        }
+        let records = [
+            ("session", data),
+            ("ready", serde_json::json!(session)),
+            ("user", serde_json::json!(format!("prompt {session}"))),
+        ];
+        octet_testkit::write_journal(dir.path(), stamp, &records, "");
+    }
+    let mut app = App::new(
+        &Config::new(Engine::CLAUDE, "claude", "/work"),
+        dir.path().join("session-9-1.jsonl"),
+    );
+    crate::test_support::idle(&mut app);
+    app.conn.session = "c-now".into();
+    let action = command(&mut app, "/sessions").await;
+    run_job(&mut app, action).await;
+    let listed: Vec<String> = app
+        .conn
+        .listed
+        .iter()
+        .map(|entry| entry.summary.session.clone())
+        .collect();
+    let mut seen = Vec::new();
+    for (n, session) in listed.iter().enumerate() {
+        let Action::Exit(Exit::Resume { auth, .. }) =
+            command(&mut app, &format!("/resume {}", n + 1)).await
+        else {
+            panic!("expected a resume of {session}");
+        };
+        seen.push((session.as_str(), auth));
+    }
+    seen.sort_by_key(|(session, _)| *session);
+    assert_eq!(
+        seen,
+        [
+            ("c-key", Some(Auth::Key)),
+            ("c-odd", Some(Auth::Subscription)),
+            ("c-old", Some(Auth::Subscription)),
+            // Another provider's session has no sign-in.
+            ("t-1", None),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn status_line_marks_key_mode() {
+    use octet_core::Auth;
+    let marker = "claude  /  provider default · unconfirmed · key";
+    let mut key = claude_app(Auth::Key, None);
+    assert!(screen(&mut key).contains(marker), "{}", screen(&mut key));
+    let mut subscription = claude_app(Auth::Subscription, None);
+    assert!(!screen(&mut subscription).contains(" · key"));
+    // Only Claude has the choice: a carried value shows nowhere else.
+    let mut config = Config::new(Engine::CODEX, "codex", "/tmp");
+    config.auth = Auth::Key;
+    let mut codex = App::new(&config, "journal".into());
+    assert!(!screen(&mut codex).contains(" · key"));
+}
+
+/// The screen, drawn 100 by 40.
+fn screen(app: &mut App) -> String {
+    use ratatui::{Terminal, backend::TestBackend};
+    let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
+    terminal
+        .draw(|frame| crate::view::draw(frame, app))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    (0..40)
+        .map(|y| {
+            (0..100)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The last note the transcript holds.
+fn last_note(app: &App) -> String {
+    app.chat
+        .entries
+        .back()
+        .map(|entry| entry.text.clone())
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn auth_waits_for_a_running_job_and_keeps_the_draft() {
+    use octet_core::Auth;
+    let dir = data_with_file_store("octet-tui-auth-busy", Some(DUMMY));
+    let mut app = claude_app(Auth::Key, Some(dir.path()));
+    let first = command(&mut app, "/auth").await;
+    let Action::Job(job) = first else {
+        panic!("expected a job");
+    };
+    app.job = Some(crate::jobs::Running::spawn(job));
+    let again = commands::try_command(&mut app, &RecordingVendor::default(), "/auth").await;
+    assert!(again.is_none());
 }

@@ -151,6 +151,8 @@ pub(crate) struct Connection {
     pub(crate) phase: ConnPhase,
     /// The reasoning effort requested; `None` is the vendor default.
     pub(crate) effort: Option<String>,
+    /// How Claude is signed in to; only Claude's sessions use it.
+    pub(crate) auth: octet_core::Auth,
     /// The session a `/fork` started from, until the vendor names the fork.
     pub(crate) forking_from: Option<String>,
     /// What `/sessions` last listed, for `/resume N`.
@@ -195,6 +197,7 @@ impl Connection {
             journal,
             phase: ConnPhase::Connecting,
             effort: config.effort.clone(),
+            auth: config.auth,
             // Announced when the vendor names the fork, which for Claude is
             // after its first turn, possibly several reconnects later.
             forking_from: config.resume.clone().filter(|_| config.fork),

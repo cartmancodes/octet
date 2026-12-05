@@ -18,6 +18,8 @@ pub(crate) enum Done {
     /// A pairing opened on the hub; its link is shown once, in the transcript only.
     Pair(remote::Opened),
     Sessions(Vec<RecentSession>),
+    /// What `/auth` says about the key mode's stored key.
+    Auth(String),
     Exported {
         path: PathBuf,
         result: Result<(), ExportError>,
@@ -79,6 +81,22 @@ impl Job {
             asker: None,
             work: Box::pin(async move {
                 Done::Sessions(octet_core::recent_sessions(&directory, &workspace, limit).await)
+            }),
+        }
+    }
+    /// The stored key's redacted form (or why there is none), for `/auth` in key mode.
+    pub(crate) fn auth(data_dir: PathBuf) -> Self {
+        Self {
+            label: "Reading the stored key…",
+            must_finish: false,
+            asker: None,
+            work: Box::pin(async move {
+                // The keychain tool may take a moment: off the event loop.
+                let said =
+                    tokio::task::spawn_blocking(move || crate::commands::stored_key(&data_dir))
+                        .await
+                        .unwrap_or_else(|error| format!("the key could not be read: {error}"));
+                Done::Auth(said)
             }),
         }
     }
@@ -178,6 +196,7 @@ pub(crate) fn apply(app: &mut App, ended: Ended) {
         }
         Done::Pair(opened) => remote::show(app, opened),
         Done::Sessions(listed) => crate::commands::show_sessions(app, listed),
+        Done::Auth(said) => app.note(format!("Claude sign-in: key ({said})")),
         Done::Exported { path, result } => match result {
             Ok(()) => app.note(format!("Exported journal to {}", path.display())),
             Err(error) => app.error(export_failure(&error)),

@@ -67,6 +67,8 @@ pub(crate) enum Exit {
     Mode(octet_core::Mode),
     /// Reconnect with a new reasoning effort (providers that take it at launch).
     Effort(Option<String>),
+    /// Reconnect with another Claude sign-in (`/auth`).
+    Auth(octet_core::Auth),
     /// Reconnect as a new vendor session continuing this one (`/fork`).
     Fork,
     /// Reconnect to a session `/sessions` listed (`/resume N`).
@@ -74,6 +76,8 @@ pub(crate) enum Exit {
         engine: octet_core::Engine,
         session: String,
         model: Option<String>,
+        /// How that session signed in to Claude; `None` for another provider's.
+        auth: Option<octet_core::Auth>,
     },
 }
 /// Every slash command's name, for the CLI help.
@@ -92,7 +96,7 @@ pub struct Options {
 }
 
 /// Runs the interface until the user quits. When a session ends for a
-/// reconnect (`/new`, `/reconnect`, `/model`, `/mode`, `/effort`, `/fork`,
+/// reconnect (`/new`, `/reconnect`, `/model`, `/mode`, `/effort`, `/auth`, `/fork`,
 /// `/resume`), `reconnect::plan` decides the next one. Journals go in
 /// `directory`, and so does the run directory the bridge listens in.
 ///
@@ -325,9 +329,12 @@ fn attach_models(
                 plugins: config.plugins,
                 data_dir: config.data_dir.clone(),
                 trust_workspace: config.trust_workspace.clone(),
+                auth: config.auth,
             },
         );
     }
+    // A reconnect may have changed the sign-in the probes use.
+    app.models.use_auth(config.auth);
 }
 /// Whether a panic on this thread should restore the terminal: only one on
 /// the event loop's thread (`owner`) ends the interface. A background job or

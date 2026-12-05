@@ -80,7 +80,12 @@ pub(crate) fn plan(
         Exit::Model(selection) => {
             let cross_provider = selection.provider != config.engine;
             let binary = binaries.get(&selection.provider).cloned();
-            let next = selection.configure(&config, ended.session, binary);
+            let mut next = selection.configure(&config, ended.session, binary);
+            if cross_provider && next.engine == Engine::CLAUDE {
+                // Coming to Claude from another provider takes the default the
+                // user stored; a switch within Claude keeps the session's own.
+                next.auth = stored_sign_in(config.data_dir.as_deref());
+            }
             binaries.insert(next.engine, next.binary.clone());
             let mut notes: Vec<String> = dropped_effort(
                 config.effort.as_deref(),
@@ -132,6 +137,17 @@ pub(crate) fn plan(
             }
             kept(config, Some("effort change"), vec![note])
         }
+        Exit::Auth(auth) => {
+            let note = format!(
+                "Claude sign-in → {}. Reconnecting to the same session…",
+                auth.label()
+            );
+            config.auth = auth;
+            if resume.is_some() {
+                config.resume = resume;
+            }
+            kept(config, Some("sign-in change"), vec![note])
+        }
         Exit::Fork => {
             let note = format!("Forking from {}…", ended.session);
             config.resume = Some(ended.session.to_owned());
@@ -142,6 +158,7 @@ pub(crate) fn plan(
             engine,
             session,
             model,
+            auth,
         } => {
             let binary = binaries
                 .get(&engine)
@@ -162,6 +179,13 @@ pub(crate) fn plan(
                     }
                 }
             }
+            // The session's own sign-in; one that did not record it, or is not
+            // Claude's, signs in the way that sends no key.
+            config.auth = if engine == Engine::CLAUDE {
+                auth.unwrap_or_default()
+            } else {
+                octet_core::Auth::default()
+            };
             if let Some(effort) = resume_into(&mut config, engine, session, model, binary) {
                 opening.push('\n');
                 opening.push_str(&effort);
@@ -197,6 +221,15 @@ pub(crate) fn plan(
             kept(config, Some("reconnect"), vec![note])
         }
     })
+}
+
+/// The sign-in the user stored as Claude's default: a subscription when
+/// there is no data directory or its settings cannot be read.
+fn stored_sign_in(data_dir: Option<&Path>) -> octet_core::Auth {
+    data_dir
+        .and_then(|dir| octet_core::auth::settings::load(dir).ok())
+        .map(|settings| settings.claude_auth)
+        .unwrap_or_default()
 }
 
 /// What a switch to another provider says about the mode it asks for, which
@@ -420,6 +453,7 @@ mod tests {
             engine: Engine::CLAUDE,
             session: "c-1".into(),
             model: None,
+            auth: None,
         };
         let other = plan(exit, &codex(), &ended, &mut HashMap::new()).unwrap();
         let warning = other.warning.unwrap_or_default();
@@ -431,6 +465,7 @@ mod tests {
             engine: Engine::CODEX,
             session: "t-0".into(),
             model: None,
+            auth: None,
         };
         let same = plan(same, &codex(), &ended, &mut HashMap::new()).unwrap();
         assert_eq!(same.warning, None);
@@ -450,6 +485,7 @@ mod tests {
             engine: Engine::CLAUDE,
             session: "c-1".into(),
             model: None,
+            auth: None,
         };
         // A fresh Claude session has no ID until its first turn: nothing to resume.
         assert!(plan_for(Exit::Reconnect, &codex(), "").stop_in_background());
@@ -488,6 +524,7 @@ mod tests {
             engine: Engine::CLAUDE,
             session: "c-1".into(),
             model: None,
+            auth: None,
         };
         for exit in [
             Exit::New,
@@ -589,6 +626,118 @@ mod tests {
         assert_eq!(plan.config.resume.as_deref(), Some("t-1"));
     }
 
+    fn claude(auth: octet_core::Auth) -> Config {
+        let mut config = Config::new(Engine::CLAUDE, "claude", "/tmp");
+        config.auth = auth;
+        config
+    }
+    #[test]
+    fn auth_switch_reconnects_the_same_session() {
+        use octet_core::Auth;
+        let plan = plan_for(Exit::Auth(Auth::Key), &claude(Auth::Subscription), "c-1");
+        assert_eq!(plan.config.auth, Auth::Key);
+        assert_eq!(plan.config.resume.as_deref(), Some("c-1"));
+        assert!(plan.keep_app);
+        assert_eq!(plan.pause, Some("sign-in change"));
+        assert_eq!(
+            plan.notes,
+            ["Claude sign-in → key. Reconnecting to the same session…"]
+        );
+        // The vendor session is resumed, so no CLI may still be writing it.
+        assert!(!plan.stop_in_background());
+        // A session with no ID yet starts over.
+        let fresh = plan_for(Exit::Auth(Auth::Subscription), &claude(Auth::Key), "");
+        assert_eq!(fresh.config.auth, Auth::Subscription);
+        assert_eq!(fresh.config.resume, None);
+    }
+
+    #[test]
+    fn every_same_session_reconnect_keeps_the_sign_in() {
+        use octet_core::Auth;
+        let config = claude(Auth::Key);
+        for exit in [
+            Exit::Reconnect,
+            Exit::Fork,
+            Exit::New,
+            Exit::Mode(Mode::FullAccess),
+            Exit::Effort(Some("high".into())),
+            Exit::Model(Selection {
+                provider: Engine::CLAUDE,
+                model: Some("opus".into()),
+            }),
+        ] {
+            assert_eq!(plan_for(exit, &config, "c-1").config.auth, Auth::Key);
+        }
+    }
+
+    #[test]
+    fn resume_takes_the_journaled_auth() {
+        use octet_core::Auth;
+        let resume = |engine, auth| Exit::Resume {
+            engine,
+            session: "s-1".into(),
+            model: None,
+            auth,
+        };
+        let from = claude(Auth::Subscription);
+        let key = plan_for(resume(Engine::CLAUDE, Some(Auth::Key)), &from, "c-0");
+        assert_eq!(key.config.auth, Auth::Key);
+        // A session whose sign-in is not known was a subscription's.
+        let held = claude(Auth::Key);
+        let unknown = plan_for(resume(Engine::CLAUDE, None), &held, "c-0");
+        assert_eq!(unknown.config.auth, Auth::Subscription);
+        // A session of another provider has no key to carry.
+        let other = plan_for(resume(Engine::CODEX, Some(Auth::Key)), &held, "c-0");
+        assert_eq!(other.config.auth, Auth::Subscription);
+    }
+
+    #[test]
+    fn a_switch_to_claude_takes_the_stored_default_sign_in() {
+        use octet_core::{Auth, auth::settings};
+        let dir = octet_testkit::TempDir::new("octet-tui-switch-auth");
+        std::fs::create_dir_all(dir.path()).unwrap();
+        let mut stored = settings::Settings::default();
+        stored.claude_auth = Auth::Key;
+        settings::save(dir.path(), &stored).unwrap();
+        let to_claude = || {
+            Exit::Model(Selection {
+                provider: Engine::CLAUDE,
+                model: None,
+            })
+        };
+        // From another provider: the stored default, not the carried value.
+        let mut from = codex();
+        from.data_dir = Some(dir.path().to_owned());
+        assert_eq!(from.auth, Auth::Subscription);
+        assert_eq!(plan_for(to_claude(), &from, "t-1").config.auth, Auth::Key);
+        // Within Claude: the session's own.
+        let mut within = claude(Auth::Subscription);
+        within.data_dir = Some(dir.path().to_owned());
+        let plan = plan_for(to_claude(), &within, "c-1");
+        assert_eq!(plan.config.auth, Auth::Subscription);
+        // A default that cannot be read is a subscription.
+        let mut broken = codex();
+        broken.auth = Auth::Key;
+        broken.data_dir = Some(dir.path().join("missing"));
+        assert_eq!(
+            plan_for(to_claude(), &broken, "t-1").config.auth,
+            Auth::Subscription
+        );
+        std::fs::write(dir.path().join(settings::FILE), "{ not json").unwrap();
+        let mut garbled = codex();
+        garbled.auth = Auth::Key;
+        garbled.data_dir = Some(dir.path().to_owned());
+        assert_eq!(
+            plan_for(to_claude(), &garbled, "t-1").config.auth,
+            Auth::Subscription
+        );
+        garbled.data_dir = None;
+        assert_eq!(
+            plan_for(to_claude(), &garbled, "t-1").config.auth,
+            Auth::Subscription
+        );
+    }
+
     #[test]
     fn a_fork_opens_the_session_as_a_fork() {
         let plan = plan_for(Exit::Fork, &codex(), "t-1");
@@ -630,6 +779,7 @@ mod tests {
             engine: Engine::CLAUDE,
             session: "c-1".into(),
             model: None,
+            auth: None,
         };
         // The fork was never named, so it would otherwise stay pending.
         let plan = plan_for(exit, &config, "");

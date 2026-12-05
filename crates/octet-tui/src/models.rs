@@ -33,6 +33,9 @@ pub(crate) struct Prober {
     /// The session's trust flag (what it trusted at the start), so a probe
     /// may run wherever the session may.
     pub(crate) trust_workspace: Option<octet_core::TrustedAtStart>,
+    /// How the session signs in to Claude: a probe of Claude lists the models
+    /// the same sign-in sees.
+    pub(crate) auth: octet_core::Auth,
 }
 
 impl Prober {
@@ -42,6 +45,7 @@ impl Prober {
             plugins: self.plugins,
             data_dir: self.data_dir.clone(),
             trust_workspace: self.trust_workspace.clone(),
+            auth: self.auth,
             ..octet_core::Config::new(engine, self.binary(engine), self.cwd.clone())
         }
     }
@@ -112,6 +116,13 @@ impl Models {
         self.skill_catalogs = SkillCatalogs::load(&skill_path);
         self.skill_path = Some(skill_path);
         self.prober = Some(prober);
+    }
+
+    /// Probes from now on sign in to Claude with `auth`.
+    pub(crate) fn use_auth(&mut self, auth: octet_core::Auth) {
+        if let Some(prober) = &mut self.prober {
+            prober.auth = auth;
+        }
     }
 
     pub(crate) fn is_attached(&self) -> bool {
@@ -376,6 +387,7 @@ mod tests {
             plugins: octet_core::Plugins::default(),
             data_dir: Some(dir.to_owned()),
             trust_workspace: None,
+            auth: octet_core::Auth::default(),
         }
     }
     #[test]
@@ -389,6 +401,28 @@ mod tests {
         assert_eq!(config.data_dir, Some(PathBuf::from("/d")));
         assert_eq!(config.trust_workspace, prober.trust_workspace);
         assert_eq!(config.cwd, prober.cwd);
+    }
+    #[test]
+    fn a_probe_uses_the_sessions_sign_in() {
+        let mut prober = fake_prober(Path::new("/unused"));
+        assert_eq!(
+            prober.config(Engine::CLAUDE).auth,
+            octet_core::Auth::Subscription
+        );
+        prober.auth = octet_core::Auth::Key;
+        assert_eq!(prober.config(Engine::CLAUDE).auth, octet_core::Auth::Key);
+    }
+    #[test]
+    fn a_reconnect_hands_the_probes_the_new_sign_in() {
+        let dir = temp("octet-models-auth");
+        let mut models = attached(dir.path());
+        models.use_auth(octet_core::Auth::Key);
+        assert_eq!(
+            models.prober.as_ref().map(|prober| prober.auth),
+            Some(octet_core::Auth::Key)
+        );
+        // Without a prober there is nothing to hand it to.
+        Models::default().use_auth(octet_core::Auth::Key);
     }
     fn attached(dir: &Path) -> Models {
         let mut models = Models::default();

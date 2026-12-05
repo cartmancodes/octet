@@ -17,6 +17,7 @@ pub(crate) enum Cmd {
     Queue,
     Steer,
     Effort,
+    Auth,
     Fork,
     Compact,
     Image,
@@ -169,6 +170,12 @@ pub(crate) const COMMANDS: &[Spec] = &[
         "Reasoning effort",
     ),
     spec(
+        Cmd::Auth,
+        "/auth",
+        "/auth [key|subscription]: Claude's sign-in for this session",
+        "Sign in to Claude",
+    ),
+    spec(
         Cmd::Fork,
         "/fork",
         "/fork: continue this conversation in a new vendor session",
@@ -220,7 +227,7 @@ pub(crate) const COMMANDS: &[Spec] = &[
 impl Cmd {
     /// Every command, for the registry coverage test.
     #[cfg(test)]
-    pub(crate) const ALL: [Cmd; 21] = [
+    pub(crate) const ALL: [Cmd; 22] = [
         Cmd::Help,
         Cmd::Model,
         Cmd::Skills,
@@ -235,6 +242,7 @@ impl Cmd {
         Cmd::Queue,
         Cmd::Steer,
         Cmd::Effort,
+        Cmd::Auth,
         Cmd::Fork,
         Cmd::Compact,
         Cmd::Image,

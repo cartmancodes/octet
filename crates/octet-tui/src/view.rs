@@ -138,6 +138,14 @@ fn status_color(app: &App) -> Color {
         ACCENT
     }
 }
+/// What follows the model when Claude runs on a key, so the bill is never a surprise.
+fn key_marker(app: &App) -> &'static str {
+    if app.conn.engine == octet_core::Engine::CLAUDE && app.conn.auth == octet_core::Auth::Key {
+        " · key"
+    } else {
+        ""
+    }
+}
 /// The compact header: mark, name, mode, model and workspace on the left; status and usage right.
 fn header_line(frame: &mut Frame, area: Rect, app: &App) {
     let status = status_text(app);
@@ -155,7 +163,12 @@ fn header_line(frame: &mut Frame, area: Rect, app: &App) {
             .spacing(1)
             .areas(area);
     let mark = if app.monochrome { "◇" } else { "◆" };
-    let model = format!("{} / {}", app.conn.engine, app.conn.model);
+    let model = format!(
+        "{} / {}{}",
+        app.conn.engine,
+        app.conn.model,
+        key_marker(app)
+    );
     let (first, second) = if area.width < 80 {
         (&app.conn.workspace, &model)
     } else {
@@ -556,7 +569,12 @@ fn banner(frame: &mut Frame, area: Rect, app: &App) {
         Line::from(vec![
             mode_chip(app),
             Span::styled(
-                format!("  ·  {}  /  {}", app.conn.engine, app.conn.model),
+                format!(
+                    "  ·  {}  /  {}{}",
+                    app.conn.engine,
+                    app.conn.model,
+                    key_marker(app)
+                ),
                 Style::default().fg(MUTED),
             ),
         ]),
