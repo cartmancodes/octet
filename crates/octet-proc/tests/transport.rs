@@ -20,6 +20,7 @@ fn config(mode: &str) -> ProcessConfig {
         executable: child_binary(),
         args: vec![mode.into()],
         env: Vec::new(),
+        env_remove: Vec::new(),
         cwd: None,
         max_frame_bytes: 1024,
         queue_bytes: 2048,
@@ -40,6 +41,64 @@ async fn child_receives_the_configured_environment() {
         next_within(&mut process).await.unwrap(),
         Some(json!({"env":"set"}))
     );
+}
+
+/// Whether a child of `config` sees `HOME`, by asking a shell.
+async fn child_sees_home(env_remove: Vec<std::ffi::OsString>) -> bool {
+    let mut process = Process::spawn(&ProcessConfig {
+        executable: "/bin/sh".into(),
+        args: vec![
+            "-c".into(),
+            "printf '{\"home\":\"%s\"}\\n' \"${HOME+set}\"".into(),
+        ],
+        env_remove,
+        ..config("")
+    })
+    .expect("sh starts");
+    let frame = next_within(&mut process)
+        .await
+        .expect("a frame")
+        .expect("a frame");
+    frame["home"] == "set"
+}
+
+#[tokio::test]
+async fn removed_variables_are_not_inherited() {
+    if std::env::var_os("HOME").is_none() {
+        return;
+    }
+    assert!(child_sees_home(Vec::new()).await, "HOME is inherited");
+    assert!(
+        !child_sees_home(vec!["HOME".into()]).await,
+        "HOME is removed"
+    );
+}
+
+#[tokio::test]
+async fn removal_applies_before_the_configured_environment() {
+    let mut process = Process::spawn(&ProcessConfig {
+        env: vec![("OCTET_TEST_ENV".into(), "set".into())],
+        env_remove: vec!["OCTET_TEST_ENV".into()],
+        ..config("env")
+    })
+    .unwrap();
+    assert_eq!(
+        next_within(&mut process).await.unwrap(),
+        Some(json!({"env":"set"}))
+    );
+}
+
+#[test]
+fn debug_shows_env_names_not_values() {
+    let shown = format!(
+        "{:?}",
+        ProcessConfig {
+            env: vec![("X_TEST".into(), "s3cret-value".into())],
+            ..config("echo")
+        }
+    );
+    assert!(shown.contains("X_TEST"), "{shown}");
+    assert!(!shown.contains("s3cret-value"), "{shown}");
 }
 
 #[tokio::test]

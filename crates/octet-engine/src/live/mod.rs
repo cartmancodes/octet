@@ -257,6 +257,7 @@ pub fn vendor_process(
         executable,
         args,
         env,
+        env_remove: Vec::new(),
         cwd: Some(cwd),
         max_frame_bytes: 8 * 1024 * 1024,
         queue_bytes: 16 * 1024 * 1024,

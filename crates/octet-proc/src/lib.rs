@@ -25,7 +25,7 @@ use tokio::{
     time::timeout,
 };
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 /// How to start a vendor process and how much of it to hold in memory.
 pub struct ProcessConfig {
     /// The program to run.
@@ -34,6 +34,9 @@ pub struct ProcessConfig {
     pub args: Vec<OsString>,
     /// Extra environment variables for the child, on top of the inherited ones.
     pub env: Vec<(OsString, OsString)>,
+    /// Inherited environment variables the child must not see. Removed
+    /// before `env` is applied, so `env` can set one of them again.
+    pub env_remove: Vec<OsString>,
     /// Its working directory; `None` keeps the caller's.
     pub cwd: Option<PathBuf>,
     /// Maximum number of bytes in one JSON payload, excluding LF.
@@ -46,6 +49,26 @@ pub struct ProcessConfig {
     pub shutdown_grace: Duration,
     /// Grace between process-group TERM and KILL.
     pub term_grace: Duration,
+}
+
+impl std::fmt::Debug for ProcessConfig {
+    /// Names the environment variables but never their values: they may be
+    /// credentials.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<_> = self.env.iter().map(|(name, _)| name).collect();
+        f.debug_struct("ProcessConfig")
+            .field("executable", &self.executable)
+            .field("args", &self.args)
+            .field("env", &names)
+            .field("env_remove", &self.env_remove)
+            .field("cwd", &self.cwd)
+            .field("max_frame_bytes", &self.max_frame_bytes)
+            .field("queue_bytes", &self.queue_bytes)
+            .field("stderr_bytes", &self.stderr_bytes)
+            .field("shutdown_grace", &self.shutdown_grace)
+            .field("term_grace", &self.term_grace)
+            .finish()
+    }
 }
 
 #[derive(Debug, Error)]
@@ -224,6 +247,9 @@ impl Process {
         }
         let mut command = Command::new(&config.executable);
         command.args(&config.args);
+        for name in &config.env_remove {
+            command.env_remove(name);
+        }
         command.envs(config.env.iter().map(|(key, value)| (key, value)));
         if let Some(cwd) = &config.cwd {
             command.current_dir(cwd);
