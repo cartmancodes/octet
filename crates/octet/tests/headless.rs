@@ -675,11 +675,12 @@ fn key_mode_removes_the_parents_credentials_and_routing_from_claude() {
     std::fs::write(&key_file, KEY).unwrap();
     std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600)).unwrap();
     let bin = stand_ins();
+    use octet_core::claude_vars::{API_KEY_VAR, BASE_URL_VAR, BEDROCK_VAR, OAUTH_VAR, TOKEN_VAR};
     let removed = [
-        ("ANTHROPIC_API_KEY", "parent-api-key"),
-        ("CLAUDE_CODE_OAUTH_TOKEN", "parent-oauth-token"),
-        ("ANTHROPIC_BASE_URL", "https://parent.invalid"),
-        ("CLAUDE_CODE_USE_BEDROCK", "parent-bedrock-switch"),
+        (API_KEY_VAR, "parent-api-key"),
+        (OAUTH_VAR, "parent-oauth-token"),
+        (BASE_URL_VAR, "https://parent.invalid"),
+        (BEDROCK_VAR, "parent-bedrock-switch"),
     ];
     let child = Command::new(env!("CARGO_BIN_EXE_octet"))
         .env("PATH", octet_testkit::path_with(bin.path()))
@@ -708,7 +709,7 @@ fn key_mode_removes_the_parents_credentials_and_routing_from_claude() {
         .filter_map(|line| line.split('=').next())
         .collect();
     assert!(
-        seen.contains(&"ANTHROPIC_AUTH_TOKEN=sk-ant-usr\u{2026}wxyz"),
+        seen.contains(&format!("{TOKEN_VAR}=sk-ant-usr\u{2026}wxyz").as_str()),
         "the token, masked, among {names:?}"
     );
     for (name, value) in removed {

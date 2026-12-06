@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 pub use octet_engine::auth;
 pub use octet_engine::auth::Auth;
+pub use octet_engine::live::claude_vars;
 pub use octet_engine::live::panic_mask;
 pub use octet_engine::live::{
     APPROVAL_DEMO, APPROVAL_SCOPE, ApprovalSummary, Command, Config, DEFAULT_APPROVAL_TIMEOUT,
