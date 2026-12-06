@@ -31,9 +31,9 @@ pub const FOUNDRY_VAR: &str = "CLAUDE_CODE_USE_FOUNDRY";
 /// shell exported can override or shadow the stored key.
 pub const CREDENTIAL_VARS: [&str; 4] = [TOKEN_VAR, API_KEY_VAR, OAUTH_VAR, HEADERS_VAR];
 /// The variables that choose where Claude Code's requests go. Key mode
-/// removes them too, so the key goes only to Anthropic's API: never to
-/// another endpoint as a bearer token, and no run bills a cloud account
-/// while Octet says `key`.
+/// removes them too, so Claude Code is not routed through them with the
+/// key and no run bills a cloud account while Octet says `key`. Proxy and
+/// TLS settings still apply (see docs/tui.md, "Where the key goes").
 pub const ROUTING_VARS: [&str; 4] = [BASE_URL_VAR, BEDROCK_VAR, VERTEX_VAR, FOUNDRY_VAR];
 
 /// The text when the stored workspace ID is not a workspace ID. It never
@@ -127,8 +127,9 @@ pub(crate) fn prepare_with(
         Vec::new()
     } else {
         vec![format!(
-            "Key mode ignores {} from Octet's environment: the key goes only to Anthropic's API",
-            listed(&ignored)
+            "Key mode ignores {} from Octet's environment: Claude Code is not routed through {} with the key",
+            listed(&ignored),
+            if ignored.len() == 1 { "it" } else { "them" }
         )]
     };
     Ok(Prepared {
@@ -307,7 +308,7 @@ mod tests {
             prepared.notices,
             [format!(
                 "Key mode ignores {BASE_URL_VAR} from Octet's environment: \
-                 the key goes only to Anthropic's API"
+                 Claude Code is not routed through it with the key"
             )]
         );
         assert!(
@@ -323,7 +324,7 @@ mod tests {
             prepared.notices,
             [format!(
                 "Key mode ignores {BEDROCK_VAR}, {VERTEX_VAR} and {FOUNDRY_VAR} from Octet's \
-                 environment: the key goes only to Anthropic's API"
+                 environment: Claude Code is not routed through them with the key"
             )]
         );
         // Still removed from the child either way.
