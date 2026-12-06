@@ -2,7 +2,7 @@
 //! panic's text before anything else sees it, and a driver's panic can hold
 //! the key (a tool's output sliced off a character boundary, for one), so
 //! the hook Octet installs masks every key a session is using, by the same
-//! rules as [`Redactor::line`], before the message reaches stderr.
+//! rules as `Redactor::line`, before the message reaches stderr.
 use super::redact::Redactor;
 use crate::auth::Secret;
 use std::io::Write;
