@@ -6,13 +6,14 @@
 use super::redact::Redactor;
 use crate::auth::Secret;
 use std::io::Write;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// The keys of the sessions running now, each with the number its
 /// [`ActiveKey`] removes it by.
 static ACTIVE: Mutex<Vec<(u64, Secret)>> = Mutex::new(Vec::new());
 /// The number the next registered key gets.
-static NEXT: Mutex<u64> = Mutex::new(0);
+static NEXT: AtomicU64 = AtomicU64::new(1);
 
 /// A key in the registry while this lives: a session's, from when key mode
 /// prepares its child until the session ends.
@@ -29,11 +30,7 @@ impl Drop for ActiveKey {
 /// Adds `key` to the keys a panic's message is masked with, until the
 /// returned [`ActiveKey`] is dropped.
 pub fn register(key: &Secret) -> ActiveKey {
-    let id = {
-        let mut next = NEXT.lock().unwrap_or_else(PoisonError::into_inner);
-        *next += 1;
-        *next
-    };
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
     active().push((id, key.clone()));
     ActiveKey(id)
 }
