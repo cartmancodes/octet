@@ -18,7 +18,7 @@ Claude Code and Codex CLIs.
   `/auth` shows or switches it in the interface, and a fleet profile's `auth:`
   fixes it when a run starts. The key lives in the OS keychain (an owner-only
   file only where there is no keychain service), is masked in everything a
-  session journals or sends, and is handed only to the `claude` process. A key
+  session journals or sends and in a panic's message, and is handed only to the `claude` process. A key
   that fails never falls back to the subscription; a live test checks that.
   Usage is billed to the key's account. See `docs/tui.md`.
   - The models list is cached per sign-in.

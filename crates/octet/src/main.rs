@@ -124,6 +124,8 @@ fn help() -> String {
 /// probe) is stopped by its drop guard instead of outliving Octet.
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
+    // Before the interface's hook, which wraps it and restores the terminal first.
+    octet_core::panic_mask::install();
     let code = match run().await {
         Ok(code) => code,
         Err(error) => {

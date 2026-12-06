@@ -21,6 +21,7 @@ mod driver;
 mod image;
 mod mode;
 mod opencode;
+pub mod panic_mask;
 mod protocol;
 mod redact;
 pub use activity::{APPROVAL_SCOPE, ApprovalSummary, ToolCall, ToolPhase};

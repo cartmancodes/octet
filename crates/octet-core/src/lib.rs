@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 pub use octet_engine::auth;
 pub use octet_engine::auth::Auth;
+pub use octet_engine::live::panic_mask;
 pub use octet_engine::live::{
     APPROVAL_DEMO, APPROVAL_SCOPE, ApprovalSummary, Command, Config, DEFAULT_APPROVAL_TIMEOUT,
     Engine, Event, Handle, HookOutcome, IMAGE_LIMIT, IMAGES_PER_PROMPT, ImageAttachment,

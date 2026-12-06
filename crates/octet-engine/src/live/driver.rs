@@ -77,6 +77,8 @@ pub(super) async fn run<P: Protocol>(
         // Set once, here; a driver that panics later is reported masked.
         let _ = key.set(secret.clone());
     }
+    // And the panic hook masks it, until the session ends.
+    let _active = secret.as_ref().map(super::panic_mask::register);
     // Key mode: the key is masked in the final error too, whose stderr tail
     // could print it.
     let mask = secret.as_ref().map(Redactor::new);
