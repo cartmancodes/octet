@@ -661,6 +661,7 @@ fn rpc_waits_at_the_end_of_stdin_for_the_turn_after_a_background_task() {
 /// saw. Set on the `octet` process only, never in this one.
 #[test]
 fn key_mode_removes_the_parents_credentials_and_routing_from_claude() {
+    use octet_core::claude_vars::{API_KEY_VAR, BASE_URL_VAR, BEDROCK_VAR, OAUTH_VAR, TOKEN_VAR};
     use std::os::unix::fs::PermissionsExt as _;
     const KEY: &str = "sk-ant-usr-0123456789abcdefghijklmnopqrstuvwxyz";
     let temp = octet_testkit::TempDir::new("octet-headless-key-env");
@@ -675,7 +676,6 @@ fn key_mode_removes_the_parents_credentials_and_routing_from_claude() {
     std::fs::write(&key_file, KEY).unwrap();
     std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600)).unwrap();
     let bin = stand_ins();
-    use octet_core::claude_vars::{API_KEY_VAR, BASE_URL_VAR, BEDROCK_VAR, OAUTH_VAR, TOKEN_VAR};
     let removed = [
         (API_KEY_VAR, "parent-api-key"),
         (OAUTH_VAR, "parent-oauth-token"),
