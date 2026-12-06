@@ -768,12 +768,44 @@ octet auth clear-key             # remove the stored key
   start notice names the variable (never its value); unset it to use the
   subscription. A value shaped like a key is masked like a stored key.
 - **Billing.** In key mode the usage is billed to the key's account, and
-  Claude Code's traffic needs prepaid API credits there. The error
-  "credit balance is too low" means exactly that: add credits, or switch back
-  with `/auth subscription`. A key mode that fails never uses the
-  subscription instead.
+  Claude Code's traffic needs prepaid API credits there, even when the same
+  key works for plain API calls. The error "credit balance is too low" means
+  exactly that: add credits, switch back with `/auth subscription`, or run
+  Claude models on the key through opencode (below). A key mode that fails
+  never uses the subscription instead.
 - **Models.** Each sign-in has its own cached model list, so a key never shows
   the subscription's models, or the reverse.
+
+### Your Anthropic key through opencode
+
+The opencode engine can run Claude models on the same key. Checked on
+2026-12-06 with an `sk-ant-usr` key on an account with no prepaid credits:
+`--engine claude --auth key` failed with "credit balance is too low", while
+`--engine opencode` answered on that key with `anthropic/claude-opus-5-5`,
+`anthropic/claude-sonnet-5-5` and `anthropic/claude-haiku-5-5`.
+
+Octet does not hand its stored key to opencode. Give opencode the key in its
+environment when you start Octet (`read -s` keeps it out of your shell
+history), or store it in opencode itself with `opencode auth login`:
+
+```sh
+read -rs ANTHROPIC_API_KEY && export ANTHROPIC_API_KEY
+octet --engine opencode --model anthropic/claude-sonnet-5-5
+```
+
+- **Models.** Claude models appear in `/model` as `anthropic/<model id>`,
+  such as `anthropic/claude-opus-5-5`, `anthropic/claude-sonnet-5-5` and
+  `anthropic/claude-haiku-5-5`.
+- **Billing.** Usage is billed to the key's account. A key scoped to a
+  workspace bills that workspace; `octet auth set-workspace` applies only to
+  the Claude engine.
+- **Masking.** Octet masks only the key it stores, in Claude's key mode. A key
+  given to opencode this way is opencode's to handle, like any other
+  credential in its environment.
+- **Modes.** opencode's permission modes apply as usual (see
+  [Permission modes](#permission-modes)); print mode still denies approvals,
+  so unattended runs that need shell commands use `--mode auto` or
+  `--mode full-access`.
 
 ## Plugins and skills
 

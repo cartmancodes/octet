@@ -18,7 +18,10 @@ Octet runs the vendor's own `claude` or `codex` binary, streams its replies
 into one terminal screen, puts every permission request in front of you, and
 keeps a private journal of each session. It never reads the vendors' own
 logins. If you choose to sign Claude in with your own API key, Octet keeps that
-key in your OS keychain and hands it only to the `claude` process.
+key in your OS keychain and hands it only to the `claude` process. Claude Code
+on a key needs prepaid API credits; without them, the same key can run Claude
+models through the opencode engine (see
+[docs/tui.md](docs/tui.md#your-anthropic-key-through-opencode)).
 
 It is a single Rust binary for macOS and Linux, with no browser, server or
 Python runtime. You can switch models and providers mid-session, leave a goal
