@@ -20,6 +20,33 @@ async fn model_command_rejects_busy_switch_and_preserves_current_session() {
     assert_eq!(selection.model.as_deref(), Some("example"));
 }
 #[tokio::test]
+async fn a_switch_to_claude_with_unreadable_settings_is_refused_naming_the_file() {
+    let data = octet_testkit::TempDir::new("octet-tui-unreadable-settings");
+    std::fs::create_dir_all(data.path()).unwrap();
+    let path = data.path().join("settings.json");
+    std::fs::write(&path, r#"{"claude_auth": "sk-ant-secret-looking"}"#).unwrap();
+    let mut app = app();
+    app.conn.data_dir = Some(data.path().to_owned());
+    assert!(matches!(
+        command(&mut app, "/model claude example").await,
+        Action::Continue
+    ));
+    assert_eq!(app.conn.engine, octet_core::Engine::CODEX);
+    let shown = last_note(&app);
+    assert!(
+        shown.contains("Claude's default sign-in is unknown"),
+        "{shown}"
+    );
+    assert!(shown.contains(&path.display().to_string()), "{shown}");
+    assert!(!shown.contains("sk-ant"), "never the contents");
+    // Readable again: the switch goes ahead.
+    std::fs::write(&path, r#"{"claude_auth": "key"}"#).unwrap();
+    assert!(matches!(
+        command(&mut app, "/model claude example").await,
+        Action::Exit(Exit::Model(_))
+    ));
+}
+#[tokio::test]
 async fn aliases_dispatch_like_their_command() {
     let mut app = app();
     assert!(matches!(
@@ -1392,6 +1419,7 @@ fn a_live_list_is_cached() {
             data_dir: None,
             trust_workspace: None,
             auth: octet_core::Auth::default(),
+            claude_unknown: None,
         },
     );
     app.event(octet_core::Event::Models(vec![listed("opus")]));

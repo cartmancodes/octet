@@ -86,7 +86,18 @@ pub(crate) fn plan(
             if cross_provider && next.engine == Engine::CLAUDE {
                 // Coming to Claude from another provider takes the default the
                 // user stored; a switch within Claude keeps the session's own.
-                next.auth = stored_sign_in(config.data_dir.as_deref());
+                // An unknown default is never a quiet subscription: the switch
+                // is refused (the command checked first; this is the settings
+                // breaking since), and the session reconnects where it was.
+                match stored_sign_in(config.data_dir.as_deref()) {
+                    Ok(auth) => next.auth = auth,
+                    Err(note) => {
+                        if resume.is_some() {
+                            config.resume = resume;
+                        }
+                        return Some(kept(config, Some("model switch"), vec![note]));
+                    }
+                }
             }
             binaries.insert(next.engine, next.binary.clone());
             let mut notes: Vec<String> = dropped_effort(
@@ -226,12 +237,41 @@ pub(crate) fn plan(
 }
 
 /// The sign-in the user stored as Claude's default: a subscription when
-/// there is no data directory or its settings cannot be read.
-pub(crate) fn stored_sign_in(data_dir: Option<&Path>) -> octet_core::Auth {
-    data_dir
-        .and_then(|dir| octet_core::auth::settings::load(dir).ok())
+/// there is no data directory.
+///
+/// # Errors
+///
+/// When the settings cannot be read or are not valid: a note naming the
+/// file's path, never its contents. That is never a quiet subscription.
+pub(crate) fn stored_sign_in(data_dir: Option<&Path>) -> Result<octet_core::Auth, String> {
+    let Some(dir) = data_dir else {
+        return Ok(octet_core::Auth::default());
+    };
+    octet_core::auth::settings::load(dir)
         .map(|settings| settings.claude_auth)
-        .unwrap_or_default()
+        .map_err(|_| unknown_sign_in(dir))
+}
+
+/// What is said when Claude's stored default cannot be read from `data_dir`.
+pub(crate) fn unknown_sign_in(data_dir: &Path) -> String {
+    format!(
+        "Claude's default sign-in is unknown: {} cannot be read or is not valid. \
+         Fix or remove it to use Claude",
+        data_dir.join(octet_core::auth::settings::FILE).display()
+    )
+}
+
+/// Why a switch from `current` to `target` cannot happen now: going to
+/// Claude from another provider takes the stored default, which must be
+/// readable. `None` when nothing stands in the way.
+pub(crate) fn switch_refusal(
+    current: Engine,
+    target: Engine,
+    data_dir: Option<&Path>,
+) -> Option<String> {
+    (target == Engine::CLAUDE && current != Engine::CLAUDE)
+        .then(|| stored_sign_in(data_dir).err())
+        .flatten()
 }
 
 /// What a switch to another provider says about the mode it asks for, which
@@ -717,7 +757,7 @@ mod tests {
         within.data_dir = Some(dir.path().to_owned());
         let plan = plan_for(to_claude(), &within, "c-1");
         assert_eq!(plan.config.auth, Auth::Subscription);
-        // A default that cannot be read is a subscription.
+        // No settings file at all is the default: a subscription.
         let mut broken = codex();
         broken.auth = Auth::Key;
         broken.data_dir = Some(dir.path().join("missing"));
@@ -729,10 +769,18 @@ mod tests {
         let mut garbled = codex();
         garbled.auth = Auth::Key;
         garbled.data_dir = Some(dir.path().to_owned());
+        // Settings that cannot be read are never a quiet subscription: the
+        // switch is refused and the session reconnects where it was.
+        let refused = plan_for(to_claude(), &garbled, "t-1");
+        assert_eq!(refused.config.engine, Engine::CODEX);
+        assert_eq!(refused.config.resume.as_deref(), Some("t-1"));
         assert_eq!(
-            plan_for(to_claude(), &garbled, "t-1").config.auth,
-            Auth::Subscription
+            refused.notes,
+            [unknown_sign_in(dir.path())],
+            "the note names the file"
         );
+        assert!(refused.notes[0].contains(&dir.path().join("settings.json").display().to_string()));
+        assert!(!refused.notes[0].contains("not json"), "never its contents");
         garbled.data_dir = None;
         assert_eq!(
             plan_for(to_claude(), &garbled, "t-1").config.auth,

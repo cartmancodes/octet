@@ -329,12 +329,13 @@ fn attach_models(
                 plugins: config.plugins,
                 data_dir: config.data_dir.clone(),
                 trust_workspace: config.trust_workspace.clone(),
-                auth: models::sign_in_for_probes(config),
+                auth: octet_core::Auth::default(),
+                claude_unknown: None,
             },
         );
     }
     // A reconnect may have changed the sign-in the probes use.
-    app.models.use_auth(models::sign_in_for_probes(config));
+    app.models.use_sign_in(models::sign_in_for_probes(config));
 }
 /// Whether a panic on this thread should restore the terminal: only one on
 /// the event loop's thread (`owner`) ends the interface. A background job or
@@ -415,8 +416,12 @@ async fn session_event(app: &mut App, vendor: &dyn Vendor, event: octet_core::Ev
     app.event(event);
     if ready && app.is_idle() {
         // Fetch any other provider's model list that is missing or stale.
-        app.models
-            .probe_stale(app.conn.engine, std::time::SystemTime::now());
+        for note in app
+            .models
+            .probe_stale(app.conn.engine, std::time::SystemTime::now())
+        {
+            app.note(note);
+        }
         // A skill picked on the provider just switched to runs now.
         if let Some(run) = app
             .pending_skill

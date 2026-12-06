@@ -26,6 +26,9 @@ Claude Code and Codex CLIs.
   - A resumed session keeps its journaled sign-in however many newer journals
     there are; a session no journal records starts on the default with a
     notice naming it.
+  - In the interface, unreadable settings never mean the subscription: a
+    switch to Claude from another provider is refused, and Claude's model
+    list is not fetched, with a note naming the settings file.
   - The models list is cached per sign-in.
   - Existing fleet workflows with a Claude profile ask for trust once more
     after upgrading, because the recorded sign-in is now part of what is

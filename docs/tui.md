@@ -764,7 +764,11 @@ octet auth clear-key             # remove the stored key
   `· key` after the model, so the bill is never a surprise. A resumed session
   keeps the sign-in its journal recorded, however old the journal. When no
   journal records the session, it starts on the default, and a start notice
-  says so (`No journal records this session's sign-in; using the default: key`). Fleet profiles choose it with
+  says so (`No journal records this session's sign-in; using the default: key`).
+  Coming to Claude from another provider (`/model claude`, a Claude skill)
+  takes the stored default; when `settings.json` cannot be read or is not
+  valid, the switch is refused with a note naming the file, and the model
+  lists skip Claude with the same note, until the file is fixed or removed. Fleet profiles choose it with
   `auth:` (see [Fleet workflows](fleet/README.md)).
 - **Subscription mode.** Octet passes its own environment to `claude`
   unchanged. If that environment sets `ANTHROPIC_AUTH_TOKEN` or

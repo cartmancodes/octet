@@ -173,6 +173,15 @@ fn skill_command(app: &mut App, vendor: &dyn Vendor, name: &str, argument: &str)
                 keep(app);
                 return None;
             }
+            if let Some(note) = crate::reconnect::switch_refusal(
+                app.conn.engine,
+                engine,
+                app.conn.data_dir.as_deref(),
+            ) {
+                app.note(note);
+                keep(app);
+                return None;
+            }
             app.pending_skill = Some(crate::app::SkillRun {
                 engine,
                 skill,
@@ -746,7 +755,13 @@ pub(crate) fn model_command(app: &mut App, argument: &str) -> Action {
                 names(&refreshed.running)
             ));
         }
-        if refreshed.started.is_empty() && refreshed.running.is_empty() {
+        for note in &refreshed.skipped {
+            app.note(note.clone());
+        }
+        if refreshed.started.is_empty()
+            && refreshed.running.is_empty()
+            && refreshed.skipped.is_empty()
+        {
             app.note("No other provider's model list to fetch");
         }
     } else if let Err(refusal) = can_reconnect(app) {
@@ -759,6 +774,14 @@ pub(crate) fn model_command(app: &mut App, argument: &str) -> Action {
             app.models.auth(),
         ) {
             Ok(resolved) => {
+                if let Some(note) = crate::reconnect::switch_refusal(
+                    app.conn.engine,
+                    resolved.selection.provider,
+                    app.conn.data_dir.as_deref(),
+                ) {
+                    app.note(note);
+                    return Action::Continue;
+                }
                 if let Some(note) = found_note(&resolved, app.conn.engine) {
                     app.note(note);
                 }

@@ -39,15 +39,23 @@ pub(crate) struct Prober {
     /// serves: the session's when it is on Claude, else the stored default,
     /// which is what a switch to Claude would use ([`sign_in_for_probes`]).
     pub(crate) auth: octet_core::Auth,
+    /// Why Claude is not probed: its stored default sign-in cannot be read
+    /// (a note naming the settings file). `None` probes it with `auth`.
+    pub(crate) claude_unknown: Option<String>,
 }
 
 /// The sign-in probes of Claude use for the session `config` starts: its
 /// own when it is a Claude session, else the stored default (the carried
 /// `config.auth` belongs to the other provider's session and means nothing
 /// to Claude).
-pub(crate) fn sign_in_for_probes(config: &octet_core::Config) -> octet_core::Auth {
+///
+/// # Errors
+///
+/// The stored default cannot be read: the note to show, and Claude is not
+/// probed.
+pub(crate) fn sign_in_for_probes(config: &octet_core::Config) -> Result<octet_core::Auth, String> {
     if config.engine == Engine::CLAUDE {
-        config.auth
+        Ok(config.auth)
     } else {
         crate::reconnect::stored_sign_in(config.data_dir.as_deref())
     }
@@ -80,6 +88,8 @@ impl Prober {
 pub(crate) struct Refreshed {
     pub(crate) started: Vec<Engine>,
     pub(crate) running: Vec<Engine>,
+    /// Why a provider was skipped, as notes.
+    pub(crate) skipped: Vec<String>,
 }
 
 /// The lists, their cache file and the probes in flight.
@@ -99,6 +109,8 @@ pub(crate) struct Models {
     reporting: HashSet<Engine>,
     /// Probes that failed this run: not retried until `/model refresh`.
     pub(crate) failed: HashMap<Engine, String>,
+    /// The last skip note [`Models::probe_stale`] gave, so it is given once.
+    told: Option<String>,
     tx: mpsc::UnboundedSender<Probed>,
     rx: mpsc::UnboundedReceiver<Probed>,
 }
@@ -115,6 +127,7 @@ impl Default for Models {
             probing: HashSet::new(),
             reporting: HashSet::new(),
             failed: HashMap::new(),
+            told: None,
             tx,
             rx,
         }
@@ -134,10 +147,32 @@ impl Models {
     }
 
     /// Probes from now on sign in to Claude with `auth`.
+    #[cfg(test)]
     pub(crate) fn use_auth(&mut self, auth: octet_core::Auth) {
+        self.use_sign_in(Ok(auth));
+    }
+
+    /// Probes from now on sign in to Claude as [`sign_in_for_probes`] found:
+    /// with the sign-in, or, when the stored default cannot be read, not at
+    /// all (the note says why; the last sign-in's list stays in use).
+    pub(crate) fn use_sign_in(&mut self, sign_in: Result<octet_core::Auth, String>) {
         if let Some(prober) = &mut self.prober {
-            prober.auth = auth;
+            match sign_in {
+                Ok(auth) => {
+                    prober.auth = auth;
+                    prober.claude_unknown = None;
+                }
+                Err(note) => prober.claude_unknown = Some(note),
+            }
         }
+    }
+
+    /// The note when Claude is not probed for want of its sign-in.
+    fn claude_skipped(&self, engine: Engine) -> Option<&String> {
+        let prober = self.prober.as_ref()?;
+        (engine == Engine::CLAUDE)
+            .then_some(prober.claude_unknown.as_ref())
+            .flatten()
     }
 
     /// The sign-in whose Claude list is the one in use: probes run with it,
@@ -161,17 +196,28 @@ impl Models {
     /// Probes every other provider whose list is missing or stale, unless a
     /// probe of it failed this run. The offline demo starts no CLI: there,
     /// only `/model refresh` fetches.
-    pub(crate) fn probe_stale(&mut self, active: Engine, now: SystemTime) {
+    /// Claude is skipped while its stored default cannot be read; the note
+    /// saying so is returned once for each reason.
+    pub(crate) fn probe_stale(&mut self, active: Engine, now: SystemTime) -> Vec<String> {
+        let mut notes = Vec::new();
         if !active.is_vendor() {
-            return;
+            return notes;
         }
         for engine in others(active) {
             if (self.catalogs.stale(engine, self.auth(), now) || self.skills_stale(engine, now))
                 && !self.failed.contains_key(&engine)
             {
+                if let Some(note) = self.claude_skipped(engine).cloned() {
+                    if self.told.as_ref() != Some(&note) {
+                        self.told = Some(note.clone());
+                        notes.push(note);
+                    }
+                    continue;
+                }
                 self.probe(engine);
             }
         }
+        notes
     }
 
     /// Whether `engine`'s skills for the probes' workspace are missing or as
@@ -189,6 +235,10 @@ impl Models {
     pub(crate) fn refresh(&mut self, active: Engine) -> Refreshed {
         let mut refreshed = Refreshed::default();
         for engine in others(active) {
+            if let Some(note) = self.claude_skipped(engine) {
+                refreshed.skipped.push(note.clone());
+                continue;
+            }
             self.failed.remove(&engine);
             if self.probing.contains(&engine) {
                 refreshed.running.push(engine);
@@ -208,7 +258,10 @@ impl Models {
         let Some(prober) = self.prober.clone() else {
             return false;
         };
-        if !engine.provider().lists_models || !self.probing.insert(engine) {
+        if !engine.provider().lists_models
+            || self.claude_skipped(engine).is_some()
+            || !self.probing.insert(engine)
+        {
             return false;
         }
         let tx = self.tx.clone();
@@ -419,6 +472,7 @@ mod tests {
             data_dir: Some(dir.to_owned()),
             trust_workspace: None,
             auth: octet_core::Auth::default(),
+            claude_unknown: None,
         }
     }
     #[test]
@@ -569,23 +623,23 @@ mod tests {
         // Claude's own session: its sign-in, whatever is stored.
         assert_eq!(
             sign_in_for_probes(&session(Engine::CLAUDE, Auth::Subscription)),
-            Auth::Subscription
+            Ok(Auth::Subscription)
         );
         // Another provider's: the stored default, not the carried value.
         for engine in [Engine::CODEX, Engine::OPENCODE, Engine::ANTIGRAVITY] {
             assert_eq!(
                 sign_in_for_probes(&session(engine, Auth::Subscription)),
-                Auth::Key
+                Ok(Auth::Key)
             );
         }
         // With no default to read, a subscription.
         let mut bare = session(Engine::CODEX, Auth::Key);
         bare.data_dir = None;
-        assert_eq!(sign_in_for_probes(&bare), Auth::Subscription);
+        assert_eq!(sign_in_for_probes(&bare), Ok(Auth::Subscription));
         // The probes it hands the sign-in to start from it.
         let mut models = Models::default();
         let mut prober = fake_prober(dir.path());
-        prober.auth = sign_in_for_probes(&session(Engine::CODEX, Auth::Subscription));
+        prober.auth = sign_in_for_probes(&session(Engine::CODEX, Auth::Subscription)).unwrap();
         models.attach(dir.path(), prober);
         assert_eq!(models.auth(), Auth::Key);
         assert_eq!(
@@ -593,6 +647,50 @@ mod tests {
             Auth::Key
         );
     }
+    #[tokio::test]
+    async fn unreadable_settings_skip_claude_probes_with_a_note_naming_the_file() {
+        use octet_core::{Auth, Config};
+        let dir = temp("octet-models-unreadable-settings");
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, r#"{"claude_auth": "sk-ant-secret-looking"}"#).unwrap();
+        let session = Config {
+            data_dir: Some(dir.path().to_owned()),
+            ..Config::new(
+                Engine::CODEX,
+                PathBuf::from("unused"),
+                dir.path().to_owned(),
+            )
+        };
+        let Err(note) = sign_in_for_probes(&session) else {
+            panic!("never a quiet subscription");
+        };
+        assert!(note.contains(&path.display().to_string()), "{note}");
+        assert!(!note.contains("sk-ant"), "never the contents: {note}");
+        let mut models = attached(dir.path());
+        models.use_sign_in(Err(note.clone()));
+        assert_eq!(
+            models.auth(),
+            Auth::Subscription,
+            "the list in use is unchanged"
+        );
+        // Stale lists everywhere: every provider but Claude is probed, and the
+        // note is given once.
+        let now = SystemTime::now();
+        assert_eq!(models.probe_stale(Engine::CODEX, now), vec![note.clone()]);
+        assert!(!models.probing.contains(&Engine::CLAUDE));
+        assert!(models.probing.contains(&Engine::OPENCODE));
+        assert!(models.probe_stale(Engine::CODEX, now).is_empty());
+        // `/model refresh` says it each time.
+        let refreshed = models.refresh(Engine::CODEX);
+        assert_eq!(refreshed.skipped, vec![note]);
+        assert!(!refreshed.started.contains(&Engine::CLAUDE));
+        assert!(!refreshed.running.contains(&Engine::CLAUDE));
+        // Readable again: Claude is probed.
+        models.use_sign_in(Ok(Auth::Key));
+        assert!(models.refresh(Engine::CODEX).skipped.is_empty());
+        assert!(models.probing.contains(&Engine::CLAUDE));
+    }
+
     fn attached(dir: &Path) -> Models {
         let mut models = Models::default();
         models.attach(dir, fake_prober(dir));
