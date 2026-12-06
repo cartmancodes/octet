@@ -72,7 +72,13 @@ pub(super) async fn run<P: Protocol>(
         env,
         env_remove,
         secret,
-    } = prepare(&config)?;
+    } = {
+        // A keychain read can take up to its deadline: off the async workers.
+        let config = config.clone();
+        tokio::task::spawn_blocking(move || prepare(&config))
+            .await
+            .map_err(|error| format!("Could not prepare the session: {error}"))??
+    };
     if let Some(secret) = &secret {
         // Set once, here; a driver that panics later is reported masked.
         let _ = key.set(secret.clone());

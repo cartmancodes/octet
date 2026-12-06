@@ -157,7 +157,7 @@ pub(crate) const DECISIONS: [&str; 9] = [
 ];
 
 /// What to run.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Run {
     /// The terminal interface.
     Interface,
@@ -168,7 +168,7 @@ pub(crate) enum Run {
 }
 
 /// Where a `--print` prompt comes from.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Prompt {
     Text(String),
     /// `-`: all of stdin.

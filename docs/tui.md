@@ -745,7 +745,9 @@ octet auth clear-key             # remove the stored key
   its environment. The commands, hooks and MCP servers Claude runs inherit
   that environment, key included, and Claude Code's own transcript files are
   not masked by Octet. A locked or refusing keychain is an error; Octet never
-  falls back to the file then.
+  falls back to the file then. A keychain that does not answer within 10
+  seconds (it may be waiting for an unlock prompt nobody sees) is stopped and
+  reported the same way, so a session never hangs on it.
 - **Forcing the file on Linux.** When the Secret Service check itself fails
   (`octet auth set-key` reports an error instead of choosing a store), you can
   choose the file by hand: add `"key_store": "file"` to

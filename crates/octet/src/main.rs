@@ -269,7 +269,13 @@ async fn run() -> Result<i32, CliError> {
     let mut config = args.config(args::workspace(&cwd)?);
     let directory = data_dir(args.journal_dir.clone())?;
     config.auth = resolve_auth(args.auth, args.engine, args.resume.as_deref(), &directory).await?;
-    check_key_stored(&args.run, config.auth, &directory)?;
+    {
+        // A keychain read can take up to its deadline: off the async workers.
+        let (run, auth, directory) = (args.run.clone(), config.auth, directory.clone());
+        tokio::task::spawn_blocking(move || check_key_stored(&run, auth, &directory))
+            .await
+            .map_err(|error| CliError::Run(error.to_string()))??;
+    }
     config.data_dir = Some(directory.clone());
     let result = match args.run {
         Run::Interface => octet_tui::run(

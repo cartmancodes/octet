@@ -21,6 +21,8 @@ Claude Code and Codex CLIs.
   session journals or sends and in a panic's message, and is handed only to the `claude` process. A key
   that fails never falls back to the subscription; a live test checks that.
   Usage is billed to the key's account. See `docs/tui.md`.
+  - A keychain that does not answer within 10 seconds (locked, waiting on an
+    unlock prompt) is an error, not a session that hangs on "connecting".
   - The models list is cached per sign-in.
   - Existing fleet workflows with a Claude profile ask for trust once more
     after upgrading, because the recorded sign-in is now part of what is

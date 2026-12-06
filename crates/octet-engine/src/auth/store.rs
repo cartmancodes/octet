@@ -9,6 +9,7 @@ use std::{
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 
 /// What the key is filed under, as the service (macOS) or attribute (Linux).
@@ -29,6 +30,10 @@ const SECRET_TOOL: &str = "secret-tool";
 const MAC_NOT_FOUND: i32 = 44;
 /// What `security` exits with when the keychain wants the user at the Mac.
 const MAC_INTERACTION: [i32; 2] = [36, 51];
+/// How long a keychain tool may take. A locked keychain can raise an unlock
+/// prompt and wait for someone who is not there; past this the tool is
+/// stopped and the session gets an error instead of waiting for ever.
+pub const TOOL_DEADLINE: Duration = Duration::from_secs(10);
 
 /// Why the key could not be read, written or cleared.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,6 +42,8 @@ pub enum StoreError {
     Unavailable,
     /// The keychain is locked; the text says what the tool reported.
     Locked(String),
+    /// The tool did not finish within [`TOOL_DEADLINE`]; it was stopped.
+    TimedOut,
     /// Anything else, as a sentence for the user.
     Failed(String),
 }
@@ -48,6 +55,9 @@ impl fmt::Display for StoreError {
             Self::Locked(_) => {
                 f.write_str("The keychain is locked: unlock it (log in at the Mac) and try again")
             }
+            Self::TimedOut => f.write_str(
+                "The keychain did not answer within 10 seconds and may be locked: unlock it and try again",
+            ),
             Self::Failed(text) => f.write_str(text),
         }
     }
@@ -293,8 +303,19 @@ struct Done {
     input_sent: bool,
 }
 
-/// Runs a call with its stdin piped and its output captured.
+/// Runs a call with its stdin piped and its output captured, within
+/// [`TOOL_DEADLINE`].
 fn run(call: &ToolCall) -> Result<Done, StoreError> {
+    run_within(call, TOOL_DEADLINE)
+}
+
+/// [`run`] with the deadline given. Input and output go through threads, so a
+/// tool that neither reads nor exits cannot hold this past `deadline`; then
+/// it is killed and reaped.
+fn run_within(call: &ToolCall, deadline: Duration) -> Result<Done, StoreError> {
+    let failed = |error: std::io::Error| {
+        StoreError::Failed(format!("Could not run {}: {error}", call.program))
+    };
     let mut child = Command::new(call.program)
         .args(&call.args)
         .stdin(if call.stdin.is_some() {
@@ -309,21 +330,58 @@ fn run(call: &ToolCall) -> Result<Done, StoreError> {
             if error.kind() == std::io::ErrorKind::NotFound {
                 StoreError::Unavailable
             } else {
-                StoreError::Failed(format!("Could not run {}: {error}", call.program))
+                failed(error)
             }
         })?;
     // The pipe closes when `stdin` drops, which is how the tool sees the end.
-    let input_sent = match (&call.stdin, child.stdin.take()) {
-        (Some(text), Some(mut stdin)) => stdin.write_all(text.as_bytes()).is_ok(),
-        _ => true,
+    let writer = match (call.stdin.clone(), child.stdin.take()) {
+        (Some(text), Some(mut stdin)) => {
+            let (send, receive) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = send.send(stdin.write_all(text.as_bytes()).is_ok());
+            });
+            Some(receive)
+        }
+        _ => None,
     };
-    let output = child
-        .wait_with_output()
-        .map_err(|error| StoreError::Failed(format!("Could not run {}: {error}", call.program)))?;
+    let reader = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut bytes);
+            }
+            let _ = send.send(String::from_utf8_lossy(&bytes).into_owned());
+        });
+        receive
+    };
+    let stdout = reader(child.stdout.take().map(|p| Box::new(p) as Box<_>));
+    let stderr = reader(child.stderr.take().map(|p| Box::new(p) as Box<_>));
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(failed)? {
+            break status;
+        }
+        if started.elapsed() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            // The threads end as their pipes close; nothing waits for them.
+            return Err(StoreError::TimedOut);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let remaining = || deadline.saturating_sub(started.elapsed());
+    let input_sent = writer.is_none_or(|writer| writer.recv_timeout(remaining()).unwrap_or(false));
+    // Something the tool started could hold its output open; the deadline
+    // bounds that wait too.
+    let collect = |pipe: &std::sync::mpsc::Receiver<String>| {
+        pipe.recv_timeout(remaining())
+            .map_err(|_| StoreError::TimedOut)
+    };
     Ok(Done {
-        status: output.status.code().unwrap_or(-1),
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        status: status.code().unwrap_or(-1),
+        stdout: collect(&stdout)?,
+        stderr: collect(&stderr)?,
         input_sent,
     })
 }
@@ -842,6 +900,57 @@ mod tests {
         let done = run(&none).unwrap();
         assert_eq!(done.stdout, "");
         assert!(done.input_sent, "nothing to send is nothing failed");
+    }
+
+    /// Whether a process with this ID exists, a zombie included.
+    fn exists(pid: &str) -> bool {
+        Command::new("/bin/kill")
+            .args(["-0", pid])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    #[test]
+    fn a_tool_that_never_answers_is_stopped_at_the_deadline() {
+        let dir = TempDir::new("octet-store-slow-tool");
+        std::fs::create_dir_all(dir.path()).unwrap();
+        let pid_file = dir.path().join("pid");
+        let tool = dir.path().join("slow-tool");
+        std::fs::write(
+            &tool,
+            format!(
+                "#!/bin/sh\necho $$ > '{}'\nexec sleep 30\n",
+                pid_file.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let program: &'static str = Box::leak(tool.display().to_string().into_boxed_str());
+        let call = ToolCall {
+            program,
+            args: Vec::new(),
+            stdin: Some("x".repeat(1 << 20)),
+        };
+        let deadline = Duration::from_millis(500);
+        let started = Instant::now();
+        let result = run_within(&call, deadline);
+        let took = started.elapsed();
+        assert!(
+            matches!(result, Err(StoreError::TimedOut)),
+            "{:?}",
+            result.as_ref().err()
+        );
+        assert!(took >= deadline, "{took:?}");
+        assert!(took < deadline + Duration::from_secs(3), "{took:?}");
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        assert!(!exists(pid.trim()), "the tool was killed and reaped");
+        assert_eq!(
+            StoreError::TimedOut.to_string(),
+            "The keychain did not answer within 10 seconds and may be locked: unlock it and try again"
+        );
+        assert_eq!(TOOL_DEADLINE, Duration::from_secs(10));
     }
 
     #[test]
