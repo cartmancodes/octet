@@ -11,31 +11,35 @@ fn engine_error() -> String {
     format!("Engine must be {}", octet_core::model::engine_choices())
 }
 
+/// `octet ARGS` for a run that takes no `--journal-dir`, such as `--help`:
+/// with a throwaway `HOME` and no `XDG_DATA_HOME`, so no data folder it could
+/// reach is the developer's own (settings, sign-in, journals).
+fn bare(args: &[&str]) -> std::process::Output {
+    let home = octet_testkit::TempDir::new("octet-cli-home");
+    Command::new(env!("CARGO_BIN_EXE_octet"))
+        .args(args)
+        .env("HOME", home.path())
+        .env_remove("XDG_DATA_HOME")
+        .output()
+        .unwrap()
+}
+
 #[test]
 fn help_and_errors_name_exactly_the_providers() {
     let names: Vec<&str> = octet_core::Engine::ALL.iter().map(|e| e.as_str()).collect();
-    let help = Command::new(env!("CARGO_BIN_EXE_octet"))
-        .arg("--help")
-        .output()
-        .unwrap();
+    let help = bare(&["--help"]);
     let help = String::from_utf8_lossy(&help.stdout);
     assert!(
         help.contains(&format!("--engine {}", names.join("|"))),
         "{help}"
     );
-    let bad = Command::new(env!("CARGO_BIN_EXE_octet"))
-        .args(["--engine", "nope"])
-        .output()
-        .unwrap();
+    let bad = bare(&["--engine", "nope"]);
     assert!(String::from_utf8_lossy(&bad.stderr).contains(&engine_error()));
 }
 
 #[test]
 fn help_lists_every_command() {
-    let output = Command::new(env!("CARGO_BIN_EXE_octet"))
-        .arg("--help")
-        .output()
-        .unwrap();
+    let output = bare(&["--help"]);
     let help = String::from_utf8_lossy(&output.stdout);
     for command in octet_tui::command_names() {
         assert!(help.contains(command), "{command} missing from --help");
@@ -45,30 +49,21 @@ fn help_lists_every_command() {
 #[test]
 fn usage_errors_exit_2() {
     // Each message is pinned by the parser's unit tests; here, the process.
-    let output = Command::new(env!("CARGO_BIN_EXE_octet"))
-        .args(["--engine", "demo", "--mode", "bogus"])
-        .output()
-        .unwrap();
+    let output = bare(&["--engine", "demo", "--mode", "bogus"]);
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("octet: Unknown mode bogus"));
 }
 
 #[test]
 fn help_lists_version() {
-    let help = Command::new(env!("CARGO_BIN_EXE_octet"))
-        .arg("--help")
-        .output()
-        .unwrap();
+    let help = bare(&["--help"]);
     let help = String::from_utf8_lossy(&help.stdout);
     assert!(help.contains("--version"), "{help}");
 }
 
 #[test]
 fn help_lists_the_remote_switch() {
-    let help = Command::new(env!("CARGO_BIN_EXE_octet"))
-        .arg("--help")
-        .output()
-        .unwrap();
+    let help = bare(&["--help"]);
     let help = String::from_utf8_lossy(&help.stdout);
     assert!(help.contains("--no-remote"), "{help}");
 }
@@ -86,10 +81,7 @@ fn hub(args: &[&str], dir: &std::path::Path) -> std::process::Output {
 
 #[test]
 fn hub_help_lists_the_actions() {
-    let output = Command::new(env!("CARGO_BIN_EXE_octet"))
-        .args(["hub", "--help"])
-        .output()
-        .unwrap();
+    let output = bare(&["hub", "--help"]);
     assert_eq!(output.status.code(), Some(0));
     let help = String::from_utf8_lossy(&output.stdout);
     for word in ["serve", "devices", "revoke", "watch", "install"] {
@@ -99,10 +91,7 @@ fn hub_help_lists_the_actions() {
     for gone in ["--port", "--owner", "tailscale", "tailnet"] {
         assert!(!help.contains(gone), "{gone} in: {help}");
     }
-    let main = Command::new(env!("CARGO_BIN_EXE_octet"))
-        .arg("--help")
-        .output()
-        .unwrap();
+    let main = bare(&["--help"]);
     assert!(String::from_utf8_lossy(&main.stdout).contains("octet hub"));
 }
 
@@ -292,20 +281,14 @@ fn hub_serve_announces_itself_and_watch_follows_until_interrupted() {
 
 #[test]
 fn pair_help_and_usage_errors_reach_the_shell() {
-    let help = Command::new(env!("CARGO_BIN_EXE_octet"))
-        .args(["pair", "--help"])
-        .output()
-        .unwrap();
+    let help = bare(&["pair", "--help"]);
     assert_eq!(help.status.code(), Some(0));
     let text = String::from_utf8_lossy(&help.stdout);
     assert!(text.contains("Usage: octet pair"), "{text}");
     for gone in ["--port", "--owner", "tailscale", "tailnet"] {
         assert!(!text.contains(gone), "{gone} in: {text}");
     }
-    let main = Command::new(env!("CARGO_BIN_EXE_octet"))
-        .arg("--help")
-        .output()
-        .unwrap();
+    let main = bare(&["--help"]);
     assert!(String::from_utf8_lossy(&main.stdout).contains("octet pair"));
     // Refused before anything starts: no hub, no service.
     let dir = octet_testkit::TempDir::new("octet-pair-cli");

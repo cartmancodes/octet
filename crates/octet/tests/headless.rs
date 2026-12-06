@@ -655,3 +655,66 @@ fn rpc_waits_at_the_end_of_stdin_for_the_turn_after_a_background_task() {
         .count();
     assert_eq!(finished, 2, "{stdout}");
 }
+
+/// A key-mode run whose own environment holds every credential and routing
+/// variable a shell could export: the fake Claude it starts reports what it
+/// saw. Set on the `octet` process only, never in this one.
+#[test]
+fn key_mode_removes_the_parents_credentials_and_routing_from_claude() {
+    use std::os::unix::fs::PermissionsExt as _;
+    const KEY: &str = "sk-ant-usr-0123456789abcdefghijklmnopqrstuvwxyz";
+    let temp = octet_testkit::TempDir::new("octet-headless-key-env");
+    std::fs::create_dir_all(temp.path()).unwrap();
+    // Key mode on the file store: no keychain is ever asked.
+    std::fs::write(
+        temp.path().join("settings.json"),
+        r#"{"claude_auth":"key","key_store":"file"}"#,
+    )
+    .unwrap();
+    let key_file = temp.path().join("claude.key");
+    std::fs::write(&key_file, KEY).unwrap();
+    std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let bin = stand_ins();
+    let removed = [
+        ("ANTHROPIC_API_KEY", "parent-api-key"),
+        ("CLAUDE_CODE_OAUTH_TOKEN", "parent-oauth-token"),
+        ("ANTHROPIC_BASE_URL", "https://parent.invalid"),
+        ("CLAUDE_CODE_USE_BEDROCK", "parent-bedrock-switch"),
+    ];
+    let child = Command::new(env!("CARGO_BIN_EXE_octet"))
+        .env("PATH", octet_testkit::path_with(bin.path()))
+        .envs(removed)
+        .args(["--engine", "claude", "--auth", "key", "--binary"])
+        .arg(octet_testkit::protocol_child())
+        .arg("--journal-dir")
+        .arg(temp.path())
+        .arg("--cwd")
+        .arg(temp.path())
+        .args(["--print", octet_testkit::scenario::ENV_ECHO])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let output = octet_testkit::wait_child(child, LIMIT);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    // The child's variables, as it echoed them (the key masked). A failure
+    // names variables only: the child also inherits the developer's own.
+    let seen: Vec<&str> = stdout.lines().filter(|line| line.contains('=')).collect();
+    let names: Vec<&str> = seen
+        .iter()
+        .filter_map(|line| line.split('=').next())
+        .collect();
+    assert!(
+        seen.contains(&"ANTHROPIC_AUTH_TOKEN=sk-ant-usr\u{2026}wxyz"),
+        "the token, masked, among {names:?}"
+    );
+    for (name, value) in removed {
+        assert!(!names.contains(&name), "{name} reached the child");
+        assert!(!stdout.contains(value), "{name}'s value was shown");
+    }
+    assert!(!stdout.contains(&KEY[12..]), "the key unmasked");
+    assert!(!stderr.contains(&KEY[12..]), "the key unmasked");
+}
