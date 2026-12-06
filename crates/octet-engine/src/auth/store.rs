@@ -918,33 +918,46 @@ mod tests {
         std::fs::create_dir_all(dir.path()).unwrap();
         let pid_file = dir.path().join("pid");
         let tool = dir.path().join("slow-tool");
+        // The pid is written first and atomically (temp file, then rename),
+        // so after `run_within` returns, having killed and reaped the tool,
+        // the file holds the whole pid or does not exist at all.
         std::fs::write(
             &tool,
             format!(
-                "#!/bin/sh\necho $$ > '{}'\nexec sleep 30\n",
-                pid_file.display()
+                "#!/bin/sh\necho $$ > '{pid}.tmp' && mv '{pid}.tmp' '{pid}'\nexec sleep 30\n",
+                pid = pid_file.display()
             ),
         )
         .unwrap();
         std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o700)).unwrap();
         let program: &'static str = Box::leak(tool.display().to_string().into_boxed_str());
-        let call = ToolCall {
-            program,
-            args: Vec::new(),
-            stdin: Some("x".repeat(1 << 20)),
-        };
         let deadline = Duration::from_millis(500);
-        let started = Instant::now();
-        let result = run_within(&call, deadline);
-        let took = started.elapsed();
-        assert!(
-            matches!(result, Err(StoreError::TimedOut)),
-            "{:?}",
-            result.as_ref().err()
-        );
-        assert!(took >= deadline, "{took:?}");
-        assert!(took < deadline + Duration::from_secs(3), "{took:?}");
-        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        // On a loaded machine the deadline can pass before the tool runs its
+        // first line; that attempt still proves the timeout, so try again
+        // until one records its pid and the reaping can be checked too.
+        let mut pid = None;
+        for _ in 0..5 {
+            let call = ToolCall {
+                program,
+                args: Vec::new(),
+                stdin: Some("x".repeat(1 << 20)),
+            };
+            let started = Instant::now();
+            let result = run_within(&call, deadline);
+            let took = started.elapsed();
+            assert!(
+                matches!(result, Err(StoreError::TimedOut)),
+                "{:?}",
+                result.as_ref().err()
+            );
+            assert!(took >= deadline, "{took:?}");
+            assert!(took < deadline + Duration::from_secs(3), "{took:?}");
+            if let Ok(written) = std::fs::read_to_string(&pid_file) {
+                pid = Some(written);
+                break;
+            }
+        }
+        let pid = pid.expect("the tool recorded its pid in one of five attempts");
         assert!(!exists(pid.trim()), "the tool was killed and reaped");
         assert_eq!(
             StoreError::TimedOut.to_string(),
