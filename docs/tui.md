@@ -752,10 +752,16 @@ octet auth clear-key             # remove the stored key
   (`octet auth set-key` reports an error instead of choosing a store), you can
   choose the file by hand: add `"key_store": "file"` to
   `settings.json` in the data folder, then run `octet auth set-key` again.
-- **Where the key goes.** In key mode Octet removes `ANTHROPIC_BASE_URL`,
-  `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` and
-  `CLAUDE_CODE_USE_FOUNDRY` from Claude's environment, so the key goes only to
-  Anthropic's API, and a start notice names any of them that was set.
+- **Where the key goes.** In key mode Octet removes the routing variables
+  `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`
+  and `CLAUDE_CODE_USE_FOUNDRY` from Claude's environment (a start notice
+  names any of them that was set), along with the credential variables
+  `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_AUTH_TOKEN` and
+  `ANTHROPIC_CUSTOM_HEADERS`, which it sets itself. No other variable is
+  removed: proxy and TLS settings in Octet's environment, such as
+  `HTTPS_PROXY`, `NODE_EXTRA_CA_CERTS` and `NODE_TLS_REJECT_UNAUTHORIZED`,
+  still apply to Claude Code, and so to the requests that carry the key. A
+  proxy, or a certificate it is told to trust, can see the key.
 - **Per session.** `--auth key` or `--auth subscription` (with
   `--engine claude` only) overrides the default for that run. In the interface,
   `/auth` shows the sign-in (`Claude sign-in: key (sk-ant-usr…abcd)`, or
