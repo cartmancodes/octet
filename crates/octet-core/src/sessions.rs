@@ -1,6 +1,6 @@
 //! Recent vendor sessions in a workspace, read from Octet's own journals.
 use crate::{Auth, Engine};
-use octet_store::{JournalSummary, journal_stamp, read_summary};
+use octet_store::{JournalSummary, journal_stamp, read_head, read_summary};
 use std::path::{Path, PathBuf};
 
 /// The most journals [`recent_sessions`] reads, newest first, so a long
@@ -23,6 +23,13 @@ pub struct RecentSession {
 
 /// The newest [`SCAN_LIMIT`] journals in `directory`, newest first.
 async fn newest_journals(directory: &Path) -> Vec<PathBuf> {
+    let mut journals = all_journals(directory).await;
+    journals.truncate(SCAN_LIMIT);
+    journals
+}
+
+/// Every journal in `directory`, newest first.
+async fn all_journals(directory: &Path) -> Vec<PathBuf> {
     let Ok(mut entries) = tokio::fs::read_dir(directory).await else {
         return Vec::new();
     };
@@ -34,11 +41,7 @@ async fn newest_journals(directory: &Path) -> Vec<PathBuf> {
         }
     }
     journals.sort_unstable_by(|a, b| b.cmp(a));
-    journals
-        .into_iter()
-        .take(SCAN_LIMIT)
-        .map(|(_, path)| path)
-        .collect()
+    journals.into_iter().map(|(_, path)| path).collect()
 }
 
 /// Up to `limit` vendor sessions run in `workspace`, newest first, one entry
@@ -127,15 +130,17 @@ pub async fn known_workspaces(directory: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// How the newest Claude journal of `session` signed in, among the 400
-/// newest journals in `directory` (the window [`recent_sessions`] reads). A journal from before sign-ins
-/// were recorded was a subscription's. `None` when no such journal is there.
+/// How the newest Claude journal of `session` signed in, among every
+/// journal in `directory`, however old: a resumed session keeps its sign-in.
+/// Only each journal's head is read, never its tail. A journal from before
+/// sign-ins were recorded was a subscription's. `None` when no such journal
+/// is there.
 pub async fn journaled_auth(directory: &Path, session: &str) -> Option<Auth> {
     if session.is_empty() {
         return None;
     }
-    for journal in newest_journals(directory).await {
-        let Some(summary) = read_summary(&journal).await else {
+    for journal in all_journals(directory).await {
+        let Some(summary) = read_head(&journal).await else {
             continue;
         };
         if summary.session == session && Engine::parse(&summary.engine) == Some(Engine::CLAUDE) {
@@ -174,6 +179,28 @@ mod tests {
             records.push(("user", json!(prompt)));
         }
         octet_testkit::write_journal(dir, stamp, &records, "");
+    }
+
+    #[tokio::test]
+    async fn a_resume_finds_the_sign_in_behind_any_number_of_newer_journals() {
+        let temp = octet_testkit::TempDir::new("octet-core-old-auth");
+        let dir = temp.path();
+        std::fs::create_dir_all(dir).unwrap();
+        let header = json!({"engine":"claude","cwd":"/work","resume":null,"model":null,
+            "mode":"ask","auth":"key"});
+        octet_testkit::write_journal(dir, 1, &[("session", header), ("ready", json!("old"))], "");
+        for stamp in 2..=(SCAN_LIMIT as u64 + 10) {
+            journal(dir, stamp, "claude", "/work", &format!("s-{stamp}"), None);
+        }
+        assert!(
+            recent_sessions(dir, Path::new("/work"), 1000)
+                .await
+                .iter()
+                .all(|s| s.summary.session != "old"),
+            "the session is past the listing's window"
+        );
+        assert_eq!(journaled_auth(dir, "old").await, Some(Auth::Key));
+        assert_eq!(journaled_auth(dir, "unknown").await, None);
     }
 
     #[tokio::test]

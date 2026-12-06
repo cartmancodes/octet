@@ -112,8 +112,9 @@ pub(super) async fn run<P: Protocol>(
         driver.core.hide_key(secret, hint);
     }
     driver.protocol.prepared(workspace);
-    let result = match notices
+    let result = match std::mem::take(&mut driver.core.config.start_notices)
         .into_iter()
+        .chain(notices)
         .try_for_each(|notice| driver.core.emit(Event::Notice(notice)))
     {
         Ok(()) => driver.run(&mut commands, &mut cancel, &mut stopping).await,

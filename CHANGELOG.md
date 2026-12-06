@@ -23,6 +23,9 @@ Claude Code and Codex CLIs.
   Usage is billed to the key's account. See `docs/tui.md`.
   - A keychain that does not answer within 10 seconds (locked, waiting on an
     unlock prompt) is an error, not a session that hangs on "connecting".
+  - A resumed session keeps its journaled sign-in however many newer journals
+    there are; a session no journal records starts on the default with a
+    notice naming it.
   - The models list is cached per sign-in.
   - Existing fleet workflows with a Claude profile ask for trust once more
     after upgrading, because the recorded sign-in is now part of what is

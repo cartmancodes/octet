@@ -268,7 +268,10 @@ async fn run() -> Result<i32, CliError> {
     };
     let mut config = args.config(args::workspace(&cwd)?);
     let directory = data_dir(args.journal_dir.clone())?;
-    config.auth = resolve_auth(args.auth, args.engine, args.resume.as_deref(), &directory).await?;
+    let (auth, notice) =
+        resolve_auth(args.auth, args.engine, args.resume.as_deref(), &directory).await?;
+    config.auth = auth;
+    config.start_notices.extend(notice);
     {
         // A keychain read can take up to its deadline: off the async workers.
         let (run, auth, directory) = (args.run.clone(), config.auth, directory.clone());
@@ -305,7 +308,8 @@ async fn run() -> Result<i32, CliError> {
 /// How the session signs in, for every session the binary starts, the hub's included (it passes
 /// `--resume`): another provider's is always `Subscription`; else `--auth`; else, on
 /// a resume, how that session's journal signed in; else the stored default. The settings file is
-/// read only when it is needed.
+/// read only when it is needed. A resume no journal records falls back to the stored default,
+/// with a start notice naming the sign-in used.
 ///
 /// # Errors
 ///
@@ -315,21 +319,32 @@ async fn resolve_auth(
     engine: Engine,
     resume: Option<&str>,
     directory: &Path,
-) -> Result<Auth, CliError> {
+) -> Result<(Auth, Option<String>), CliError> {
     if engine != Engine::CLAUDE {
-        return Ok(Auth::Subscription);
+        return Ok((Auth::Subscription, None));
     }
     if let Some(auth) = explicit {
-        return Ok(auth);
+        return Ok((auth, None));
     }
-    if let Some(session) = resume
-        && let Some(auth) = octet_core::sessions::journaled_auth(directory, session).await
-    {
-        return Ok(auth);
-    }
-    octet_core::auth::settings::load(directory)
+    let resumed = match resume {
+        Some(session) => {
+            if let Some(auth) = octet_core::sessions::journaled_auth(directory, session).await {
+                return Ok((auth, None));
+            }
+            true
+        }
+        None => false,
+    };
+    let auth = octet_core::auth::settings::load(directory)
         .map(|settings| settings.claude_auth)
-        .map_err(CliError::Run)
+        .map_err(CliError::Run)?;
+    let notice = resumed.then(|| {
+        format!(
+            "No journal records this session's sign-in; using the default: {}",
+            auth.label()
+        )
+    });
+    Ok((auth, notice))
 }
 
 /// For a print or rpc run, key mode with no key to use is a usage error,
@@ -454,7 +469,7 @@ mod tests {
         for explicit in [Auth::Subscription, Auth::Key] {
             let resolved =
                 resolve_auth(Some(explicit), Engine::CLAUDE, Some("s1"), temp.path()).await;
-            assert_eq!(resolved, Ok(explicit));
+            assert_eq!(resolved, Ok((explicit, None)));
         }
     }
 
@@ -462,17 +477,38 @@ mod tests {
     async fn a_resume_keeps_the_journaled_auth() {
         let temp = data_with("octet-auth-resume", Auth::Subscription, Some(Auth::Key));
         let resolved = resolve_auth(None, Engine::CLAUDE, Some("s1"), temp.path()).await;
-        assert_eq!(resolved, Ok(Auth::Key));
-        // A session with no journal here falls back to the stored default.
+        assert_eq!(resolved, Ok((Auth::Key, None)));
+        // A session with no journal here falls back to the stored default,
+        // and says so.
         let resolved = resolve_auth(None, Engine::CLAUDE, Some("other"), temp.path()).await;
-        assert_eq!(resolved, Ok(Auth::Subscription));
+        assert_eq!(
+            resolved,
+            Ok((
+                Auth::Subscription,
+                Some(
+                    "No journal records this session's sign-in; using the default: subscription"
+                        .to_owned()
+                )
+            ))
+        );
+        let keyed = data_with("octet-auth-resume-key", Auth::Key, None);
+        let resolved = resolve_auth(None, Engine::CLAUDE, Some("other"), keyed.path()).await;
+        assert_eq!(
+            resolved,
+            Ok((
+                Auth::Key,
+                Some(
+                    "No journal records this session's sign-in; using the default: key".to_owned()
+                )
+            ))
+        );
     }
 
     #[tokio::test]
     async fn a_new_session_takes_the_stored_default() {
         let temp = data_with("octet-auth-default", Auth::Key, Some(Auth::Subscription));
         let resolved = resolve_auth(None, Engine::CLAUDE, None, temp.path()).await;
-        assert_eq!(resolved, Ok(Auth::Key));
+        assert_eq!(resolved, Ok((Auth::Key, None)));
     }
 
     #[tokio::test]
@@ -480,12 +516,12 @@ mod tests {
         let temp = data_with("octet-auth-others", Auth::Key, Some(Auth::Key));
         for engine in [Engine::CODEX, Engine::DEMO] {
             let resolved = resolve_auth(None, engine, Some("s1"), temp.path()).await;
-            assert_eq!(resolved, Ok(Auth::Subscription), "{engine:?}");
+            assert_eq!(resolved, Ok((Auth::Subscription, None)), "{engine:?}");
         }
         // Not even a malformed settings file matters to them.
         std::fs::write(temp.path().join("settings.json"), "{").unwrap();
         let resolved = resolve_auth(None, Engine::CODEX, None, temp.path()).await;
-        assert_eq!(resolved, Ok(Auth::Subscription));
+        assert_eq!(resolved, Ok((Auth::Subscription, None)));
     }
 
     #[tokio::test]
@@ -500,7 +536,7 @@ mod tests {
         assert!(message.contains("settings.json"), "{message}");
         // An explicit sign-in never reads it.
         let resolved = resolve_auth(Some(Auth::Key), Engine::CLAUDE, None, temp.path()).await;
-        assert_eq!(resolved, Ok(Auth::Key));
+        assert_eq!(resolved, Ok((Auth::Key, None)));
     }
 
     #[test]

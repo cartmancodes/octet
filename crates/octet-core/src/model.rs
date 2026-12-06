@@ -81,6 +81,7 @@ impl Selection {
             data_dir: current.data_dir.clone(),
             trust_workspace: current.trust_workspace.clone(),
             auth: current.auth,
+            start_notices: Vec::new(),
             engine: self.provider,
             model: self.model.clone(),
             cwd: current.cwd.clone(),

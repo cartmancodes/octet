@@ -531,6 +531,20 @@ async fn claude_header_follows_the_mode_claude_reports() {
     stop(&handle, task).await;
 }
 #[tokio::test]
+async fn the_callers_start_notices_come_first() {
+    let mut c = claude();
+    c.start_notices =
+        vec!["No journal records this session's sign-in; using the default: key".into()];
+    let (handle, mut events, task) = spawn(c);
+    let event = wait_for(&mut events, |e| matches!(e, Event::Notice(_))).await;
+    assert!(
+        matches!(&event, Event::Notice(text)
+            if text == "No journal records this session's sign-in; using the default: key"),
+        "{event:?}"
+    );
+    stop(&handle, task).await;
+}
+#[tokio::test]
 async fn unmapped_claude_mode_keeps_the_requested_mode_with_a_notice() {
     let mut c = claude();
     c.model = Some(scenario::REPORT_PLAN.into());

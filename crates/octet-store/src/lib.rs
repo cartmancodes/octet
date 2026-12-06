@@ -169,6 +169,25 @@ pub struct JournalSummary {
 /// 64 KiB. The session is the last one named in that window: Claude names a
 /// new or forked session only with its first turn.
 pub async fn read_summary(path: &Path) -> Option<JournalSummary> {
+    let (mut file, read, complete, mut summary) = read_window(path).await?;
+    // A longer journal's latest prompt is near its end, not in the window.
+    if let Ok(metadata) = file.metadata().await
+        && metadata.len() > read
+    {
+        let earlier = summary.last_prompt.take();
+        summary.last_prompt = latest_prompt(&mut file, metadata.len(), complete, earlier).await;
+    }
+    Some(summary)
+}
+/// [`read_summary`] from the journal's first 64 KiB only: its header and the
+/// session it names, never its tail, so scanning every journal stays cheap.
+/// `last_prompt` is the latest one in that window.
+pub async fn read_head(path: &Path) -> Option<JournalSummary> {
+    read_window(path).await.map(|(_, _, _, summary)| summary)
+}
+/// The open journal, how many bytes its window read, how many of them were
+/// whole lines, and the summary of that window.
+async fn read_window(path: &Path) -> Option<(File, u64, u64, JournalSummary)> {
     use tokio::io::AsyncReadExt;
     let nanos = journal_stamp(path)?;
     let mut file = File::open(path).await.ok()?;
@@ -212,15 +231,7 @@ pub async fn read_summary(path: &Path) -> Option<JournalSummary> {
             _ => {}
         }
     }
-    // A longer journal's latest prompt is near its end, not in the window.
-    if let Ok(metadata) = file.metadata().await
-        && metadata.len() > bytes.len() as u64
-    {
-        let earlier = summary.last_prompt.take();
-        summary.last_prompt =
-            latest_prompt(&mut file, metadata.len(), complete as u64, earlier).await;
-    }
-    Some(summary)
+    Some((file, bytes.len() as u64, complete as u64, summary))
 }
 /// The latest user prompt in the journal `file`, `length` bytes long, whose
 /// summary window ended on a whole line at byte `read` with the prompt

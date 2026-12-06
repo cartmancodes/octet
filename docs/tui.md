@@ -762,7 +762,9 @@ octet auth clear-key             # remove the stored key
   `subscription`); `/auth key` and `/auth subscription` switch it and reconnect
   to the same session. While Claude runs on the key, the header shows
   `· key` after the model, so the bill is never a surprise. A resumed session
-  keeps the sign-in its journal recorded. Fleet profiles choose it with
+  keeps the sign-in its journal recorded, however old the journal. When no
+  journal records the session, it starts on the default, and a start notice
+  says so (`No journal records this session's sign-in; using the default: key`). Fleet profiles choose it with
   `auth:` (see [Fleet workflows](fleet/README.md)).
 - **Subscription mode.** Octet passes its own environment to `claude`
   unchanged. If that environment sets `ANTHROPIC_AUTH_TOKEN` or

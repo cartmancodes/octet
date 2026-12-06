@@ -61,6 +61,8 @@ pub(crate) fn plan(
     binaries: &mut HashMap<Engine, PathBuf>,
 ) -> Option<Plan> {
     let mut config = config.clone();
+    // What the first start said about itself is not said again.
+    config.start_notices.clear();
     // Carry the last vendor-confirmed mode, never an unconfirmed pending one.
     config.mode = ended.mode;
     config.effort.clone_from(&ended.effort);

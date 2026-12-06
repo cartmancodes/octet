@@ -467,6 +467,9 @@ pub struct Config {
     pub trust_workspace: Option<TrustedAtStart>,
     /// How Claude is signed in to (Claude only).
     pub auth: Auth,
+    /// Notices the session shows first, before its own: what the caller
+    /// decided while setting it up (the sign-in a resume fell back to).
+    pub start_notices: Vec<String>,
 }
 /// Whether the vendor's plugins load, and whether their hooks run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -502,6 +505,7 @@ impl Config {
             data_dir: None,
             trust_workspace: None,
             auth: Auth::Subscription,
+            start_notices: Vec::new(),
         }
     }
 }
