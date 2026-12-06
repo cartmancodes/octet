@@ -267,7 +267,7 @@ async fn run() -> Result<i32, CliError> {
     let mut config = args.config(args::workspace(&cwd)?);
     let directory = data_dir(args.journal_dir.clone())?;
     config.auth = resolve_auth(args.auth, args.engine, args.resume.as_deref(), &directory).await?;
-    check_key_stored(config.auth, &directory)?;
+    check_key_stored(&args.run, config.auth, &directory)?;
     config.data_dir = Some(directory.clone());
     let result = match args.run {
         Run::Interface => octet_tui::run(
@@ -324,18 +324,21 @@ async fn resolve_auth(
         .map_err(CliError::Run)
 }
 
-/// Key mode with no key to use is a usage error, found before any session
-/// (or its journal) starts. The store is opened only as the session's own
-/// `prepare` step would: the one the settings name, and none when they name
-/// none. A store that fails is left to the session, which says why.
+/// For a print or rpc run, key mode with no key to use is a usage error,
+/// found before any session (or its journal) starts. The interface is never
+/// refused here: it opens and shows the session's own error, where `/auth`
+/// can switch, and the hub, which starts it detached, still reaches the
+/// phone with it. The store is opened only as the session's own `prepare`
+/// step would: the one the settings name, and none when they name none. A
+/// store that fails is left to the session, which says why.
 ///
 /// # Errors
 ///
 /// [`CliError::Usage`] when no key is stored; a run error naming the
 /// settings file when it cannot be read.
-fn check_key_stored(auth: Auth, directory: &Path) -> Result<(), CliError> {
+fn check_key_stored(run: &Run, auth: Auth, directory: &Path) -> Result<(), CliError> {
     use octet_core::auth::{NO_KEY, settings, store};
-    if auth != Auth::Key {
+    if auth != Auth::Key || *run == Run::Interface {
         return Ok(());
     }
     let Some(kind) = settings::load(directory).map_err(CliError::Run)?.key_store else {
@@ -357,24 +360,64 @@ mod tests {
         let temp = octet_testkit::TempDir::new("octet-auth-no-key");
         std::fs::create_dir_all(temp.path()).unwrap();
         let no_key = || Err(CliError::Usage(NO_KEY.to_owned()));
+        let print = Run::Print {
+            prompt: Prompt::Text("hi".into()),
+            json: false,
+        };
+        let headless = [print, Run::Rpc];
         // No settings: no store is named, so none is opened.
-        assert_eq!(check_key_stored(Auth::Key, temp.path()), no_key());
+        for run in &headless {
+            assert_eq!(check_key_stored(run, Auth::Key, temp.path()), no_key());
+        }
         // The file store named, and empty.
         let mut stored = settings::Settings::default();
         stored.key_store = Some(StoreKind::File);
         settings::save(temp.path(), &stored).unwrap();
-        assert_eq!(check_key_stored(Auth::Key, temp.path()), no_key());
+        for run in &headless {
+            assert_eq!(check_key_stored(run, Auth::Key, temp.path()), no_key());
+        }
         // A key there: the session may start.
         store::open(StoreKind::File, temp.path())
             .write(&check_key("sk-ant-usr-0123456789abcdefghijklmnopqrstuvwxyz").unwrap())
             .unwrap();
-        assert_eq!(check_key_stored(Auth::Key, temp.path()), Ok(()));
+        for run in &headless {
+            assert_eq!(check_key_stored(run, Auth::Key, temp.path()), Ok(()));
+        }
         // The subscription never looks.
         std::fs::write(temp.path().join(settings::FILE), "{").unwrap();
-        assert_eq!(check_key_stored(Auth::Subscription, temp.path()), Ok(()));
+        assert_eq!(
+            check_key_stored(&Run::Rpc, Auth::Subscription, temp.path()),
+            Ok(())
+        );
         assert!(matches!(
-            check_key_stored(Auth::Key, temp.path()),
+            check_key_stored(&Run::Rpc, Auth::Key, temp.path()),
             Err(CliError::Run(_))
+        ));
+    }
+
+    #[test]
+    fn the_interface_is_never_refused_for_a_missing_key() {
+        use octet_core::auth::{StoreKind, settings};
+        let temp = octet_testkit::TempDir::new("octet-auth-no-key-interface");
+        std::fs::create_dir_all(temp.path()).unwrap();
+        // No settings, so no store; then the file store named, and empty.
+        // The interface opens either way and shows the session's error.
+        assert_eq!(
+            check_key_stored(&Run::Interface, Auth::Key, temp.path()),
+            Ok(())
+        );
+        let mut stored = settings::Settings::default();
+        stored.key_store = Some(StoreKind::File);
+        settings::save(temp.path(), &stored).unwrap();
+        assert_eq!(
+            check_key_stored(&Run::Interface, Auth::Key, temp.path()),
+            Ok(())
+        );
+        // The same data refuses an rpc run, so the interface is exempt
+        // by its run mode alone.
+        assert!(matches!(
+            check_key_stored(&Run::Rpc, Auth::Key, temp.path()),
+            Err(CliError::Usage(_))
         ));
     }
 
