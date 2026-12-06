@@ -4,8 +4,7 @@
 //! the key; the session passes everything it emits through one
 //! [`Redactor`], so the key reaches no journal, hub or phone.
 use super::{
-    ApprovalSummary, CUT_MARK, Event, HookOutcome, ModelInfo, Outcome, PREVIEW_CUT, SkillInfo,
-    ToolCall,
+    ApprovalSummary, CUT_MARK, Event, HookOutcome, ModelInfo, Outcome, SkillInfo, ToolCall,
 };
 use crate::auth::Secret;
 use std::path::PathBuf;
@@ -55,7 +54,9 @@ impl Redactor {
         }
         let held = self.held_back(&text);
         self.pending = text.split_off(text.len() - held);
-        text
+        // What is released did not go on as the key: a long start of it in
+        // there comes out as the redacted form, as `flush` would give it.
+        self.starts(&text)
     }
 
     /// The text held back, released: it was not the key, or the text ended
@@ -70,35 +71,53 @@ impl Redactor {
         }
     }
 
-    /// `text` with every whole occurrence of the key masked, the start of
-    /// one that a cut ended (at least [`CUT_SHOWN`] characters of it just
-    /// before the text's end, `limited`'s cut marker or [`CUT_MARK`]), and
-    /// the end of one whose start a cut dropped (at least [`CUT_TAIL_SHOWN`]
-    /// characters just after [`CUT_MARK`]).
+    /// `text` with every whole occurrence of the key masked, every start of
+    /// it (at least [`CUT_SHOWN`] characters, anywhere: a cut, or text that
+    /// went on otherwise, ended it), and the end of one whose start a cut
+    /// dropped (at least [`CUT_TAIL_SHOWN`] characters just after
+    /// [`CUT_MARK`]).
     pub(crate) fn line(&self, text: &str) -> String {
         let mut text = self.whole(text);
-        let mut cuts: Vec<(usize, usize)> = text
-            .match_indices(PREVIEW_CUT)
-            .chain(text.match_indices(CUT_MARK))
-            .map(|(at, mark)| (at, mark.len()))
-            .chain([(text.len(), 0)])
-            .collect();
-        cuts.sort_unstable();
+        let cuts: Vec<usize> = text.match_indices(CUT_MARK).map(|(at, _)| at).collect();
         // From the last, so the earlier positions still hold.
-        for (at, mark) in cuts.into_iter().rev() {
-            if mark == CUT_MARK.len() {
-                let after = at + mark;
-                let end = self.cut_tail(&text[after..]);
-                if end >= CUT_TAIL_SHOWN {
-                    text.replace_range(after..after + end, &self.redacted);
-                }
-            }
-            let start = self.held_back(&text[..at]);
-            if start >= CUT_SHOWN {
-                text.replace_range(at - start..at, &self.redacted);
+        for at in cuts.into_iter().rev() {
+            let after = at + CUT_MARK.len();
+            let end = self.cut_tail(&text[after..]);
+            if end >= CUT_TAIL_SHOWN {
+                text.replace_range(after..after + end, &self.redacted);
             }
         }
-        text
+        self.starts(&text)
+    }
+
+    /// `text` with every start of the key at least [`CUT_SHOWN`] characters
+    /// long, as much of it as matches, replaced by the redacted form.
+    fn starts(&self, text: &str) -> String {
+        let key = self.key.expose();
+        let lead = &key[..CUT_SHOWN];
+        if !text.contains(lead) {
+            return text.to_owned();
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(at) = rest.find(lead) {
+            out.push_str(&rest[..at]);
+            let tail = &rest[at..];
+            let len = tail
+                .bytes()
+                .zip(key.bytes())
+                .take_while(|(a, b)| a == b)
+                .count();
+            // Back to a character boundary of both.
+            let len = (CUT_SHOWN..=len)
+                .rev()
+                .find(|&len| tail.is_char_boundary(len))
+                .unwrap_or(CUT_SHOWN);
+            out.push_str(&self.redacted);
+            rest = &tail[len..];
+        }
+        out.push_str(rest);
+        out
     }
 
     /// The length of the longest start of `text` that is a proper end of
@@ -454,6 +473,35 @@ mod tests {
         assert_eq!(redactor.text("yes".into()), "ye");
         assert_eq!(redactor.text(", no".into()), "s, no");
         assert!(redactor.event(Event::Text(String::new())).is_empty());
+    }
+
+    #[test]
+    fn a_long_start_of_the_key_that_diverges_is_masked() {
+        const AFTER: &str = "... [truncated] more";
+        for len in 1..KEY.len() {
+            let text = format!("x {}{AFTER}", &KEY[..len]);
+            let expected = if len >= CUT_SHOWN {
+                format!("x {SHOWN}{AFTER}")
+            } else {
+                text.clone()
+            };
+            // Streamed, split at every position.
+            for split in 0..=text.len() {
+                let mut redactor = mask();
+                let mut out = redactor.text(text[..split].to_owned());
+                out.push_str(&redactor.text(text[split..].to_owned()));
+                out.push_str(&redactor.flush());
+                assert_eq!(out, expected, "{len} long, split at {split}");
+                if len >= CUT_SHOWN {
+                    assert!(!out.contains(&KEY[..11]), "{len} long, split at {split}");
+                }
+            }
+            // Through `line`, anywhere in the text.
+            let shown = mask().line(&text);
+            assert_eq!(shown, expected, "{len} long");
+            let shown = mask().line(&format!("{text} and {text}"));
+            assert_eq!(shown, format!("{expected} and {expected}"), "{len} long");
+        }
     }
 
     #[test]
