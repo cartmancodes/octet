@@ -496,7 +496,9 @@ Claude Code and Codex CLIs.
   listed, as if it had none, and a provider that listed its models but not
   its skills was cached as having none for a day. The picker now names each
   such provider: `opencode: still listing its skills…` while its fetch runs,
-  or `skills not listed · /model refresh tries again` with the reason. Nothing
+  or `skills not listed · /model refresh tries again` with the reason (a
+  provider whose CLI could not be started gets no line; `/model list` says
+  so). Nothing
   is cached for it, and it is fetched again on `/model refresh` or the next
   start of Octet.
 - The phone app sometimes cut the last line of a long reply at the right
