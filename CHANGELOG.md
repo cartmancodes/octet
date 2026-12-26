@@ -449,6 +449,48 @@ Claude Code and Codex CLIs.
 
 ### Fixed
 
+- `--rpc` `{"type":"effort"}` with no `level` reset the reasoning effort to
+  the vendor default, as `"level":null` does. It is now a question, like
+  `/effort` alone: a `notice` names the level in force and the levels on
+  offer, and nothing changes. Only `"level":null` resets it.
+- `--rpc` `effort` with a level, or with `null`, on Claude (which takes its
+  effort at launch) answered with a notice that it would change on
+  reconnect, but `--rpc` never reconnects and the level stayed. It is now
+  refused with an `error` line and nothing is queued: `Claude takes
+  reasoning effort at launch: start octet with --effort LEVEL`, and for
+  `null` `… start octet without --effort for the vendor default`. The
+  question still works.
+- An Antigravity quota refusal ("⚠ Individual quota reached. …") ended the
+  turn `completed`, so `--print` exited 0. Antigravity sends it as an
+  ordinary reply, so Octet goes by the text: a turn whose whole reply is one
+  short paragraph that starts with `⚠` and says "quota reached", with no tool
+  call, still shows the text and now fails with it as the error. `--print`
+  exits 1, and `--rpc` gets an `error` before `finished` `failed`.
+- `/model /bogus-id` reconnected with the model `/bogus-id`, and `--model`
+  took any text. Both now refuse a name with whitespace, a control character
+  or a leading `/` ("Model must be a vendor model name of at most 256 bytes:
+  no spaces, control characters or leading /"): `/model` keeps the session
+  as it is, and `--model` is a usage error (exit 2). A name the vendor does
+  not list still passes.
+- A Codex file-change approval named no folder: the dialog and the phone's
+  card had no `in …` line, and its summary (`--output json`, `--rpc`) no
+  `cwd`. Codex's request names none, so the approval now carries the
+  session's folder, as Claude's approvals do.
+- Octet said at connect that a Codex model was not in Codex's model list
+  when Codex lists it as hidden (`gpt-5.6-terra`). Octet now asks for the
+  hidden models too, and they count as listed; as in Codex's own picker,
+  they stay out of the model picker.
+- The `/skills` picker showed no rows for a provider whose skills were not
+  listed, as if it had none, and a provider that listed its models but not
+  its skills was cached as having none for a day. The picker now names each
+  such provider: `opencode: still listing its skills…` while its fetch runs,
+  or `skills not listed · /model refresh tries again` with the reason. Nothing
+  is cached for it, and it is fetched again on `/model refresh` or the next
+  start of Octet.
+- The phone app sometimes cut the last line of a long reply at the right
+  edge, until the session was opened again. Every text view in the
+  transcript now has a fraction of a point of room under it, so its last
+  line is drawn whole.
 - `protocol-gate --help` printed `flag requires value`. `--help` and `-h`
   now print the usage line and every scenario with the engines that run it.
 - Antigravity reported the same skills list again after every mode change
