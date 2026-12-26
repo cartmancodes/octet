@@ -320,7 +320,9 @@ resumed or forked Codex thread with no level chosen sends that level with its
 first turn too, and is ready once Octet has read it. Codex keeps a level the
 model refused, too, and its compaction names none, so before `/compact` Octet
 sets the level in force on the thread (`thread/settings/update`) when the
-thread may run at another.
+thread may run at another. If Codex refuses that, the compaction goes on
+anyway and a notice says so ("Codex did not set reasoning effort high for the
+compaction (…); it runs at the thread's level").
 opencode sets it in the open session: `--effort` once the session opens,
 after the model and before the first prompt (a level the model does not
 list is dropped with a notice and the session goes on), and `/effort` at
@@ -395,7 +397,9 @@ opencode the one its tool call last named when the request names none, taken
 from the session's workspace when relative; else the session's workspace.
 opencode 1.18.25 sometimes asks before it names a command's `workdir`; that
 approval names the session's workspace although the command runs elsewhere),
-and `Allows: This request only, once`. Below
+and `Allows: This request only, once`. A Codex command approval names the
+folder Codex sends with it. Codex's file-change request names no folder, so
+its approval names the session's folder, as Claude's approvals do. Below
 that, under the heading "Full request · PgUp/PgDn", is the complete request as
 the vendor sent it, then the keys row. Headless, the denial warning names the
 action and the command's first line.
