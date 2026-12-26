@@ -954,7 +954,13 @@ bring, and runs them.
 - `/skills` lists the current provider's skills first (as its session
   reported them), then each other provider's, cached per workspace in
   `skills.json` beside `models.json` and fetched with the model lists (also
-  when a workspace has none yet, or they are a day old).
+  when a workspace has none yet, or they are a day old). A list still being
+  fetched shows the next time the picker opens; until then the picker says
+  `opencode: still listing its skills…`. A provider whose fetch failed this
+  run (it did not answer within 20 s, say) is named with the reason and
+  `/model refresh tries again`, rather than shown as having no skills; one
+  whose CLI could not be started at all (not installed) gets no line, as
+  `/model list` already names it.
 - Enter (or Tab) on a skill puts `/name ` in the prompt, and nothing runs
   until you send it; add arguments first if it takes any. Sending another
   provider's skill switches to that provider (its default model, the

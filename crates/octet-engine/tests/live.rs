@@ -2402,6 +2402,25 @@ async fn a_silent_cli_gives_up_at_the_limit() {
 }
 
 #[tokio::test]
+async fn a_cli_that_cannot_start_says_so_in_its_own_words() {
+    // The interface leaves such a provider out of the skills picker by this start.
+    let error = probe(
+        Config::new(
+            Engine::OPENCODE,
+            std::path::PathBuf::from("/nonexistent/octet-no-such-cli"),
+            std::env::temp_dir(),
+        ),
+        PROBE_LIMIT,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        error.starts_with(octet_engine::live::CANNOT_START),
+        "{error}"
+    );
+}
+
+#[tokio::test]
 async fn a_provider_without_a_list_is_not_probed() {
     let error = probe(
         Config::new(

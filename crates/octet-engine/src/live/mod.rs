@@ -1081,6 +1081,10 @@ fn emit(tx: &mpsc::Sender<Event>, event: Event) -> Result<(), DriverError> {
 /// only be refused too.
 pub const NOT_SENT: &str = "Not sent: ";
 
+/// How a session's error starts when its CLI could not be started at all
+/// (not installed, say): `Cannot start opencode: …`.
+pub const CANNOT_START: &str = "Cannot start ";
+
 /// The demo prompt that opens its sample approval dialog.
 pub const APPROVAL_DEMO: &str = "/approval-demo";
 /// Refusal: a turn is already running or the session is not ready.
