@@ -198,6 +198,14 @@ pub const AGY_FLOOD: &str = "agy-flood";
 /// ends `cancelled`.
 pub const AGY_ASK_ON_CANCEL: &str = "agy-ask-on-cancel";
 
+/// Antigravity: the reply is [`AGY_QUOTA_REPLY`] alone and the turn ends
+/// `end_turn` with no token count, as `agy` 1.5.21 answered on 2026-12-24
+/// once the account's quota had run out.
+pub const AGY_QUOTA: &str = "agy-quota";
+/// What `agy` 1.5.21 replied, exactly, when the account's quota had run out
+/// (its own log called it `RESOURCE_EXHAUSTED (code 429)`).
+pub const AGY_QUOTA_REPLY: &str = "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 28h18m17s.\n";
+
 /// opencode model value: once set, every later mode switch is refused with
 /// "unknown agent" (the first one, right after the model, still succeeds).
 pub const OPENCODE_REJECT_MODE: &str = "reject-mode";

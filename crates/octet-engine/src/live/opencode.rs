@@ -1090,7 +1090,7 @@ impl OpencodeProtocol {
         if let Some(refusal) = self.subtask_stopped.take() {
             return core.finish_turn(Outcome::Failed, Some(refusal));
         }
-        acp::end_prompt(core, v, self.cancel_sent)
+        acp::end_prompt(core, v, self.cancel_sent, None)
     }
 
     /// A `tool_call` or `tool_call_update`: the call as it now stands. Its

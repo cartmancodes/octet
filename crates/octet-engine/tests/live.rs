@@ -5772,6 +5772,46 @@ async fn antigravity_turn_streams_text_and_usage() {
     }
     stop(&handle, task).await;
 }
+/// Antigravity tells of a spent quota as the turn's whole reply, with an
+/// ordinary `end_turn`: the turn fails with that text, which is still shown,
+/// so a script sees an error and `--print` exits 1.
+#[tokio::test]
+async fn antigravity_a_quota_refusal_fails_the_turn() {
+    let (_dir, c) = antigravity(serde_json::Value::Null);
+    let (handle, mut events, task) = spawn(c);
+    wait_for(&mut events, |e| matches!(e, Event::ModeChanged(_))).await;
+    handle
+        .send(Command::Prompt(scenario::AGY_QUOTA.into()))
+        .unwrap();
+    let (mut text, mut errors) = (String::new(), Vec::new());
+    let outcome = loop {
+        match next(&mut events).await {
+            Event::Text(t) => text.push_str(&t),
+            Event::Error(error) => errors.push(error),
+            Event::Finished { outcome } => break outcome,
+            _ => {}
+        }
+    };
+    assert_eq!(text, scenario::AGY_QUOTA_REPLY);
+    assert_eq!(errors, [scenario::AGY_QUOTA_REPLY.trim()]);
+    assert_eq!(outcome, Outcome::Failed);
+    // The session goes on: a normal reply after it completes.
+    handle.send(Command::Prompt("hello".into())).unwrap();
+    let mut text = String::new();
+    loop {
+        match next(&mut events).await {
+            Event::Text(t) => text.push_str(&t),
+            Event::Error(error) => panic!("{error}"),
+            Event::Finished { outcome } => {
+                assert_eq!(outcome, Outcome::Completed);
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(text, scenario::AGY_REPLY);
+    stop(&handle, task).await;
+}
 #[tokio::test]
 async fn antigravity_launches_against_octets_settings() {
     let (dir, c) = antigravity(serde_json::Value::Null);
