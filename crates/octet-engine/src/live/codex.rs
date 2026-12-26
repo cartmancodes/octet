@@ -66,6 +66,8 @@ enum Outstanding {
     ConfigRead,
     /// `turn/start` or `thread/compact/start`: an error fails the turn.
     Start,
+    /// `thread/settings/update`, the effort before a compaction.
+    Settings,
     Interrupt,
     /// A steer, kept so a refusal can say which text was lost.
     Steer(String),
@@ -220,8 +222,26 @@ impl Protocol for CodexProtocol {
     }
 
     /// Compaction is a turn on the thread; an error reply fails it as a
-    /// rejected `turn/start` does.
+    /// rejected `turn/start` does. It names no effort and runs at the
+    /// thread's, which may not be the one in force: Codex keeps a turn's
+    /// level even when the model refused it, and a change waits for the
+    /// next turn. So the level in force goes first, as the thread's.
     async fn compact(&mut self, core: &mut Core) -> Result<(), DriverError> {
+        let effort = self.effort_to_send(core);
+        if let Some(effort) = effort.filter(|e| self.thread_effort.as_ref() != Some(e)) {
+            let mut params = json!({"threadId": core.session, "effort": effort});
+            if let Some(model) = &core.config.model {
+                params["model"] = json!(model);
+            }
+            self.thread_effort = Some(effort);
+            self.request(
+                core,
+                Outstanding::Settings,
+                "thread/settings/update",
+                params,
+            )
+            .await?;
+        }
         let params = json!({"threadId": core.session});
         self.request(core, Outstanding::Start, "thread/compact/start", params)
             .await
@@ -507,6 +527,13 @@ impl CodexProtocol {
                 }
                 Ok(())
             }
+            Outstanding::Settings => {
+                if v.get("error").is_some() {
+                    // Codex did not take the level; the compaction says how it went.
+                    self.thread_effort = None;
+                }
+                Ok(())
+            }
             Outstanding::Interrupt => match v.get("error") {
                 Some(_) => core.emit(Event::Notice(
                     "Interrupt was rejected; waiting for terminal outcome".into(),
@@ -638,13 +665,7 @@ impl CodexProtocol {
         if let Some(model) = &core.config.model {
             params["model"] = json!(model);
         }
-        let effort = match &core.config.effort {
-            Some(effort) => Some(effort.clone()),
-            None => self
-                .default_effort(core)
-                .filter(|default| self.thread_effort.as_ref() != Some(default)),
-        };
-        if let Some(effort) = effort {
+        if let Some(effort) = self.effort_to_send(core) {
             params["effort"] = json!(effort);
             self.thread_effort = Some(effort);
         }
@@ -655,6 +676,17 @@ impl CodexProtocol {
         }
         self.request(core, Outstanding::Start, "turn/start", params)
             .await
+    }
+
+    /// The effort to name for the thread: the one chosen, or the vendor
+    /// default when the thread may run at another.
+    fn effort_to_send(&self, core: &Core) -> Option<String> {
+        match &core.config.effort {
+            Some(effort) => Some(effort.clone()),
+            None => self
+                .default_effort(core)
+                .filter(|default| self.thread_effort.as_ref() != Some(default)),
+        }
     }
 
     /// Asks for the workspace's skills; `reload` after Codex says they changed.

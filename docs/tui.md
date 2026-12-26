@@ -308,7 +308,10 @@ Codex keeps a turn's level for the turns after it (and in the thread, for
 `--resume`), so `/effort default` sends the level Codex picks itself: the
 `model_reasoning_effort` of its config, else the model's own default. A
 resumed or forked Codex thread with no level chosen sends that level with its
-first turn too, and is ready once Octet has read it.
+first turn too, and is ready once Octet has read it. Codex keeps a level the
+model refused, too, and its compaction names none, so before `/compact` Octet
+sets the level in force on the thread (`thread/settings/update`) when the
+thread may run at another.
 opencode sets it in the open session: `--effort` once the session opens,
 after the model and before the first prompt (a level the model does not
 list is dropped with a notice and the session goes on), and `/effort` at

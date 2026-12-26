@@ -1357,6 +1357,47 @@ async fn codex_compaction_that_fails_to_start_is_not_compacted() {
     );
     stop(&handle, task).await;
 }
+/// The outcome of the turn running now, with its errors and notices.
+async fn turn_outcome(events: &mut mpsc::Receiver<Event>) -> (Outcome, Vec<String>, Vec<String>) {
+    let (mut errors, mut notices) = (Vec::new(), Vec::new());
+    loop {
+        match next(events).await {
+            Event::Notice(n) => notices.push(n),
+            Event::Error(e) => errors.push(e),
+            Event::Finished { outcome } => return (outcome, errors, notices),
+            _ => {}
+        }
+    }
+}
+#[tokio::test]
+async fn codex_compaction_after_a_refused_effort_runs_at_the_level_in_force() {
+    // Codex keeps a turn's effort on the thread even when the model refuses
+    // it, and a compaction names no effort: the level set since must reach
+    // the thread before it compacts.
+    let (handle, mut events, task) = spawn(config());
+    wait_for(&mut events, |e| matches!(e, Event::Ready { .. })).await;
+    for level in [scenario::CODEX_REFUSED_EFFORT, "low"] {
+        handle.send(Command::SetEffort(Some(level.into()))).unwrap();
+        wait_for(
+            &mut events,
+            |e| matches!(e, Event::Notice(n) if n.starts_with("Reasoning effort")),
+        )
+        .await;
+        if level == scenario::CODEX_REFUSED_EFFORT {
+            handle.send(Command::Prompt("hello".into())).unwrap();
+            let (outcome, errors, _) = turn_outcome(&mut events).await;
+            assert_eq!(outcome, Outcome::Failed, "{errors:?}");
+        }
+    }
+    handle.send(Command::Compact).unwrap();
+    let (outcome, errors, notices) = turn_outcome(&mut events).await;
+    assert_eq!(outcome, Outcome::Completed, "{errors:?}");
+    assert!(
+        notices.iter().any(|n| n == "Context compacted"),
+        "{notices:?}"
+    );
+    stop(&handle, task).await;
+}
 #[tokio::test]
 async fn claude_fork_passes_fork_session() {
     let mut c = claude();

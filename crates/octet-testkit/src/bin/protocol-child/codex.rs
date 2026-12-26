@@ -26,6 +26,9 @@ struct CodexFixture {
     thread_params: Value,
     /// The thread was opened with `thread/resume`, which fleet turns log.
     resumed: bool,
+    /// The effort the thread runs at: a turn's `effort` or a settings
+    /// update's, kept for the turns and compactions after it.
+    effort: Value,
 }
 
 pub(crate) fn run() {
@@ -48,6 +51,7 @@ pub(crate) fn run() {
             }
             Some("thread/start" | "thread/resume" | "thread/fork") => codex.open_thread(&v),
             Some("thread/compact/start") => codex.compact(&v),
+            Some("thread/settings/update") => codex.update_settings(&v),
             Some("turn/start") => codex.start_turn(&v),
             Some("turn/steer") => codex.steer(&v),
             Some("turn/interrupt") => codex.interrupt(&v),
@@ -128,6 +132,7 @@ impl CodexFixture {
         };
         // A new thread takes the configured effort, and Codex reports it.
         let effort = configured_effort(&p["cwd"]);
+        self.effort = effort.clone();
         // Codex opens a thread on a model it cannot use, and names it.
         // With no model asked for, a `config-model` file in the workspace is
         // the model Codex's config names.
@@ -150,7 +155,20 @@ impl CodexFixture {
         self.active = format!("turn-{}", self.turn);
     }
 
-    /// Codex runs compaction as a turn on the thread.
+    /// Sets the effort for the thread's next turns, as Codex does.
+    fn update_settings(&mut self, v: &Value) {
+        if let Some(effort) = v["params"].get("effort") {
+            self.effort = effort.clone();
+        }
+        emit(&json!({"id":v["id"],"result":{}}));
+    }
+
+    /// Whether the thread runs at the effort the model refuses.
+    fn refused_effort(&self) -> bool {
+        self.effort == scenario::CODEX_REFUSED_EFFORT
+    }
+
+    /// Codex runs compaction as a turn on the thread, at its effort.
     fn compact(&mut self, v: &Value) {
         if self.thread_params["model"] == scenario::REFUSE_COMPACT {
             emit(&json!({"id":v["id"],"error":{"code":-32600,"message":"compaction refused"}}));
@@ -162,6 +180,10 @@ impl CodexFixture {
         emit(
             &json!({"method":"turn/started","params":{"threadId":"fixture-thread","turn":{"id":active}}}),
         );
+        if self.refused_effort() {
+            refuse_effort(active, "Error running remote compact task: ");
+            return;
+        }
         emit(
             &json!({"method":"item/completed","params":{"threadId":"fixture-thread","turnId":active,"item":{"id":"compact","type":"contextCompaction"}}}),
         );
@@ -170,6 +192,9 @@ impl CodexFixture {
 
     fn start_turn(&mut self, v: &Value) {
         self.next_turn();
+        if let Some(effort) = v["params"].get("effort") {
+            self.effort = effort.clone();
+        }
         let text = v
             .pointer("/params/input/0/text")
             .and_then(Value::as_str)
@@ -190,6 +215,10 @@ impl CodexFixture {
         );
         if self.thread_params["model"] == scenario::CODEX_UNSUPPORTED_MODEL {
             refuse_model(&self.active, scenario::CODEX_UNSUPPORTED_MODEL);
+            return;
+        }
+        if self.refused_effort() {
+            refuse_effort(&self.active, "");
             return;
         }
         if !self.fleet_turn(text) {
@@ -391,6 +420,17 @@ fn big_output(lines: bool) -> String {
 fn refuse_model(active: &str, model: &str) {
     let message =
         format!("The '{model}' model is not supported when using Codex with a ChatGPT account.");
+    emit(
+        &json!({"method":"turn/completed","params":{"threadId":"fixture-thread","turn":{"id":active,"status":"failed","error":{"additionalDetails":null,"codexErrorInfo":"other","message":message}}}}),
+    );
+}
+
+/// A failed turn or compaction (its message after `prefix`): the model
+/// refuses the thread's effort, which Codex keeps.
+fn refuse_effort(active: &str, prefix: &str) {
+    let level = scenario::CODEX_REFUSED_EFFORT;
+    let message =
+        format!("{prefix}Unsupported value: '{level}' is not supported with the 'fixture' model.");
     emit(
         &json!({"method":"turn/completed","params":{"threadId":"fixture-thread","turn":{"id":active,"status":"failed","error":{"additionalDetails":null,"codexErrorInfo":"other","message":message}}}}),
     );

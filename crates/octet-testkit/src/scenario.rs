@@ -135,6 +135,10 @@ pub const REFUSE_THREAD: &str = "refuse-thread";
 pub const REFUSE_COMPACT: &str = "refuse-compact";
 /// Codex `--model`: report a stricter policy than asked for.
 pub const REPORT_STRICTER: &str = "report-stricter";
+/// The effort the fake Codex's model refuses, as `gpt-5.6-terra` refuses
+/// `minimal`: Codex takes it on the thread with the turn, then fails that
+/// turn, and every compaction after it, until another level is set.
+pub const CODEX_REFUSED_EFFORT: &str = "minimal";
 
 /// The reply the fake Codex gives a prompt with no script.
 pub const CODEX_REPLY: &str = "Hello fixture";
