@@ -8348,13 +8348,31 @@ async fn codex_a_resumed_threads_model_its_catalog_does_not_list_is_noted_as_the
 async fn codex_a_hidden_model_counts_as_listed_but_stays_out_of_the_picker() {
     // Codex's picker leaves out models that work (`gpt-5.6-terra`); its
     // list names them when asked for hidden ones too.
-    let dir = octet_testkit::TempDir::new("octet-live-codex-hidden");
-    std::fs::create_dir_all(dir.path()).unwrap();
-    let notices = codex_notices(dir.path(), Some(scenario::CODEX_HIDDEN_MODEL), None).await;
+    let mut c = config();
+    c.model = Some(scenario::CODEX_HIDDEN_MODEL.into());
+    let (handle, mut events, task) = spawn(c);
+    let (mut notices, mut pages) = (Vec::new(), Vec::new());
+    loop {
+        match next(&mut events).await {
+            Event::Notice(notice) => notices.push(notice),
+            // Both pages are in: the turn after them shows no new notice.
+            Event::Models(models) => {
+                pages.push(models);
+                if pages.len() == 2 {
+                    handle.send(Command::Prompt("hello".into())).unwrap();
+                }
+            }
+            Event::Finished { .. } => break,
+            _ => {}
+        }
+    }
+    stop(&handle, task).await;
     assert!(
         !notices.iter().any(|n| n.contains("model list")),
         "a hidden model: {notices:?}"
     );
+    let shown: Vec<&str> = pages[1].iter().map(|m| m.selection.as_str()).collect();
+    assert_eq!(shown, ["fixture", "other-full-id"]);
 }
 
 #[tokio::test]
