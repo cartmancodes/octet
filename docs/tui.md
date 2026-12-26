@@ -84,6 +84,9 @@ octet --rpc                                              # JSON-line commands on
   `{"type":"answer","id":N,"allow":true|false}`, `{"type":"interrupt"}`,
   `{"type":"mode","mode":"auto"}`, `{"type":"effort","level":"high"}` (or
   `null` for the vendor default), `{"type":"compact"}` and `{"type":"quit"}`.
+  `{"type":"effort"}` with no `level` is a question, like `/effort` alone: a
+  `notice` names the reasoning effort in force and the levels on offer, and
+  nothing changes (only `"level":null` resets it to the vendor default).
   `compact` runs the same compaction as `/compact`, as a turn of its own
   (journaled as the prompt `/compact`); a completed one ends with the event
   `{"type":"notice","data":"Context compacted"}` before `finished`. A

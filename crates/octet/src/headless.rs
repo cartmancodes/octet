@@ -542,12 +542,18 @@ fn parse(line: &str) -> Result<Request, String> {
             Some(mode) => send(Command::SetMode(mode)),
             None => Err(r#"mode needs "mode": ask, accept-edits, auto or full-access"#.into()),
         },
-        "effort" => match &v["level"] {
-            Value::Null => send(Command::SetEffort(None)),
-            Value::String(level) if octet_core::valid_effort(level) => {
+        "effort" => match v.get("level") {
+            // No `level` is a question, as `/effort` alone is: it names the
+            // level in force and changes nothing.
+            None => send(Command::DescribeEffort),
+            Some(Value::Null) => send(Command::SetEffort(None)),
+            Some(Value::String(level)) if octet_core::valid_effort(level) => {
                 send(Command::SetEffort(Some(level.clone())))
             }
-            _ => Err(r#"effort needs "level": one word, or null for the vendor default"#.into()),
+            _ => Err(
+                r#"effort needs "level": one word, or null for the vendor default; leave "level" out to ask"#
+                    .into(),
+            ),
         },
         "compact" => send(Command::Compact),
         "quit" => Ok(Request::Quit),
@@ -705,7 +711,18 @@ mod tests {
         assert_eq!(parse(r#"{"type":"interrupt"}"#), Ok(Request::Interrupt));
         assert_eq!(parse(r#"{"type":"quit"}"#), Ok(Request::Quit));
         assert!(parse(r#"{"type":"prompt"}"#).unwrap_err().contains("text"));
+        // A missing `level` asks; an explicit null resets; anything else
+        // that is not a word is an error.
+        assert_eq!(
+            parse(r#"{"type":"effort"}"#),
+            Ok(Request::Send(Command::DescribeEffort))
+        );
+        assert_eq!(
+            parse(r#"{"type":"effort","level":"high"}"#),
+            Ok(Request::Send(Command::SetEffort(Some("high".into()))))
+        );
         assert!(parse(r#"{"type":"effort","level":"two words"}"#).is_err());
+        assert!(parse(r#"{"type":"effort","level":5}"#).is_err());
         assert!(parse("not json").unwrap_err().starts_with("Invalid JSON"));
     }
 
