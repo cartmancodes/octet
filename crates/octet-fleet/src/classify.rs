@@ -83,6 +83,9 @@ const TABLE: &[Row] = &[
     only("claude", "usage limit reached", Kind::Transient),
     // Claude Code's refusal of an unknown model.
     only("claude", "issue with the selected model", Kind::Config),
+    // Antigravity's quota refusal, `⚠ Individual quota reached. … Resets in
+    // <duration>.`, which Octet reports as the failed turn's error.
+    only("antigravity", "individual quota reached", Kind::Transient),
     // Any provider.
     any("not logged in", Kind::Config),
     any("login required", Kind::Config),
@@ -463,6 +466,13 @@ mod tests {
             "antigravity",
             "Sign in to Antigravity first: run `agy`",
             FailureClass::ConfigError,
+        ),
+        // Antigravity 1.5.21's reply once the account's quota had run out
+        // (2026-12-24 probe); Octet fails the turn with it as the error.
+        (
+            "antigravity",
+            octet_testkit::scenario::AGY_QUOTA_REPLY,
+            FailureClass::Transient { reset_at: None },
         ),
     ];
 

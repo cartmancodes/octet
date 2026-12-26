@@ -465,7 +465,8 @@ Claude Code and Codex CLIs.
   ordinary reply, so Octet goes by the text: a turn whose whole reply is one
   short paragraph that starts with `⚠` and says "quota reached", with no tool
   call, still shows the text and now fails with it as the error. `--print`
-  exits 1, and `--rpc` gets an `error` before `finished` `failed`.
+  exits 1, and `--rpc` gets an `error` before `finished` `failed`. In
+  `octet fleet` it is a usage limit, retried after the usual backoff.
 - `/model /bogus-id` reconnected with the model `/bogus-id`, and `--model`
   took any text. Both now refuse a name with whitespace, a control character
   or a leading `/` ("Model must be a vendor model name of at most 256 bytes:
