@@ -8259,6 +8259,19 @@ async fn codex_a_resumed_threads_model_its_catalog_does_not_list_is_noted_as_the
 }
 
 #[tokio::test]
+async fn codex_a_hidden_model_counts_as_listed_but_stays_out_of_the_picker() {
+    // Codex's picker leaves out models that work (`gpt-5.6-terra`); its
+    // list names them when asked for hidden ones too.
+    let dir = octet_testkit::TempDir::new("octet-live-codex-hidden");
+    std::fs::create_dir_all(dir.path()).unwrap();
+    let notices = codex_notices(dir.path(), Some(scenario::CODEX_HIDDEN_MODEL), None).await;
+    assert!(
+        !notices.iter().any(|n| n.contains("model list")),
+        "a hidden model: {notices:?}"
+    );
+}
+
+#[tokio::test]
 async fn codex_a_requested_model_its_catalog_does_not_list_is_noted() {
     let dir = octet_testkit::TempDir::new("octet-live-codex-unlisted-asked");
     std::fs::create_dir_all(dir.path()).unwrap();

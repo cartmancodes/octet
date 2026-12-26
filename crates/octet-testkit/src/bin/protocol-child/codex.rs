@@ -80,15 +80,20 @@ fn workspace_has(cwd: &Value, name: &str) -> bool {
         .is_some_and(|cwd| std::path::Path::new(cwd).join(name).exists())
 }
 
-/// Two catalog pages: `picker-fixture` (default effort `medium`), then `picker-other`.
+/// Two catalog pages: `picker-fixture` (default effort `medium`), then `picker-other`, and
+/// on the second the hidden `CODEX_HIDDEN_MODEL` when hidden models are asked for.
 fn model_list(v: &Value) {
     if v["params"]["cursor"].as_str() == Some("page-two") {
-        emit(
-            &json!({"id":v["id"],"result":{"data":[{"id":"picker-other","model":"other-full-id","displayName":"Other Model","description":"Second page"}],"nextCursor":null}}),
-        );
+        let mut data = vec![
+            json!({"id":"picker-other","model":"other-full-id","displayName":"Other Model","description":"Second page","hidden":false}),
+        ];
+        if v["params"]["includeHidden"] == true {
+            data.push(json!({"id":scenario::CODEX_HIDDEN_MODEL,"model":scenario::CODEX_HIDDEN_MODEL,"displayName":"Hidden Model","description":"Not in the picker","hidden":true,"defaultReasoningEffort":"low"}));
+        }
+        emit(&json!({"id":v["id"],"result":{"data":data,"nextCursor":null}}));
     } else {
         emit(
-            &json!({"id":v["id"],"result":{"data":[{"id":"picker-fixture","model":"fixture","displayName":"Fixture Model","description":"Runtime metadata","defaultReasoningEffort":"medium"}],"nextCursor":"page-two"}}),
+            &json!({"id":v["id"],"result":{"data":[{"id":"picker-fixture","model":"fixture","displayName":"Fixture Model","description":"Runtime metadata","defaultReasoningEffort":"medium","hidden":false}],"nextCursor":"page-two"}}),
         );
     }
 }

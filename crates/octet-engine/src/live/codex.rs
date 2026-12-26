@@ -95,6 +95,9 @@ pub(super) struct CodexProtocol {
     requests: HashMap<u64, Outstanding>,
     text_items: HashSet<String>,
     catalog: Vec<ModelInfo>,
+    /// The models Codex lists as hidden: they work, but its picker, and so
+    /// the catalog shown, leaves them out.
+    hidden_models: HashSet<String>,
     catalog_pages: usize,
     catalog_cursors: HashSet<String>,
     /// Steering sent before Codex named the turn; sent once it does.
@@ -360,9 +363,10 @@ impl Protocol for CodexProtocol {
 }
 
 impl CodexProtocol {
-    /// Notes, once, a session model the whole catalog does not list: Codex
-    /// takes it at connect and may refuse it only with the first turn. It is
-    /// not refused here, since the catalog leaves out hidden models.
+    /// Notes, once, a session model the whole catalog, hidden models
+    /// included, does not list: Codex takes it at connect and may refuse it
+    /// only with the first turn. It is not refused here, as Codex may still
+    /// take a model it does not list.
     fn check_model_listed(&mut self, core: &Core) -> Result<(), DriverError> {
         if std::mem::replace(&mut self.model_checked, true) || core.config.catalog_only {
             return Ok(());
@@ -381,10 +385,11 @@ impl CodexProtocol {
             ),
             (None, None) => return Ok(()),
         };
-        let listed = self
-            .catalog
-            .iter()
-            .any(|m| m.selection == *model || m.id.as_deref() == Some(model.as_str()));
+        let listed = self.hidden_models.contains(model)
+            || self
+                .catalog
+                .iter()
+                .any(|m| m.selection == *model || m.id.as_deref() == Some(model.as_str()));
         if listed {
             return Ok(());
         }
@@ -696,13 +701,14 @@ impl CodexProtocol {
             .await
     }
 
-    /// Asks for a page of the model catalog.
+    /// Asks for a page of the model catalog, hidden models included: Codex
+    /// leaves out of its picker models that work (`gpt-5.6-terra`).
     async fn request_models(
         &mut self,
         core: &Core,
         cursor: Option<&str>,
     ) -> Result<(), DriverError> {
-        let mut params = json!({"limit":100,"includeHidden":false});
+        let mut params = json!({"limit":100,"includeHidden":true});
         if let Some(cursor) = cursor {
             params["cursor"] = json!(cursor);
         }
@@ -728,8 +734,13 @@ impl CodexProtocol {
                 self.model_efforts.insert(model, effort);
             }
         }
+        let hidden = hidden_models(&v["result"]["data"]);
         for model in catalog(&v["result"]["data"]) {
-            if self.catalog.len() < 256
+            if hidden.contains(&model.selection) {
+                if self.hidden_models.len() < 256 {
+                    self.hidden_models.insert(model.selection);
+                }
+            } else if self.catalog.len() < 256
                 && !self.catalog.iter().any(|m| m.selection == model.selection)
             {
                 self.catalog.push(model);
@@ -884,6 +895,19 @@ fn default_efforts(value: &Value) -> impl Iterator<Item = (String, String)> + '_
 
 fn catalog(value: &Value) -> Vec<ModelInfo> {
     model_catalog_with(value, "model", "model")
+}
+
+/// The catalog entries Codex marks `hidden`, by their model.
+fn hidden_models(value: &Value) -> HashSet<String> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(256)
+        .filter(|v| v["hidden"] == true)
+        .filter_map(|v| v["model"].as_str())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Codex counterpart of `claude_stray_reply`: the reply to a request Octet
