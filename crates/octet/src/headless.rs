@@ -293,12 +293,14 @@ fn effort_only_at_launch(engine: octet_core::Engine) -> bool {
     !provider.effort_live && !provider.offline
 }
 
-/// Why RPC refuses to set the effort where [`effort_only_at_launch`].
-fn effort_at_launch(engine: octet_core::Engine) -> String {
-    format!(
-        "{} takes reasoning effort at launch: start octet with --effort LEVEL",
-        engine.title()
-    )
+/// Why RPC refuses to set the effort where [`effort_only_at_launch`], and
+/// how to start with what was asked: `level`, or (`None`) the vendor default.
+fn effort_at_launch(engine: octet_core::Engine, level: Option<&str>) -> String {
+    let how = match level {
+        Some(_) => "start octet with --effort LEVEL",
+        None => "start octet without --effort for the vendor default",
+    };
+    format!("{} takes reasoning effort at launch: {how}", engine.title())
 }
 
 /// Why a headless run ends when its session stops without saying so.
@@ -413,8 +415,9 @@ impl RpcState {
             // A provider that takes effort only at launch cannot change it
             // in the session, and `--rpc` cannot reconnect. The offline demo
             // answers for itself that it has none.
-            Ok(Request::Send(Command::SetEffort(_))) if effort_only_at_launch(engine) => {
-                write_event_line(&Event::Error(effort_at_launch(engine)), out);
+            Ok(Request::Send(Command::SetEffort(level))) if effort_only_at_launch(engine) => {
+                let message = effort_at_launch(engine, level.as_deref());
+                write_event_line(&Event::Error(message), out);
             }
             Ok(Request::Send(_)) if self.waiting.len() >= RPC_WAITING => {
                 let message = format!("Too many commands waiting ({RPC_WAITING})");

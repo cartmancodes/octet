@@ -589,16 +589,24 @@ fn rpc_effort_is_asked_but_not_set_where_the_provider_takes_it_at_launch() {
             .starts_with("Reasoning effort: low."),
         "{asked}"
     );
-    // A level, or null, cannot be set once the session runs: an error, and
-    // nothing is queued or said about a reconnect.
-    for level in [json!("high"), Value::Null] {
+    // A level, or null, cannot be set once the session runs: an error that
+    // says how to start with it, and nothing is queued or said about a
+    // reconnect.
+    for (level, how) in [
+        (json!("high"), "start octet with --effort LEVEL"),
+        (
+            Value::Null,
+            "start octet without --effort for the vendor default",
+        ),
+    ] {
         let refused = effort_reply(&mut rpc, &json!({"type":"effort","level":level}));
         assert_eq!(
             refused,
             json!({
                 "type":"error",
-                "data":"Claude takes reasoning effort at launch: start octet with --effort LEVEL"
-            })
+                "data":format!("Claude takes reasoning effort at launch: {how}")
+            }),
+            "{level}"
         );
     }
     // The level in force is the one it started with, and a prompt still runs.

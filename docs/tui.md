@@ -90,7 +90,8 @@ octet --rpc                                              # JSON-line commands on
   Claude takes its reasoning effort at launch and `--rpc` cannot reconnect,
   so there `effort` with a level, or with `null`, is refused with an `error`
   line (`Claude takes reasoning effort at launch: start octet with --effort
-  LEVEL`) and nothing is queued; the question still works. The offline demo
+  LEVEL`, and for `null` `… start octet without --effort for the vendor
+  default`) and nothing is queued; the question still works. The offline demo
   answers any `effort` with a `notice` that it has no reasoning effort.
   `compact` runs the same compaction as `/compact`, as a turn of its own
   (journaled as the prompt `/compact`); a completed one ends with the event
