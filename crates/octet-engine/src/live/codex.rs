@@ -66,6 +66,9 @@ enum Outstanding {
     ConfigRead,
     /// `turn/start` or `thread/compact/start`: an error fails the turn.
     Start,
+    /// `thread/settings/update`, the effort (kept for a refusal's notice)
+    /// before a compaction, which is sent once Codex has answered it.
+    Settings(String),
     Interrupt,
     /// A steer, kept so a refusal can say which text was lost.
     Steer(String),
@@ -93,6 +96,9 @@ pub(super) struct CodexProtocol {
     requests: HashMap<u64, Outstanding>,
     text_items: HashSet<String>,
     catalog: Vec<ModelInfo>,
+    /// The models Codex lists as hidden: they work, but its picker, and so
+    /// the catalog shown, leaves them out.
+    hidden_models: HashSet<String>,
     catalog_pages: usize,
     catalog_cursors: HashSet<String>,
     /// Steering sent before Codex named the turn; sent once it does.
@@ -220,11 +226,24 @@ impl Protocol for CodexProtocol {
     }
 
     /// Compaction is a turn on the thread; an error reply fails it as a
-    /// rejected `turn/start` does.
+    /// rejected `turn/start` does. It names no effort and runs at the
+    /// thread's, which may not be the one in force: Codex keeps a turn's
+    /// level even when the model refused it, and a change waits for the
+    /// next turn. So the level in force goes first, as the thread's, and
+    /// the compaction once Codex has answered: nothing in its protocol says
+    /// it applies a connection's requests in the order sent.
     async fn compact(&mut self, core: &mut Core) -> Result<(), DriverError> {
-        let params = json!({"threadId": core.session});
-        self.request(core, Outstanding::Start, "thread/compact/start", params)
-            .await
+        let effort = self.effort_to_send(core);
+        match effort.filter(|e| self.thread_effort.as_ref() != Some(e)) {
+            Some(effort) => {
+                let params = json!({"threadId": core.session, "effort": effort});
+                self.thread_effort = Some(effort.clone());
+                let kind = Outstanding::Settings(effort);
+                self.request(core, kind, "thread/settings/update", params)
+                    .await
+            }
+            None => self.compact_start(core).await,
+        }
     }
 
     /// Codex applies a mode with the next turn's overrides, so no request
@@ -340,9 +359,10 @@ impl Protocol for CodexProtocol {
 }
 
 impl CodexProtocol {
-    /// Notes, once, a session model the whole catalog does not list: Codex
-    /// takes it at connect and may refuse it only with the first turn. It is
-    /// not refused here, since the catalog leaves out hidden models.
+    /// Notes, once, a session model the whole catalog, hidden models
+    /// included, does not list: Codex takes it at connect and may refuse it
+    /// only with the first turn. It is not refused here, as Codex may still
+    /// take a model it does not list.
     fn check_model_listed(&mut self, core: &Core) -> Result<(), DriverError> {
         if std::mem::replace(&mut self.model_checked, true) || core.config.catalog_only {
             return Ok(());
@@ -361,10 +381,11 @@ impl CodexProtocol {
             ),
             (None, None) => return Ok(()),
         };
-        let listed = self
-            .catalog
-            .iter()
-            .any(|m| m.selection == *model || m.id.as_deref() == Some(model.as_str()));
+        let listed = self.hidden_models.contains(model)
+            || self
+                .catalog
+                .iter()
+                .any(|m| m.selection == *model || m.id.as_deref() == Some(model.as_str()));
         if listed {
             return Ok(());
         }
@@ -507,6 +528,27 @@ impl CodexProtocol {
                 }
                 Ok(())
             }
+            Outstanding::Settings(effort) => {
+                if let Some(error) = v.get("error") {
+                    self.thread_effort = None;
+                    core.emit(Event::Notice(format!(
+                        "Codex did not set reasoning effort {effort} for the compaction ({}); \
+                         it runs at the thread's level",
+                        error_text(error)
+                    )))?;
+                }
+                // Codex's reply means the level is in place; the compaction
+                // goes either way, and says how it went. A cancel while
+                // waiting ends the turn before anything ran.
+                match core.phase {
+                    Phase::Interrupting => {
+                        self.drop_held_steers(core)?;
+                        core.finish_turn(Outcome::Interrupted, None)
+                    }
+                    Phase::InTurn => self.compact_start(core).await,
+                    _ => Ok(()),
+                }
+            }
             Outstanding::Interrupt => match v.get("error") {
                 Some(_) => core.emit(Event::Notice(
                     "Interrupt was rejected; waiting for terminal outcome".into(),
@@ -638,13 +680,7 @@ impl CodexProtocol {
         if let Some(model) = &core.config.model {
             params["model"] = json!(model);
         }
-        let effort = match &core.config.effort {
-            Some(effort) => Some(effort.clone()),
-            None => self
-                .default_effort(core)
-                .filter(|default| self.thread_effort.as_ref() != Some(default)),
-        };
-        if let Some(effort) = effort {
+        if let Some(effort) = self.effort_to_send(core) {
             params["effort"] = json!(effort);
             self.thread_effort = Some(effort);
         }
@@ -657,6 +693,25 @@ impl CodexProtocol {
             .await
     }
 
+    /// `thread/compact/start`: an error reply fails the turn as a rejected
+    /// `turn/start` does.
+    async fn compact_start(&mut self, core: &Core) -> Result<(), DriverError> {
+        let params = json!({"threadId": core.session});
+        self.request(core, Outstanding::Start, "thread/compact/start", params)
+            .await
+    }
+
+    /// The effort to name for the thread: the one chosen, or the vendor
+    /// default when the thread may run at another.
+    fn effort_to_send(&self, core: &Core) -> Option<String> {
+        match &core.config.effort {
+            Some(effort) => Some(effort.clone()),
+            None => self
+                .default_effort(core)
+                .filter(|default| self.thread_effort.as_ref() != Some(default)),
+        }
+    }
+
     /// Asks for the workspace's skills; `reload` after Codex says they changed.
     async fn request_skills(&mut self, core: &Core, reload: bool) -> Result<(), DriverError> {
         let params = json!({"cwds":[core.config.cwd],"forceReload":reload});
@@ -664,13 +719,14 @@ impl CodexProtocol {
             .await
     }
 
-    /// Asks for a page of the model catalog.
+    /// Asks for a page of the model catalog, hidden models included: Codex
+    /// leaves out of its picker models that work (`gpt-5.6-terra`).
     async fn request_models(
         &mut self,
         core: &Core,
         cursor: Option<&str>,
     ) -> Result<(), DriverError> {
-        let mut params = json!({"limit":100,"includeHidden":false});
+        let mut params = json!({"limit":100,"includeHidden":true});
         if let Some(cursor) = cursor {
             params["cursor"] = json!(cursor);
         }
@@ -696,8 +752,13 @@ impl CodexProtocol {
                 self.model_efforts.insert(model, effort);
             }
         }
+        let hidden = hidden_models(&v["result"]["data"]);
         for model in catalog(&v["result"]["data"]) {
-            if self.catalog.len() < 256
+            if hidden.contains(&model.selection) {
+                if self.hidden_models.len() < 256 {
+                    self.hidden_models.insert(model.selection);
+                }
+            } else if self.catalog.len() < 256
                 && !self.catalog.iter().any(|m| m.selection == model.selection)
             {
                 self.catalog.push(model);
@@ -751,7 +812,7 @@ impl CodexProtocol {
                 .and_then(Value::as_str)
                 .unwrap_or_default();
             let files = self.file_changes.get(item).map_or(&[][..], Vec::as_slice);
-            let summary = codex_approval_summary(method, &v["params"], files);
+            let summary = codex_approval_summary(method, &v["params"], files, &core.config.cwd);
             return core.queue_approval(v, detail, summary).await;
         }
         if let Some(reply) = stray(&v) {
@@ -854,6 +915,19 @@ fn catalog(value: &Value) -> Vec<ModelInfo> {
     model_catalog_with(value, "model", "model")
 }
 
+/// The catalog entries Codex marks `hidden`, by their model.
+fn hidden_models(value: &Value) -> HashSet<String> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(256)
+        .filter(|v| v["hidden"] == true)
+        .filter_map(|v| v["model"].as_str())
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Codex counterpart of `claude_stray_reply`: the reply to a request Octet
 /// will not put in front of the user.
 pub fn codex_stray_reply(value: &Value) -> Option<Value> {
@@ -941,11 +1015,12 @@ fn change_paths(item: &Value) -> Vec<String> {
         .collect()
 }
 /// What a Codex approval request would do. A file-change request names only its item, so its
-/// `files` come from that item's start.
+/// `files` come from that item's start, and it changes them from the session's folder, `cwd`.
 pub(super) fn codex_approval_summary(
     method: &str,
     params: &Value,
     files: &[String],
+    cwd: &Path,
 ) -> ApprovalSummary {
     if method == "item/fileChange/requestApproval" {
         let mut summary = ApprovalSummary::new(match files.len() {
@@ -954,6 +1029,7 @@ pub(super) fn codex_approval_summary(
             n => format!("Edit {n} files"),
         });
         summary.files = files.to_vec();
+        summary.cwd = Some(cwd.display().to_string());
         return summary;
     }
     let mut summary = ApprovalSummary::new("Run a shell command");
@@ -1245,25 +1321,27 @@ mod tests {
     #[test]
     fn approvals_name_the_command_folder_or_files() {
         let params = json!({"command":"cargo test","cwd":"/w","itemId":"c1"});
-        let summary = codex_approval_summary("item/commandExecution/requestApproval", &params, &[]);
+        let session = Path::new("/session");
+        let command = "item/commandExecution/requestApproval";
+        let summary = codex_approval_summary(command, &params, &[], session);
         assert_eq!(summary.action, "Run a shell command");
         assert_eq!(
             (summary.command.as_deref(), summary.cwd.as_deref()),
             (Some("cargo test"), Some("/w"))
         );
         let files = ["a.rs".to_owned(), "b.rs".to_owned()];
-        let summary = codex_approval_summary(
-            "item/fileChange/requestApproval",
-            &json!({"itemId":"f"}),
-            &files,
-        );
+        let change = "item/fileChange/requestApproval";
+        let summary = codex_approval_summary(change, &json!({"itemId":"f"}), &files, session);
         assert_eq!(
             (summary.action.as_str(), summary.files.len()),
             ("Edit 2 files", 2)
         );
+        // A file change names no folder: it is the session's, as for Claude's edits.
+        assert_eq!(summary.cwd.as_deref(), Some("/session"));
+        let unnamed = codex_approval_summary(change, &json!({}), &[], session);
         assert_eq!(
-            codex_approval_summary("item/fileChange/requestApproval", &json!({}), &[]).action,
-            "Change files"
+            (unnamed.action.as_str(), unnamed.cwd.as_deref()),
+            ("Change files", Some("/session"))
         );
     }
 }

@@ -316,7 +316,10 @@ Codex keeps a turn's level for the turns after it (and in the thread, for
 `--resume`), so `/effort default` sends the level Codex picks itself: the
 `model_reasoning_effort` of its config, else the model's own default. A
 resumed or forked Codex thread with no level chosen sends that level with its
-first turn too, and is ready once Octet has read it.
+first turn too, and is ready once Octet has read it. Codex keeps a level the
+model refused, too, and its compaction names none, so before `/compact` Octet
+sets the level in force on the thread (`thread/settings/update`) when the
+thread may run at another.
 opencode sets it in the open session: `--effort` once the session opens,
 after the model and before the first prompt (a level the model does not
 list is dropped with a notice and the session goes on), and `/effort` at
@@ -723,12 +726,14 @@ streamed event or a tool's result; for Codex a completed turn): after that,
 such a refusal fails that turn alone. A
 local command such as `/context` does not confirm the model. Claude names the model it was asked for
 before it tries it, so its `model_selected` event comes once Claude has
-answered with that model, not before. When Codex's full model list (the one
-it lists for the picker) does not hold the session's model, Octet says so
+answered with that model, not before. When Codex's full model list, hidden
+models included, does not hold the session's model, Octet says so
 once at connect, naming the model and where it came from (`--model` or
 `/model`, the model Codex resumed a thread on, or Codex's own config default
 when none was given); the model is
-still used, since the list leaves out hidden models.
+still used, since Codex may take a model it does not list. Models Codex marks
+hidden (such as `gpt-5.6-terra`) count as listed but, as in Codex's own
+picker, stay out of the model picker.
 
 `/model` alone, or typing `/model ` (with the space), opens the model picker
 above the prompt box: every provider's models, the current provider's first,

@@ -1291,8 +1291,10 @@ async fn codex_failed_command_is_a_failed_call() {
     stop(&handle, task).await;
 }
 #[tokio::test]
-async fn codex_file_approval_names_the_items_files() {
-    let (handle, mut events, task) = spawn(config());
+async fn codex_file_approval_names_the_items_files_and_the_session_folder() {
+    let c = config();
+    let folder = c.cwd.display().to_string();
+    let (handle, mut events, task) = spawn(c);
     wait_for(&mut events, |e| matches!(e, Event::ModeChanged(_))).await;
     handle
         .send(Command::Prompt(scenario::FILE_APPROVAL.into()))
@@ -1304,6 +1306,8 @@ async fn codex_file_approval_names_the_items_files() {
     };
     assert_eq!(summary.action, "Edit 2 files");
     assert_eq!(summary.files, ["a.rs", "b.rs"]);
+    // The request names no folder: Codex edits in the session's, as Claude does.
+    assert_eq!(summary.cwd.as_deref(), Some(folder.as_str()));
     handle.send(Command::Answer { id, allow: false }).unwrap();
     stop(&handle, task).await;
 }
@@ -1380,6 +1384,153 @@ async fn codex_compaction_that_fails_to_start_is_not_compacted() {
         "{notices:?}"
     );
     stop(&handle, task).await;
+}
+/// The outcome of the turn running now, with its errors and notices.
+async fn turn_outcome(events: &mut mpsc::Receiver<Event>) -> (Outcome, Vec<String>, Vec<String>) {
+    let (mut errors, mut notices) = (Vec::new(), Vec::new());
+    loop {
+        match next(events).await {
+            Event::Notice(n) => notices.push(n),
+            Event::Error(e) => errors.push(e),
+            Event::Finished { outcome } => return (outcome, errors, notices),
+            _ => {}
+        }
+    }
+}
+#[tokio::test]
+async fn codex_compaction_after_a_refused_effort_runs_at_the_level_in_force() {
+    // Codex keeps a turn's effort on the thread even when the model refuses
+    // it, and a compaction names no effort: the level set since must reach
+    // the thread before it compacts.
+    let (handle, mut events, task) = spawn(config());
+    wait_for(&mut events, |e| matches!(e, Event::Ready { .. })).await;
+    for level in [scenario::CODEX_REFUSED_EFFORT, "low"] {
+        handle.send(Command::SetEffort(Some(level.into()))).unwrap();
+        wait_for(
+            &mut events,
+            |e| matches!(e, Event::Notice(n) if n.starts_with("Reasoning effort")),
+        )
+        .await;
+        if level == scenario::CODEX_REFUSED_EFFORT {
+            handle.send(Command::Prompt("hello".into())).unwrap();
+            let (outcome, errors, _) = turn_outcome(&mut events).await;
+            assert_eq!(outcome, Outcome::Failed, "{errors:?}");
+        }
+    }
+    handle.send(Command::Compact).unwrap();
+    let (outcome, errors, notices) = turn_outcome(&mut events).await;
+    assert_eq!(outcome, Outcome::Completed, "{errors:?}");
+    assert!(
+        notices.iter().any(|n| n == "Context compacted"),
+        "{notices:?}"
+    );
+    stop(&handle, task).await;
+}
+#[tokio::test]
+async fn codex_a_refused_effort_update_is_noted_and_leaves_the_level_unknown() {
+    // A Codex without `thread/settings/update` refuses it: the compaction
+    // still goes, at the thread's level, and the next turn names the level.
+    let dir = octet_testkit::TempDir::new("octet-live-codex-refuse-settings");
+    std::fs::create_dir_all(dir.path()).unwrap();
+    std::fs::write(dir.path().join("config-effort"), "high").unwrap();
+    let mut c = config();
+    c.cwd = dir.path().to_path_buf();
+    c.model = Some(scenario::REFUSE_SETTINGS.into());
+    let (handle, mut events, task) = spawn(c);
+    wait_for(
+        &mut events,
+        |e| matches!(e, Event::Models(m) if m.len() == 2),
+    )
+    .await;
+    handle
+        .send(Command::SetEffort(Some(
+            scenario::CODEX_REFUSED_EFFORT.into(),
+        )))
+        .unwrap();
+    wait_for(
+        &mut events,
+        |e| matches!(e, Event::Notice(n) if n.starts_with("Reasoning effort")),
+    )
+    .await;
+    handle.send(Command::Prompt("hello".into())).unwrap();
+    assert_eq!(turn_outcome(&mut events).await.0, Outcome::Failed);
+    handle.send(Command::SetEffort(None)).unwrap();
+    wait_for(
+        &mut events,
+        |e| matches!(e, Event::Notice(n) if n.starts_with("Reasoning effort")),
+    )
+    .await;
+    handle.send(Command::Compact).unwrap();
+    let (outcome, errors, notices) = turn_outcome(&mut events).await;
+    assert_eq!(outcome, Outcome::Failed, "{errors:?}");
+    assert!(
+        notices.iter().any(|n| n
+            == "Codex did not set reasoning effort high for the compaction \
+                (method not found); it runs at the thread's level"),
+        "{notices:?}"
+    );
+    // The thread's level is unknown again, so the next turn names the default.
+    assert_eq!(codex_turn_effort(&handle, &mut events, None).await, "high");
+    stop(&handle, task).await;
+}
+#[tokio::test]
+async fn codex_a_compaction_cancelled_while_its_effort_is_set_never_starts() {
+    // The fake holds its settings reply until `settings-go` is in the
+    // workspace, so the cancel lands first whatever the load.
+    let workspace = octet_testkit::TempDir::new("octet-live-codex-settings-hold");
+    std::fs::create_dir_all(workspace.path()).unwrap();
+    std::fs::write(workspace.path().join("settings-hold"), "").unwrap();
+    let (dir, script) = logged("octet-live-codex-settings-hold-vendor");
+    let mut c = config();
+    c.binary = script;
+    c.cwd = workspace.path().to_path_buf();
+    let (handle, mut events, task) = spawn(c);
+    wait_for(&mut events, |e| matches!(e, Event::Ready { .. })).await;
+    handle.send(Command::SetEffort(Some("low".into()))).unwrap();
+    wait_for(
+        &mut events,
+        |e| matches!(e, Event::Notice(n) if n.starts_with("Reasoning effort")),
+    )
+    .await;
+    handle.send(Command::Compact).unwrap();
+    wait_for(&mut events, |e| matches!(e, Event::Started)).await;
+    handle.interrupt();
+    // The driver takes a cancel before any command, so once this command's
+    // notice is out the turn is stopping.
+    handle.send(Command::DescribeEffort).unwrap();
+    wait_for(
+        &mut events,
+        |e| matches!(e, Event::Notice(n) if n.starts_with("Reasoning effort")),
+    )
+    .await;
+    std::fs::write(workspace.path().join("settings-go"), "").unwrap();
+    let (outcome, errors, notices) = turn_outcome(&mut events).await;
+    assert_eq!(outcome, Outcome::Interrupted, "{errors:?}");
+    assert!(
+        !notices.iter().any(|n| n.contains("compacted")),
+        "{notices:?}"
+    );
+    stop(&handle, task).await;
+    let sent = std::fs::read_to_string(dir.path().join("sent.log")).unwrap();
+    assert!(sent.contains("thread/settings/update"), "{sent}");
+    assert!(!sent.contains("thread/compact/start"), "{sent}");
+}
+#[tokio::test]
+async fn codex_a_compaction_at_the_threads_level_sends_no_settings_update() {
+    let (dir, script) = logged("octet-live-codex-no-settings");
+    let mut c = config();
+    c.binary = script;
+    c.effort = Some("high".into());
+    let (handle, mut events, task) = spawn(c);
+    wait_for(&mut events, |e| matches!(e, Event::Ready { .. })).await;
+    handle.send(Command::Prompt("hello".into())).unwrap();
+    assert_eq!(turn_outcome(&mut events).await.0, Outcome::Completed);
+    handle.send(Command::Compact).unwrap();
+    assert_eq!(turn_outcome(&mut events).await.0, Outcome::Completed);
+    stop(&handle, task).await;
+    let sent = std::fs::read_to_string(dir.path().join("sent.log")).unwrap();
+    assert!(sent.contains("thread/compact/start"), "{sent}");
+    assert!(!sent.contains("thread/settings/update"), "{sent}");
 }
 #[tokio::test]
 async fn claude_fork_passes_fork_session() {
@@ -8235,6 +8386,37 @@ async fn codex_a_resumed_threads_model_its_catalog_does_not_list_is_noted_as_the
             && !unlisted[0].contains("config"),
         "{unlisted:?}"
     );
+}
+
+#[tokio::test]
+async fn codex_a_hidden_model_counts_as_listed_but_stays_out_of_the_picker() {
+    // Codex's picker leaves out models that work (`gpt-5.6-terra`); its
+    // list names them when asked for hidden ones too.
+    let mut c = config();
+    c.model = Some(scenario::CODEX_HIDDEN_MODEL.into());
+    let (handle, mut events, task) = spawn(c);
+    let (mut notices, mut pages) = (Vec::new(), Vec::new());
+    loop {
+        match next(&mut events).await {
+            Event::Notice(notice) => notices.push(notice),
+            // Both pages are in: the turn after them shows no new notice.
+            Event::Models(models) => {
+                pages.push(models);
+                if pages.len() == 2 {
+                    handle.send(Command::Prompt("hello".into())).unwrap();
+                }
+            }
+            Event::Finished { .. } => break,
+            _ => {}
+        }
+    }
+    stop(&handle, task).await;
+    assert!(
+        !notices.iter().any(|n| n.contains("model list")),
+        "a hidden model: {notices:?}"
+    );
+    let shown: Vec<&str> = pages[1].iter().map(|m| m.selection.as_str()).collect();
+    assert_eq!(shown, ["fixture", "other-full-id"]);
 }
 
 #[tokio::test]
