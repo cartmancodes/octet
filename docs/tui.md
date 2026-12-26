@@ -84,6 +84,14 @@ octet --rpc                                              # JSON-line commands on
   `{"type":"answer","id":N,"allow":true|false}`, `{"type":"interrupt"}`,
   `{"type":"mode","mode":"auto"}`, `{"type":"effort","level":"high"}` (or
   `null` for the vendor default), `{"type":"compact"}` and `{"type":"quit"}`.
+  `{"type":"effort"}` with no `level` is a question, like `/effort` alone: a
+  `notice` names the reasoning effort in force and the levels on offer, and
+  nothing changes (only `"level":null` resets it to the vendor default).
+  Claude takes its reasoning effort at launch and `--rpc` cannot reconnect,
+  so there `effort` with a level, or with `null`, is refused with an `error`
+  line (`Claude takes reasoning effort at launch: start octet with --effort
+  LEVEL`) and nothing is queued; the question still works. The offline demo
+  answers any `effort` with a `notice` that it has no reasoning effort.
   `compact` runs the same compaction as `/compact`, as a turn of its own
   (journaled as the prompt `/compact`); a completed one ends with the event
   `{"type":"notice","data":"Context compacted"}` before `finished`. A
@@ -322,7 +330,8 @@ list is dropped with a notice and the session goes on), and `/effort` at once,
 refusing a level the model does not list and naming the ones it does ("This
 Antigravity model takes no thinking level" for a model with none);
 `/effort default` goes back to the level the model opened at.
-Claude takes it at launch, so a change reconnects to the same session. The
+Claude takes it at launch, so a change reconnects to the same session (in
+`--rpc` there is no reconnect: start with `--effort`). The
 level carries across `/model`, `/new` and `/reconnect`.
 `/effort` alone names the level in force and the levels on offer. On opencode
 and Antigravity that is what the vendor reported for the current model

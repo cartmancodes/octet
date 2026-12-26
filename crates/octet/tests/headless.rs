@@ -455,6 +455,116 @@ fn rpc_refuses_to_compact_where_the_provider_cannot() {
     assert_eq!(code, 0, "{stderr}");
 }
 
+/// Sends one `effort` command and returns the line that answers it: the
+/// first notice or error that speaks of effort.
+fn effort_reply(rpc: &mut Rpc, command: &Value) -> Value {
+    rpc.send(command);
+    rpc.until(|e| {
+        matches!(e["type"].as_str(), Some("notice" | "error"))
+            && e["data"]
+                .as_str()
+                .is_some_and(|text| text.contains("ffort"))
+    })
+}
+
+#[test]
+fn rpc_effort_without_a_level_asks_and_never_changes_it() {
+    // Every provider that takes effort live, and Claude, which takes it at
+    // launch: the question names the level in force, whatever it is.
+    for engine in ["codex", "opencode", "antigravity"] {
+        let mut rpc = Rpc::start_with(&["--engine", engine, "--rpc"]);
+        rpc.until(|e| e["type"] == "ready");
+        let set = effort_reply(&mut rpc, &json!({"type":"effort","level":"high"}));
+        assert_eq!(set["type"], "notice", "{engine}: {set}");
+        for _ in 0..2 {
+            let asked = effort_reply(&mut rpc, &json!({"type":"effort"}));
+            let text = asked["data"].as_str().unwrap();
+            assert!(
+                asked["type"] == "notice" && text.starts_with("Reasoning effort: high"),
+                "{engine}: the question changed or lost the level: {asked}"
+            );
+            assert!(!text.contains("from now on"), "{engine}: {asked}");
+        }
+        // An explicit null is still the vendor default.
+        let reset = effort_reply(&mut rpc, &json!({"type":"effort","level":null}));
+        assert_eq!(
+            reset["data"], "Reasoning effort: vendor default (from now on)",
+            "{engine}"
+        );
+        let asked = effort_reply(&mut rpc, &json!({"type":"effort"}));
+        let text = asked["data"].as_str().unwrap();
+        // The vendor may name the level it defaults to ("high, the model's
+        // default"), so only the word "default" is looked for.
+        assert!(
+            text.starts_with("Reasoning effort: ") && text.contains("default"),
+            "{engine}: {asked}"
+        );
+        rpc.send(&json!({"type":"quit"}));
+        assert_eq!(rpc.exit_code(), 0, "{engine}");
+    }
+}
+
+#[test]
+fn rpc_effort_is_asked_but_not_set_where_the_provider_takes_it_at_launch() {
+    let mut rpc = Rpc::start_with(&["--engine", "claude", "--effort", "low", "--rpc"]);
+    rpc.until(|e| e["type"] == "ready");
+    let asked = effort_reply(&mut rpc, &json!({"type":"effort"}));
+    assert_eq!(asked["type"], "notice", "{asked}");
+    assert!(
+        asked["data"]
+            .as_str()
+            .unwrap()
+            .starts_with("Reasoning effort: low."),
+        "{asked}"
+    );
+    // A level, or null, cannot be set once the session runs: an error, and
+    // nothing is queued or said about a reconnect.
+    for level in [json!("high"), Value::Null] {
+        let refused = effort_reply(&mut rpc, &json!({"type":"effort","level":level}));
+        assert_eq!(
+            refused,
+            json!({
+                "type":"error",
+                "data":"Claude takes reasoning effort at launch: start octet with --effort LEVEL"
+            })
+        );
+    }
+    // The level in force is the one it started with, and a prompt still runs.
+    let asked = effort_reply(&mut rpc, &json!({"type":"effort"}));
+    assert!(
+        asked["data"]
+            .as_str()
+            .unwrap()
+            .starts_with("Reasoning effort: low."),
+        "{asked}"
+    );
+    rpc.send(&json!({"type":"prompt","text":"hello"}));
+    rpc.until(|e| e == &json!({"type":"text","data":octet_testkit::scenario::CLAUDE_REPLY}));
+    rpc.until(|e| e["type"] == "finished");
+    rpc.send(&json!({"type":"quit"}));
+    assert_eq!(rpc.exit_code(), 0);
+}
+
+#[test]
+fn rpc_effort_on_the_offline_demo_says_it_has_none() {
+    let mut rpc = Rpc::start_with(&["--engine", "demo", "--rpc"]);
+    rpc.until(|e| e["type"] == "ready");
+    for command in [
+        json!({"type":"effort"}),
+        json!({"type":"effort","level":"high"}),
+        json!({"type":"effort","level":null}),
+    ] {
+        let reply = effort_reply(&mut rpc, &command);
+        assert_eq!(
+            reply,
+            json!({"type":"notice","data":"The offline demo has no reasoning effort"}),
+            "{command}"
+        );
+    }
+    rpc.send(&json!({"type":"quit"}));
+    assert_eq!(rpc.exit_code(), 0);
+}
+
 #[test]
 fn rpc_quits_on_eof() {
     let rpc = Rpc::start();
