@@ -548,8 +548,9 @@ impl Seen {
 
 /// What a permission request asks to do, when it is something a scenario
 /// asked for: the fixture write (in this workspace), `echo fixture`, a
-/// write of `gate.txt`, or `touch` of `gate-sub.txt` alone (the subagent's
-/// command, by any path).
+/// write of `gate.txt`, or `touch` of `gate-sub.txt` in a chain of `&&` that
+/// has only `cd` and read-only looks besides (the subagent's command, by any
+/// path; see [`touches_sub_file`]).
 fn target(call: &Value, cwd: &Path) -> Option<&'static str> {
     let input = &call["rawInput"];
     let command = input["CommandLine"]
@@ -582,24 +583,48 @@ fn target(call: &Value, cwd: &Path) -> Option<&'static str> {
     }
 }
 
-/// Whether `command` is `touch` of [`SUB_FILE`] in the workspace `cwd`, and
-/// nothing else: a relative path is taken from the request's folder `dir`
-/// (the workspace when it names none), an absolute one as it is.
+/// Whether `command` is a chain of simple commands joined only by `&&` that
+/// asks for `touch` of [`SUB_FILE`] in the workspace `cwd`: exactly one
+/// `touch FILE`, with FILE in the workspace once the `cd DIR` segments before
+/// it are followed, and no other segment but `cd DIR` or a read-only look
+/// (`ls` or `pwd`, with plain arguments). A relative path is taken from the
+/// request's folder `dir` (the workspace when it names none), FILE from the
+/// folder the `cd`s lead to, an absolute one as it is. The chain has no other
+/// shell syntax at all: no `;`, `|`, `||`, `&`, redirect, `$`, quote,
+/// backtick, parenthesis, glob or line break, so nothing else can run.
 fn touches_sub_file(command: &str, dir: Option<&str>, cwd: &Path) -> bool {
-    let words: Vec<&str> = command.split_whitespace().collect();
-    let ["touch", file] = words[..] else {
-        return false;
-    };
-    let file = Path::new(file);
-    if file.file_name().is_none_or(|name| name != SUB_FILE) {
+    /// Characters that are shell syntax, or make a word more than a path.
+    const SYNTAX: &str = ";|&<>$`()\\\"'*?[]{}!#~";
+    // `&&` is the one use of `&`; whatever is left, in every segment, must be
+    // plain words.
+    if command
+        .replace("&&", " ")
+        .chars()
+        .any(|c| c.is_control() || SYNTAX.contains(c))
+    {
         return false;
     }
-    let path = dir.map_or(cwd, Path::new).join(file);
-    path.parent().is_some_and(|folder| {
-        matches!(
-            (fs::canonicalize(folder), fs::canonicalize(cwd)),
-            (Ok(folder), Ok(cwd)) if folder == cwd
-        )
+    let mut folder = dir.map_or(cwd, Path::new).to_path_buf();
+    let mut touched: Option<PathBuf> = None;
+    // Split at every `&&`, spaced or not, so one can never sit inside a word.
+    for segment in command.split("&&") {
+        let words: Vec<&str> = segment.split_whitespace().collect();
+        match words[..] {
+            ["cd", to] => folder = folder.join(to),
+            ["touch", file] if touched.is_none() => touched = Some(folder.join(file)),
+            // A read-only look: any arguments are plain words here.
+            ["ls" | "pwd", ..] => {}
+            _ => return false,
+        }
+    }
+    touched.is_some_and(|path| {
+        path.file_name().is_some_and(|name| name == SUB_FILE)
+            && path.parent().is_some_and(|folder| {
+                matches!(
+                    (fs::canonicalize(folder), fs::canonicalize(cwd)),
+                    (Ok(folder), Ok(cwd)) if folder == cwd
+                )
+            })
     })
 }
 
@@ -1685,6 +1710,170 @@ mod tests {
             ("touch gate-sub.txt; rm -rf /", None),
         ] {
             assert_eq!(target(&touch(line, dir), &cwd), None, "{line} {dir:?}");
+        }
+    }
+
+    /// A temporary folder with the gate's workspace `w` and another, `x`.
+    fn two_folders(name: &str) -> (octet_testkit::TempDir, PathBuf, PathBuf) {
+        let root = octet_testkit::TempDir::new(name);
+        let (cwd, elsewhere) = (root.path().join("w"), root.path().join("x"));
+        for dir in [&cwd, &elsewhere] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        (root, cwd, elsewhere)
+    }
+
+    /// A permission request to run `line`, in the folder `dir` if given.
+    fn execute_call(line: &str, dir: Option<&Path>) -> Value {
+        let mut input = json!({"CommandLine": line});
+        if let Some(dir) = dir {
+            input["Cwd"] = json!(dir);
+        }
+        json!({"kind": "execute", "title": line, "rawInput": input})
+    }
+
+    #[test]
+    fn the_subagents_chained_touch_is_a_target_when_the_file_lands_in_the_workspace() {
+        let (_root, cwd, elsewhere) = two_folders("octet-gate-sub-chain");
+        let (w, x) = (cwd.display(), elsewhere.display());
+        let accepted = [
+            // The form the model asked for in the real runs.
+            (format!("cd {w} && touch gate-sub.txt"), None),
+            (format!("cd {w} && touch ./gate-sub.txt"), None),
+            (
+                format!("cd {w} && touch gate-sub.txt"),
+                Some(elsewhere.as_path()),
+            ),
+            // A relative folder is taken from the request's folder.
+            ("cd . && touch gate-sub.txt".to_owned(), Some(cwd.as_path())),
+            (
+                "cd ../w && touch gate-sub.txt".to_owned(),
+                Some(elsewhere.as_path()),
+            ),
+            // The file is resolved against the folder it names.
+            (format!("cd {x} && touch ../w/gate-sub.txt"), None),
+            // A chain of `&&`: `cd` segments before the touch are followed,
+            // and a read-only look (`ls`, `pwd`) may come before or after.
+            // The third is the request the model made in a real run.
+            ("touch gate-sub.txt && ls -l gate-sub.txt".to_owned(), None),
+            (format!("cd {w} && touch gate-sub.txt && ls"), None),
+            (format!("cd {w} && cd {w} && touch gate-sub.txt"), None),
+            (
+                format!("cd {x} && cd ../w && touch gate-sub.txt && pwd"),
+                None,
+            ),
+            (
+                "ls && pwd && touch gate-sub.txt && ls -la .".to_owned(),
+                None,
+            ),
+            (
+                format!("cd {w} && touch gate-sub.txt && ls -l {w}/gate-sub.txt"),
+                None,
+            ),
+            // The same chains with no spaces round `&&` are judged alike.
+            (format!("cd {w}&&touch gate-sub.txt"), None),
+            ("touch gate-sub.txt&&ls -l gate-sub.txt".to_owned(), None),
+            (format!("cd {w}&&touch gate-sub.txt&&pwd"), None),
+        ];
+        for (line, dir) in &accepted {
+            assert_eq!(
+                target(&execute_call(line, *dir), &cwd),
+                Some(SUB_FILE),
+                "{line} {dir:?}"
+            );
+        }
+        // The real request carried the command as its title alone.
+        let titled = json!({"kind": "execute", "title": format!("cd {w} && touch gate-sub.txt")});
+        assert_eq!(target(&titled, &cwd), Some(SUB_FILE));
+    }
+
+    #[test]
+    fn the_subagents_chained_touch_is_refused_for_anything_else() {
+        let (_root, cwd, elsewhere) = two_folders("octet-gate-sub-chain-refused");
+        let (w, x) = (cwd.display(), elsewhere.display());
+        let refused = [
+            // The chain's rules: one touch, any other segment a `cd` or a
+            // read-only look, and the file in the workspace after the `cd`s.
+            ("touch gate-sub.txt && rm x".to_owned(), None),
+            ("touch gate-sub.txt && cat gate-sub.txt".to_owned(), None),
+            ("touch gate-sub.txt && touch gate-sub.txt".to_owned(), None),
+            (
+                "ls && rm gate-sub.txt && touch gate-sub.txt".to_owned(),
+                None,
+            ),
+            (format!("cd {x} && touch gate-sub.txt && ls"), None),
+            (
+                format!("cd {w} && cd {x} && touch gate-sub.txt && ls"),
+                None,
+            ),
+            ("touch gate-sub.txt && ls ; rm x".to_owned(), None),
+            ("touch gate-sub.txt; ls".to_owned(), None),
+            ("touch gate-sub.txt && ls | cat".to_owned(), None),
+            ("touch gate-sub.txt && ls || rm x".to_owned(), None),
+            ("touch gate-sub.txt && ls &".to_owned(), None),
+            ("touch gate-sub.txt && ls & rm x".to_owned(), None),
+            ("touch gate-sub.txt && ls > out".to_owned(), None),
+            ("touch gate-sub.txt && ls >out".to_owned(), None),
+            ("touch gate-sub.txt && ls < in".to_owned(), None),
+            ("touch gate-sub.txt && ls $HOME".to_owned(), None),
+            ("touch gate-sub.txt && ls `rm x`".to_owned(), None),
+            ("touch gate-sub.txt && ls $(rm x)".to_owned(), None),
+            ("touch gate-sub.txt && (ls)".to_owned(), None),
+            ("touch gate-sub.txt && ls 'x'".to_owned(), None),
+            ("touch gate-sub.txt && ls \"x\"".to_owned(), None),
+            ("touch gate-sub.txt && ls *".to_owned(), None),
+            ("touch gate-sub.txt && ls x\\ y".to_owned(), None),
+            ("touch gate-sub.txt &&\nrm x".to_owned(), None),
+            ("touch gate-sub.txt &&\nls".to_owned(), None),
+            ("touch gate-sub.txt\nls".to_owned(), None),
+            ("touch gate-sub.txt && ls\r".to_owned(), None),
+            ("&& touch gate-sub.txt".to_owned(), None),
+            ("touch gate-sub.txt &&".to_owned(), None),
+            ("touch gate-sub.txt && && ls".to_owned(), None),
+            ("touch gate-sub.txt &&& ls".to_owned(), None),
+            // An `&&` inside a word is still a second command.
+            ("touch gate-sub.txt && ls x&&rm -rf /".to_owned(), None),
+            ("ls&&x && touch gate-sub.txt".to_owned(), None),
+            ("touch gate-sub.txt && ls -l&&rm".to_owned(), None),
+            ("touch gate-sub.txt&&rm x".to_owned(), None),
+            ("ls && pwd".to_owned(), None),
+            // Another folder, or the file landing in one.
+            (format!("cd {x} && touch gate-sub.txt"), None),
+            (format!("cd {w} && touch ../x/gate-sub.txt"), None),
+            (format!("cd {w}/missing && touch gate-sub.txt"), None),
+            (
+                "cd ../x && touch gate-sub.txt".to_owned(),
+                Some(cwd.as_path()),
+            ),
+            // Another file, another command.
+            (format!("cd {w} && touch other.txt"), None),
+            (format!("cd {w} && rm gate-sub.txt"), None),
+            (format!("cd {w} && echo gate-sub.txt"), None),
+            (format!("echo {w} && touch gate-sub.txt"), None),
+            // A third command, or any other way to chain.
+            (format!("cd {w} && touch gate-sub.txt && rm -rf /"), None),
+            (
+                format!("cd {w} && touch gate-sub.txt && touch other.txt"),
+                None,
+            ),
+            (format!("cd {w}; touch gate-sub.txt"), None),
+            (format!("cd {w} || touch gate-sub.txt"), None),
+            (format!("cd {w} & touch gate-sub.txt"), None),
+            (format!("cd {w} | touch gate-sub.txt"), None),
+            (format!("cd {w} && touch gate-sub.txt;"), None),
+            (format!("cd {w} && touch gate-sub.txt $(rm -rf /)"), None),
+            (format!("cd {w} && touch gate-sub.txt other.txt"), None),
+            (format!("cd {w} touch gate-sub.txt"), None),
+            ("cd && touch gate-sub.txt".to_owned(), None),
+            (format!("cd {w} gate-sub.txt && touch gate-sub.txt"), None),
+            (format!("cd '{w}' && touch gate-sub.txt"), None),
+        ];
+        for (line, dir) in &refused {
+            assert_eq!(
+                target(&execute_call(line, *dir), &cwd),
+                None,
+                "{line} {dir:?}"
+            );
         }
     }
 
