@@ -217,11 +217,9 @@ async fn drive_print(
 /// the end of stdin if every turn completed, and 1 otherwise or if the
 /// vendor stops.
 pub(crate) async fn rpc(config: Config, directory: PathBuf) -> Result<i32, String> {
-    // The offline demo has no context: `compact` is refused before it
-    // would queue as a turn that never starts.
-    let compacts = config.engine != octet_core::Engine::DEMO;
+    let engine = config.engine;
     let (mut session, mut signals) = open_headless(config, directory).await?;
-    let result = drive_rpc(&mut session, &mut signals, compacts).await;
+    let result = drive_rpc(&mut session, &mut signals, engine).await;
     session.shutdown().await;
     result
 }
@@ -229,7 +227,7 @@ pub(crate) async fn rpc(config: Config, directory: PathBuf) -> Result<i32, Strin
 async fn drive_rpc(
     session: &mut Session,
     signals: &mut Signals,
-    compacts: bool,
+    engine: octet_core::Engine,
 ) -> Result<i32, String> {
     let mut requests = read_lines(BufReader::new(stdin_on_a_thread()));
     let mut state = RpcState::default();
@@ -248,7 +246,7 @@ async fn drive_rpc(
             _ = signals.terminate.recv() => Step::End(TERMINATED),
             line = requests.recv(), if !state.input_closed => {
                 if let Some(line) = line {
-                    state.request(session, compacts, line, &mut out)
+                    state.request(session, engine, line, &mut out)
                 } else {
                     state.input_closed = true;
                     for id in std::mem::take(&mut state.approvals) {
@@ -287,6 +285,21 @@ const RPC_BATCH: usize = 64;
 
 /// Why RPC refuses `compact` on the offline demo.
 const NO_COMPACT: &str = "The offline demo has no context to compact";
+
+/// Whether `engine`'s reasoning effort is fixed when its CLI starts (Claude):
+/// the interface changes it by reconnecting, which `--rpc` cannot do.
+fn effort_only_at_launch(engine: octet_core::Engine) -> bool {
+    let provider = engine.provider();
+    !provider.effort_live && !provider.offline
+}
+
+/// Why RPC refuses to set the effort where [`effort_only_at_launch`].
+fn effort_at_launch(engine: octet_core::Engine) -> String {
+    format!(
+        "{} takes reasoning effort at launch: start octet with --effort LEVEL",
+        engine.title()
+    )
+}
 
 /// Why a headless run ends when its session stops without saying so.
 const UNFINISHED: &str = "The session ended without finishing the turn; see its journal";
@@ -380,7 +393,7 @@ impl RpcState {
     fn request(
         &mut self,
         session: &Session,
-        compacts: bool,
+        engine: octet_core::Engine,
         line: Result<String, String>,
         out: &mut Vec<u8>,
     ) -> Step {
@@ -392,8 +405,16 @@ impl RpcState {
             Ok(Request::Send(answer @ Command::Answer { .. })) if self.ready => {
                 send_or_report(session, answer, out);
             }
-            Ok(Request::Send(Command::Compact)) if !compacts => {
+            // The offline demo has no context: `compact` is refused before
+            // it would queue as a turn that never starts.
+            Ok(Request::Send(Command::Compact)) if engine == octet_core::Engine::DEMO => {
                 write_event_line(&Event::Error(NO_COMPACT.into()), out);
+            }
+            // A provider that takes effort only at launch cannot change it
+            // in the session, and `--rpc` cannot reconnect. The offline demo
+            // answers for itself that it has none.
+            Ok(Request::Send(Command::SetEffort(_))) if effort_only_at_launch(engine) => {
+                write_event_line(&Event::Error(effort_at_launch(engine)), out);
             }
             Ok(Request::Send(_)) if self.waiting.len() >= RPC_WAITING => {
                 let message = format!("Too many commands waiting ({RPC_WAITING})");

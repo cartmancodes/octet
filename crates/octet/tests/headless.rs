@@ -505,6 +505,47 @@ fn rpc_effort_without_a_level_asks_and_never_changes_it() {
 }
 
 #[test]
+fn rpc_effort_is_asked_but_not_set_where_the_provider_takes_it_at_launch() {
+    let mut rpc = Rpc::start_with(&["--engine", "claude", "--effort", "low", "--rpc"]);
+    rpc.until(|e| e["type"] == "ready");
+    let asked = effort_reply(&mut rpc, &json!({"type":"effort"}));
+    assert_eq!(asked["type"], "notice", "{asked}");
+    assert!(
+        asked["data"]
+            .as_str()
+            .unwrap()
+            .starts_with("Reasoning effort: low."),
+        "{asked}"
+    );
+    // A level, or null, cannot be set once the session runs: an error, and
+    // nothing is queued or said about a reconnect.
+    for level in [json!("high"), Value::Null] {
+        let refused = effort_reply(&mut rpc, &json!({"type":"effort","level":level}));
+        assert_eq!(
+            refused,
+            json!({
+                "type":"error",
+                "data":"Claude takes reasoning effort at launch: start octet with --effort LEVEL"
+            })
+        );
+    }
+    // The level in force is the one it started with, and a prompt still runs.
+    let asked = effort_reply(&mut rpc, &json!({"type":"effort"}));
+    assert!(
+        asked["data"]
+            .as_str()
+            .unwrap()
+            .starts_with("Reasoning effort: low."),
+        "{asked}"
+    );
+    rpc.send(&json!({"type":"prompt","text":"hello"}));
+    rpc.until(|e| e == &json!({"type":"text","data":octet_testkit::scenario::CLAUDE_REPLY}));
+    rpc.until(|e| e["type"] == "finished");
+    rpc.send(&json!({"type":"quit"}));
+    assert_eq!(rpc.exit_code(), 0);
+}
+
+#[test]
 fn rpc_effort_on_the_offline_demo_says_it_has_none() {
     let mut rpc = Rpc::start_with(&["--engine", "demo", "--rpc"]);
     rpc.until(|e| e["type"] == "ready");

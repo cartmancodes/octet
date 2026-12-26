@@ -609,13 +609,15 @@ impl<P: Protocol> Driver<P> {
         Ok(true)
     }
 
-    /// Live where the provider takes effort per turn or by request;
-    /// otherwise the interface reconnects instead of sending this.
+    /// Live where the provider takes effort per turn or by request. Where it
+    /// takes it only at launch, neither the interface (it reconnects instead)
+    /// nor `--rpc` (it refuses the command) sends this; a sender that does
+    /// is told the level did not change.
     async fn set_effort(&mut self, effort: Option<String>) -> Result<(), DriverError> {
         let provider = self.core.config.engine.provider();
         if !provider.effort_live {
             return self.core.emit(Event::Notice(format!(
-                "{} takes reasoning effort at launch; it changes on reconnect",
+                "{} takes reasoning effort at launch: this session's level did not change",
                 provider.title
             )));
         }

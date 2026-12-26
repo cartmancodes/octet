@@ -414,6 +414,30 @@ async fn claude_launches_with_the_mapped_permission_flag() {
     stop(&handle, task).await;
 }
 #[tokio::test]
+async fn claude_told_to_set_effort_says_the_level_did_not_change() {
+    // The interface reconnects and `--rpc` refuses before this is sent, so
+    // the notice must not promise a reconnect to whoever does send it.
+    let mut c = claude();
+    c.effort = Some("low".into());
+    let (handle, mut events, task) = spawn(c);
+    wait_for(&mut events, |e| matches!(e, Event::Ready { .. })).await;
+    handle
+        .send(Command::SetEffort(Some("high".into())))
+        .unwrap();
+    wait_for(&mut events, |e| {
+        matches!(e, Event::Notice(n)
+            if n == "Claude takes reasoning effort at launch: this session's level did not change")
+    })
+    .await;
+    handle.send(Command::DescribeEffort).unwrap();
+    wait_for(
+        &mut events,
+        |e| matches!(e, Event::Notice(n) if n.starts_with("Reasoning effort: low.")),
+    )
+    .await;
+    stop(&handle, task).await;
+}
+#[tokio::test]
 async fn codex_live_switch_applies_to_the_next_turn() {
     let (handle, mut events, task) = spawn(config());
     wait_for(&mut events, |e| matches!(e, Event::ModeChanged(Mode::Ask))).await;
