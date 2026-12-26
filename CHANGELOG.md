@@ -471,7 +471,8 @@ Claude Code and Codex CLIs.
   or a leading `/` ("Model must be a vendor model name of at most 256 bytes:
   no spaces, control characters or leading /"): `/model` keeps the session
   as it is, and `--model` is a usage error (exit 2). A name the vendor does
-  not list still passes.
+  not list still passes. The hub refuses such a model in a phone's request
+  to start a session (`Invalid model`), so the session is never started.
 - A Codex file-change approval named no folder: the dialog and the phone's
   card had no `in …` line, and its summary (`--output json`, `--rpc`) no
   `cwd`. Codex's request names none, so the approval now carries the
