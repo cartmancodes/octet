@@ -382,6 +382,12 @@ pub(crate) fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Par
     if let Some(level) = &effort {
         engine.check_effort(level).map_err(usage)?;
     }
+    if model
+        .as_deref()
+        .is_some_and(|name| !octet_core::model::valid_model(name))
+    {
+        return Err(usage(octet_core::SelectionError::InvalidModel.to_string()));
+    }
     let run = match (print, rpc) {
         (Some(_), true) => return Err(usage("--print and --rpc cannot be combined")),
         (Some(prompt), false) => Run::Print {
@@ -1202,6 +1208,22 @@ mod tests {
         ] {
             assert_eq!(error(list), message, "{list:?}");
         }
+    }
+
+    #[test]
+    fn a_text_that_cannot_be_a_model_id_is_a_usage_error() {
+        // The same rule as `/model`: never a mistyped command, whitespace
+        // or a control character.
+        let message = octet_core::SelectionError::InvalidModel.to_string();
+        for bad in ["/bogus-id", "two words", "bell\u{7}", ""] {
+            assert_eq!(error(&["--model", bad]), message, "{bad:?}");
+        }
+        assert_eq!(
+            args(&["--model", "opencode/glm-5.3-flash-free"])
+                .model
+                .as_deref(),
+            Some("opencode/glm-5.3-flash-free")
+        );
     }
 
     #[test]
