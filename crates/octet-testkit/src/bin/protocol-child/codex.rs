@@ -6,7 +6,12 @@ use octet_testkit::scenario;
 use serde_json::{Value, json};
 use std::{
     io::{self, BufRead},
-    process, thread,
+    process,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
     time::Duration,
 };
 
@@ -29,6 +34,9 @@ struct CodexFixture {
     /// The effort the thread runs at: a turn's `effort` or a settings
     /// update's, kept for the turns and compactions after it.
     effort: Value,
+    /// A settings update is not answered yet: a compaction sent before its
+    /// reply is refused, so a test sees the order Octet sends them in.
+    settings_pending: Arc<AtomicBool>,
 }
 
 pub(crate) fn run() {
@@ -161,11 +169,24 @@ impl CodexFixture {
     }
 
     /// Sets the effort for the thread's next turns, as Codex does.
+    /// The reply comes after a pause, from another thread, so a request sent
+    /// before it can be seen.
     fn update_settings(&mut self, v: &Value) {
+        if self.thread_params["model"] == scenario::REFUSE_SETTINGS {
+            emit(&json!({"id":v["id"],"error":{"code":-32601,"message":"method not found"}}));
+            return;
+        }
         if let Some(effort) = v["params"].get("effort") {
             self.effort = effort.clone();
         }
-        emit(&json!({"id":v["id"],"result":{}}));
+        self.settings_pending.store(true, Ordering::SeqCst);
+        let pending = Arc::clone(&self.settings_pending);
+        let id = v["id"].clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(300));
+            pending.store(false, Ordering::SeqCst);
+            emit(&json!({"id":id,"result":{}}));
+        });
     }
 
     /// Whether the thread runs at the effort the model refuses.
@@ -175,6 +196,12 @@ impl CodexFixture {
 
     /// Codex runs compaction as a turn on the thread, at its effort.
     fn compact(&mut self, v: &Value) {
+        if self.settings_pending.load(Ordering::SeqCst) {
+            emit(
+                &json!({"id":v["id"],"error":{"code":-32600,"message":"compaction sent before the settings reply"}}),
+            );
+            return;
+        }
         if self.thread_params["model"] == scenario::REFUSE_COMPACT {
             emit(&json!({"id":v["id"],"error":{"code":-32600,"message":"compaction refused"}}));
             return;

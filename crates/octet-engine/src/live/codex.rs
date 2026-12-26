@@ -66,8 +66,9 @@ enum Outstanding {
     ConfigRead,
     /// `turn/start` or `thread/compact/start`: an error fails the turn.
     Start,
-    /// `thread/settings/update`, the effort before a compaction.
-    Settings,
+    /// `thread/settings/update`, the effort (kept for a refusal's notice)
+    /// before a compaction, which is sent once Codex has answered it.
+    Settings(String),
     Interrupt,
     /// A steer, kept so a refusal can say which text was lost.
     Steer(String),
@@ -228,26 +229,21 @@ impl Protocol for CodexProtocol {
     /// rejected `turn/start` does. It names no effort and runs at the
     /// thread's, which may not be the one in force: Codex keeps a turn's
     /// level even when the model refused it, and a change waits for the
-    /// next turn. So the level in force goes first, as the thread's.
+    /// next turn. So the level in force goes first, as the thread's, and
+    /// the compaction once Codex has answered: nothing in its protocol says
+    /// it applies a connection's requests in the order sent.
     async fn compact(&mut self, core: &mut Core) -> Result<(), DriverError> {
         let effort = self.effort_to_send(core);
-        if let Some(effort) = effort.filter(|e| self.thread_effort.as_ref() != Some(e)) {
-            let mut params = json!({"threadId": core.session, "effort": effort});
-            if let Some(model) = &core.config.model {
-                params["model"] = json!(model);
+        match effort.filter(|e| self.thread_effort.as_ref() != Some(e)) {
+            Some(effort) => {
+                let params = json!({"threadId": core.session, "effort": effort});
+                self.thread_effort = Some(effort.clone());
+                let kind = Outstanding::Settings(effort);
+                self.request(core, kind, "thread/settings/update", params)
+                    .await
             }
-            self.thread_effort = Some(effort);
-            self.request(
-                core,
-                Outstanding::Settings,
-                "thread/settings/update",
-                params,
-            )
-            .await?;
+            None => self.compact_start(core).await,
         }
-        let params = json!({"threadId": core.session});
-        self.request(core, Outstanding::Start, "thread/compact/start", params)
-            .await
     }
 
     /// Codex applies a mode with the next turn's overrides, so no request
@@ -532,12 +528,26 @@ impl CodexProtocol {
                 }
                 Ok(())
             }
-            Outstanding::Settings => {
-                if v.get("error").is_some() {
-                    // Codex did not take the level; the compaction says how it went.
+            Outstanding::Settings(effort) => {
+                if let Some(error) = v.get("error") {
                     self.thread_effort = None;
+                    core.emit(Event::Notice(format!(
+                        "Codex did not set reasoning effort {effort} for the compaction ({}); \
+                         it runs at the thread's level",
+                        error_text(error)
+                    )))?;
                 }
-                Ok(())
+                // Codex's reply means the level is in place; the compaction
+                // goes either way, and says how it went. A cancel while
+                // waiting ends the turn before anything ran.
+                match core.phase {
+                    Phase::Interrupting => {
+                        self.drop_held_steers(core)?;
+                        core.finish_turn(Outcome::Interrupted, None)
+                    }
+                    Phase::InTurn => self.compact_start(core).await,
+                    _ => Ok(()),
+                }
             }
             Outstanding::Interrupt => match v.get("error") {
                 Some(_) => core.emit(Event::Notice(
@@ -680,6 +690,14 @@ impl CodexProtocol {
             target.extend(extra);
         }
         self.request(core, Outstanding::Start, "turn/start", params)
+            .await
+    }
+
+    /// `thread/compact/start`: an error reply fails the turn as a rejected
+    /// `turn/start` does.
+    async fn compact_start(&mut self, core: &Core) -> Result<(), DriverError> {
+        let params = json!({"threadId": core.session});
+        self.request(core, Outstanding::Start, "thread/compact/start", params)
             .await
     }
 

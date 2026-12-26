@@ -133,6 +133,9 @@ pub const CODEX_UNSUPPORTED_MODEL: &str = "gpt-unsupported-fixture";
 pub const REFUSE_THREAD: &str = "refuse-thread";
 /// Codex `--model`: refuse to start a compaction.
 pub const REFUSE_COMPACT: &str = "refuse-compact";
+/// Codex `--model`: refuse `thread/settings/update`, as a Codex without that
+/// (experimental) method does.
+pub const REFUSE_SETTINGS: &str = "refuse-settings";
 /// Codex `--model`: report a stricter policy than asked for.
 pub const REPORT_STRICTER: &str = "report-stricter";
 /// A model the fake Codex lists only when asked for hidden models too, as

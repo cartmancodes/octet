@@ -1403,6 +1403,92 @@ async fn codex_compaction_after_a_refused_effort_runs_at_the_level_in_force() {
     stop(&handle, task).await;
 }
 #[tokio::test]
+async fn codex_a_refused_effort_update_is_noted_and_leaves_the_level_unknown() {
+    // A Codex without `thread/settings/update` refuses it: the compaction
+    // still goes, at the thread's level, and the next turn names the level.
+    let dir = octet_testkit::TempDir::new("octet-live-codex-refuse-settings");
+    std::fs::create_dir_all(dir.path()).unwrap();
+    std::fs::write(dir.path().join("config-effort"), "high").unwrap();
+    let mut c = config();
+    c.cwd = dir.path().to_path_buf();
+    c.model = Some(scenario::REFUSE_SETTINGS.into());
+    let (handle, mut events, task) = spawn(c);
+    wait_for(
+        &mut events,
+        |e| matches!(e, Event::Models(m) if m.len() == 2),
+    )
+    .await;
+    handle
+        .send(Command::SetEffort(Some(
+            scenario::CODEX_REFUSED_EFFORT.into(),
+        )))
+        .unwrap();
+    wait_for(
+        &mut events,
+        |e| matches!(e, Event::Notice(n) if n.starts_with("Reasoning effort")),
+    )
+    .await;
+    handle.send(Command::Prompt("hello".into())).unwrap();
+    assert_eq!(turn_outcome(&mut events).await.0, Outcome::Failed);
+    handle.send(Command::SetEffort(None)).unwrap();
+    wait_for(
+        &mut events,
+        |e| matches!(e, Event::Notice(n) if n.starts_with("Reasoning effort")),
+    )
+    .await;
+    handle.send(Command::Compact).unwrap();
+    let (outcome, errors, notices) = turn_outcome(&mut events).await;
+    assert_eq!(outcome, Outcome::Failed, "{errors:?}");
+    assert!(
+        notices.iter().any(|n| n
+            == "Codex did not set reasoning effort high for the compaction \
+                (method not found); it runs at the thread's level"),
+        "{notices:?}"
+    );
+    // The thread's level is unknown again, so the next turn names the default.
+    assert_eq!(codex_turn_effort(&handle, &mut events, None).await, "high");
+    stop(&handle, task).await;
+}
+#[tokio::test]
+async fn codex_a_compaction_cancelled_while_its_effort_is_set_never_starts() {
+    let (handle, mut events, task) = spawn(config());
+    wait_for(&mut events, |e| matches!(e, Event::Ready { .. })).await;
+    handle.send(Command::SetEffort(Some("low".into()))).unwrap();
+    wait_for(
+        &mut events,
+        |e| matches!(e, Event::Notice(n) if n.starts_with("Reasoning effort")),
+    )
+    .await;
+    handle.send(Command::Compact).unwrap();
+    wait_for(&mut events, |e| matches!(e, Event::Started)).await;
+    // The fake answers the settings update after 300 ms.
+    handle.interrupt();
+    let (outcome, errors, notices) = turn_outcome(&mut events).await;
+    assert_eq!(outcome, Outcome::Interrupted, "{errors:?}");
+    assert!(
+        !notices.iter().any(|n| n.contains("compacted")),
+        "{notices:?}"
+    );
+    stop(&handle, task).await;
+}
+#[tokio::test]
+async fn codex_a_compaction_at_the_threads_level_sends_no_settings_update() {
+    let (dir, script) = logged("octet-live-codex-no-settings");
+    let mut c = config();
+    c.binary = script;
+    c.effort = Some("high".into());
+    let (handle, mut events, task) = spawn(c);
+    wait_for(&mut events, |e| matches!(e, Event::Ready { .. })).await;
+    handle.send(Command::Prompt("hello".into())).unwrap();
+    assert_eq!(turn_outcome(&mut events).await.0, Outcome::Completed);
+    handle.send(Command::Compact).unwrap();
+    assert_eq!(turn_outcome(&mut events).await.0, Outcome::Completed);
+    stop(&handle, task).await;
+    let sent = std::fs::read_to_string(dir.path().join("sent.log")).unwrap();
+    assert!(sent.contains("thread/compact/start"), "{sent}");
+    assert!(!sent.contains("thread/settings/update"), "{sent}");
+}
+#[tokio::test]
 async fn claude_fork_passes_fork_session() {
     let mut c = claude();
     c.resume = Some("claude-fixture".into());
