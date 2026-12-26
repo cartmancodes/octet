@@ -2,8 +2,11 @@ import { fireEvent, render, screen } from "@testing-library/react-native";
 import { StyleSheet } from "react-native";
 
 import { EMPTY_TRANSCRIPT, applyAll, type Entry } from "../model/transcript";
+import { TEXT_SIZES } from "../persist";
 import type { KnownJournalEvent } from "../protocol";
+import { firstClippedPlace, textViewLooks } from "../testing/textBox";
 import { dark, light, type Theme } from "../theme";
+import { TranscriptHeader } from "./TranscriptHeader";
 import { TranscriptRow } from "./TranscriptRow";
 
 const noop = () => undefined;
@@ -138,5 +141,49 @@ describe("a tools row", () => {
   it("says nothing of the kind when it holds every call", async () => {
     await render(<TranscriptRow entry={{ ...entry, more: 0 }} open={false} onToggle={noop} />);
     expect(screen.queryByText(/more calls on the Mac/)).toBeNull();
+  });
+});
+
+describe("a transcript row's last line", () => {
+  const story = "Fix the hub ".repeat(200);
+  const detail = Array.from({ length: 30 }, (_, k) => `line ${k} of the output, long enough to wrap on a phone`).join("\n");
+  const calls = (phase: "done" | "failed") => [
+    { id: "1", name: "Bash", target: "cargo test --workspace --all-targets", phase, detail },
+    { id: "2", name: "Edit", target: "/w/crates/octet/src/main.rs", phase: "done" as const, detail },
+  ];
+  const rows: [string, Entry, boolean][] = [
+    ["a prompt", { kind: "user", key: "1", text: story }, false],
+    ["a reply", { kind: "reply", key: "1", text: story, done: true }, false],
+    ["a note", { kind: "note", key: "1", text: story }, false],
+    ["an error", { kind: "error", key: "1", text: story }, false],
+    ["a failed tool run, folded", { kind: "tools", key: "1", calls: calls("failed"), over: false, more: 3 }, false],
+    ["a tool run, unfolded", { kind: "tools", key: "1", calls: calls("done"), over: false, more: 3 }, true],
+  ];
+
+  it.each(rows)("is drawn whole wherever the list puts %s, in every text view", async (_, entry, open) => {
+    for (const size of TEXT_SIZES) {
+      const view = await render(<TranscriptRow entry={entry} open={open} onToggle={noop} size={size} onView={noop} />);
+      const looks = textViewLooks(view.container as never);
+      expect(looks.length).toBeGreaterThan(0);
+      for (const { says, look } of looks) {
+        expect({ says, lineHeight: look.lineHeight }).toEqual({ says, lineHeight: size + 5 });
+        // iOS clips, rather than wraps, a last line its box is a float step too short for.
+        for (const lines of [1, 56]) expect({ says, lines, at: firstClippedPlace(look, lines) }).toEqual({ says, lines, at: null });
+      }
+    }
+  });
+
+  it("is drawn whole in the list's header, wherever it is", async () => {
+    for (const size of TEXT_SIZES) {
+      const view = await render(
+        <TranscriptHeader pose="idle" phase="idle" mode="ask" engineModel={story} workspace="/w/octet" mac={story} size={size} earlier={4} />,
+      );
+      const looks = textViewLooks(view.container as never);
+      expect(looks.length).toBeGreaterThan(1);
+      for (const { says, look } of looks) {
+        expect(look.lineHeight).toBeGreaterThan(0);
+        for (const lines of [1, 56]) expect({ says, lines, at: firstClippedPlace(look, lines) }).toEqual({ says, lines, at: null });
+      }
+    }
   });
 });
