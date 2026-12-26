@@ -2584,7 +2584,7 @@ async fn a_probe_lists_models_and_skills() {
     );
     let listing = probe(c, PROBE_LIMIT).await.unwrap();
     assert!(!listing.models.is_empty());
-    assert_eq!(listing.skills[0].name, "fixture-codex-skill");
+    assert_eq!(listing.skills.unwrap()[0].name, "fixture-codex-skill");
 }
 
 #[tokio::test]
@@ -4288,6 +4288,7 @@ async fn opencode_probe_lists_models_and_skills() {
         listing
             .skills
             .iter()
+            .flatten()
             .any(|s| s.name == scenario::OPENCODE_SKILL),
         "{:?}",
         listing.skills
@@ -4573,7 +4574,8 @@ async fn opencode_probe_settles_for_the_models_when_no_commands_come() {
     let started = tokio::time::Instant::now();
     let listing = probe(config, PROBE_LIMIT).await.unwrap();
     assert_eq!(listing.models.len(), 1);
-    assert!(listing.skills.is_empty());
+    // Not listed, which is not the same as listing none.
+    assert_eq!(listing.skills, None);
     assert!(
         started.elapsed() >= Duration::from_millis(1900),
         "{:?}",
@@ -6035,7 +6037,11 @@ async fn antigravity_probe_lists_models_and_skills() {
     let listing = probe(c, PROBE_LIMIT).await.unwrap();
     assert_eq!(listing.models.len(), 3, "{:?}", listing.models);
     assert!(
-        listing.skills.iter().any(|s| s.name == scenario::AGY_SKILL),
+        listing
+            .skills
+            .iter()
+            .flatten()
+            .any(|s| s.name == scenario::AGY_SKILL),
         "{:?}",
         listing.skills
     );

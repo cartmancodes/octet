@@ -960,7 +960,11 @@ bring, and runs them.
   run (it did not answer within 20 s, say) is named with the reason and
   `/model refresh tries again`, rather than shown as having no skills; one
   whose CLI could not be started at all (not installed) gets no line, as
-  `/model list` already names it.
+  `/model list` already names it. A provider that listed its models but not
+  its skills (opencode's and Antigravity's commands come after their session
+  opens, and a fetch waits 2 s for them) is named the same way: nothing is
+  cached for it, and it is not fetched again until `/model refresh` or the
+  next start of Octet.
 - Enter (or Tab) on a skill puts `/name ` in the prompt, and nothing runs
   until you send it; add arguments first if it takes any. Sending another
   provider's skill switches to that provider (its default model, the

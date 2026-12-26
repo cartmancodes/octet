@@ -1053,6 +1053,36 @@ async fn the_skills_picker_says_nothing_of_a_provider_whose_cli_could_not_start(
     assert!(!shown.contains("opencode:"), "{shown}");
 }
 #[tokio::test]
+async fn the_skills_picker_names_a_provider_that_listed_its_models_but_not_its_skills() {
+    let dir = octet_testkit::TempDir::new("octet-skills-probe-unlisted");
+    std::fs::create_dir_all(dir.path()).unwrap();
+    let mut app = skills_app_attached(dir.path());
+    let vendor = RecordingVendor::default();
+    let unlisted = crate::models::Probed {
+        engine: Engine::OPENCODE,
+        auth: octet_core::Auth::default(),
+        result: Ok(octet_core::Listing {
+            models: vec![octet_core::ModelInfo {
+                selection: "a/b".into(),
+                id: Some("a/b".into()),
+                name: "A B".into(),
+                description: String::new(),
+            }],
+            skills: None,
+        }),
+    };
+    assert!(
+        app.models
+            .probed(unlisted, std::time::SystemTime::now())
+            .is_empty()
+    );
+    let shown = skills_picker(&mut app, &vendor).await;
+    assert!(
+        shown.contains("opencode: skills not listed · /model refresh tries again · it listed"),
+        "{shown}"
+    );
+}
+#[tokio::test]
 async fn a_long_skills_list_keeps_the_line_about_a_provider_whose_skills_are_missing() {
     let dir = octet_testkit::TempDir::new("octet-skills-probe-failed-long");
     std::fs::create_dir_all(dir.path()).unwrap();
@@ -1102,7 +1132,7 @@ async fn a_skills_list_that_lands_after_the_picker_opened_shows_the_next_time() 
         auth: octet_core::Auth::default(),
         result: Ok(octet_core::Listing {
             models: Vec::new(),
-            skills: vec![skill("review", &[], None)],
+            skills: Some(vec![skill("review", &[], None)]),
         }),
     };
     assert!(

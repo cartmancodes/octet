@@ -709,15 +709,17 @@ impl App {
                 // A CLI that could not start at all (not installed) gets no
                 // line: `/model list` names it, and a Mac with one vendor
                 // would see one for each of the others.
-                let error = self
-                    .models
-                    .failed
-                    .get(engine)
-                    .filter(|error| !error.starts_with(octet_core::CANNOT_START))?;
+                let reason = match self.models.failed.get(engine) {
+                    Some(error) if error.starts_with(octet_core::CANNOT_START) => return None,
+                    Some(error) => error.lines().next().unwrap_or_default(),
+                    None if self.models.unlisted.contains(engine) => {
+                        "it listed its models but not its skills"
+                    }
+                    None => return None,
+                };
                 // The way out first: a long reason is cut at the edge.
                 Some(format!(
-                    "{engine}: skills not listed · /model refresh tries again · {}",
-                    error.lines().next().unwrap_or_default()
+                    "{engine}: skills not listed · /model refresh tries again · {reason}"
                 ))
             })
             .collect()
