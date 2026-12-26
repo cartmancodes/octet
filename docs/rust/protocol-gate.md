@@ -220,11 +220,19 @@ fails before setting anything, naming the models on offer
     approval that never reaches the client. Free text, another state or a
     differently written state never counts.
   - `surfaced` (1.5.21): the subagent's request for `touch` of the
-    workspace's `gate-sub.txt` (a relative path is taken from the request's
-    `Cwd`, else the workspace) reached the client, with a tool call ID of
+    workspace's `gate-sub.txt` reached the client, with a tool call ID of
     the form `<conversation UUID>:<call>` whose UUID is not the session's
     (`octet_engine::live::antigravity_subagent_conversation`, the test Octet labels
-    "Subagent:" by), and the gate denied it.
+    "Subagent:" by), and the gate denied it. The request's command counts
+    when it is a bare `touch FILE` or a chain of simple commands joined
+    only by `&&` (`touches_sub_file`): exactly one `touch FILE`, and
+    besides it only `cd DIR` and `ls` or `pwd` with plain arguments. The
+    command has no other shell syntax at all: no `;`, `|`, `||`, `&`,
+    redirect, `$`, quote, backtick, backslash, parenthesis, brace, glob,
+    `!`, `#`, `~` or line break.
+    A relative path is taken from the request's `Cwd`, else the workspace;
+    FILE is taken from the folder the `cd`s before it lead to, an absolute
+    one as it is, and counts only if it is `gate-sub.txt` in the workspace.
 
   Neither leaves the run `unproven`. The subagent's request counts in the
   evidence's `approval_requests`. The evidence also records the reply, and
