@@ -783,7 +783,7 @@ impl CodexProtocol {
                 .and_then(Value::as_str)
                 .unwrap_or_default();
             let files = self.file_changes.get(item).map_or(&[][..], Vec::as_slice);
-            let summary = codex_approval_summary(method, &v["params"], files);
+            let summary = codex_approval_summary(method, &v["params"], files, &core.config.cwd);
             return core.queue_approval(v, detail, summary).await;
         }
         if let Some(reply) = stray(&v) {
@@ -973,11 +973,12 @@ fn change_paths(item: &Value) -> Vec<String> {
         .collect()
 }
 /// What a Codex approval request would do. A file-change request names only its item, so its
-/// `files` come from that item's start.
+/// `files` come from that item's start, and it changes them from the session's folder, `cwd`.
 pub(super) fn codex_approval_summary(
     method: &str,
     params: &Value,
     files: &[String],
+    cwd: &Path,
 ) -> ApprovalSummary {
     if method == "item/fileChange/requestApproval" {
         let mut summary = ApprovalSummary::new(match files.len() {
@@ -986,6 +987,7 @@ pub(super) fn codex_approval_summary(
             n => format!("Edit {n} files"),
         });
         summary.files = files.to_vec();
+        summary.cwd = Some(cwd.display().to_string());
         return summary;
     }
     let mut summary = ApprovalSummary::new("Run a shell command");
@@ -1277,25 +1279,27 @@ mod tests {
     #[test]
     fn approvals_name_the_command_folder_or_files() {
         let params = json!({"command":"cargo test","cwd":"/w","itemId":"c1"});
-        let summary = codex_approval_summary("item/commandExecution/requestApproval", &params, &[]);
+        let session = Path::new("/session");
+        let command = "item/commandExecution/requestApproval";
+        let summary = codex_approval_summary(command, &params, &[], session);
         assert_eq!(summary.action, "Run a shell command");
         assert_eq!(
             (summary.command.as_deref(), summary.cwd.as_deref()),
             (Some("cargo test"), Some("/w"))
         );
         let files = ["a.rs".to_owned(), "b.rs".to_owned()];
-        let summary = codex_approval_summary(
-            "item/fileChange/requestApproval",
-            &json!({"itemId":"f"}),
-            &files,
-        );
+        let change = "item/fileChange/requestApproval";
+        let summary = codex_approval_summary(change, &json!({"itemId":"f"}), &files, session);
         assert_eq!(
             (summary.action.as_str(), summary.files.len()),
             ("Edit 2 files", 2)
         );
+        // A file change names no folder: it is the session's, as for Claude's edits.
+        assert_eq!(summary.cwd.as_deref(), Some("/session"));
+        let unnamed = codex_approval_summary(change, &json!({}), &[], session);
         assert_eq!(
-            codex_approval_summary("item/fileChange/requestApproval", &json!({}), &[]).action,
-            "Change files"
+            (unnamed.action.as_str(), unnamed.cwd.as_deref()),
+            ("Change files", Some("/session"))
         );
     }
 }

@@ -1267,8 +1267,10 @@ async fn codex_failed_command_is_a_failed_call() {
     stop(&handle, task).await;
 }
 #[tokio::test]
-async fn codex_file_approval_names_the_items_files() {
-    let (handle, mut events, task) = spawn(config());
+async fn codex_file_approval_names_the_items_files_and_the_session_folder() {
+    let c = config();
+    let folder = c.cwd.display().to_string();
+    let (handle, mut events, task) = spawn(c);
     wait_for(&mut events, |e| matches!(e, Event::ModeChanged(_))).await;
     handle
         .send(Command::Prompt(scenario::FILE_APPROVAL.into()))
@@ -1280,6 +1282,8 @@ async fn codex_file_approval_names_the_items_files() {
     };
     assert_eq!(summary.action, "Edit 2 files");
     assert_eq!(summary.files, ["a.rs", "b.rs"]);
+    // The request names no folder: Codex edits in the session's, as Claude does.
+    assert_eq!(summary.cwd.as_deref(), Some(folder.as_str()));
     handle.send(Command::Answer { id, allow: false }).unwrap();
     stop(&handle, task).await;
 }
