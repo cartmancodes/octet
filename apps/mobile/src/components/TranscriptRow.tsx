@@ -4,7 +4,7 @@ import { StyleSheet, Text, View } from "react-native";
 import { Markdown } from "../markdown/Markdown";
 import type { Entry } from "../model/transcript";
 import { DEFAULT_SETTINGS, type TextSize } from "../persist";
-import { sizedStyles, transcriptText } from "../sizedStyles";
+import { LAST_LINE_ROOM, sizedStyles, transcriptText } from "../sizedStyles";
 import { rowRole } from "../conversationWords";
 import { spacing, useTheme, type Theme } from "../theme";
 import { ToolRun } from "./ToolRun";
@@ -22,7 +22,8 @@ interface TranscriptRowProps {
 }
 
 function makeStyles(theme: Theme, size: TextSize) {
-  const text = transcriptText(size);
+  // Each text view of a row, its label too, holds its last line whole (`LAST_LINE_ROOM`).
+  const text = { ...transcriptText(size), ...LAST_LINE_ROOM };
   const label = { ...text, fontWeight: "700" as const };
   return StyleSheet.create({
     row: { paddingHorizontal: spacing.lg, paddingVertical: spacing.sm },
