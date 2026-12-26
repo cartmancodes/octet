@@ -535,6 +535,17 @@ been confirmed: Octet gives that hint when opening the session fails with
 error code -32000, or with a message that mentions signing in, logging in or
 authentication.
 
+When the account's quota has run out, Antigravity answers a prompt with a
+one-line notice as its reply ("⚠ Individual quota reached. Please upgrade
+your subscription to increase your limits. Resets in …", seen with 1.5.21)
+and ends the turn as usual; nothing else on the wire marks it. Octet still
+shows the text, and fails the turn with it as the error, so `--print` exits 1
+and `--rpc` sends an `error` before `finished` `failed`. Octet can go only by
+the text, so the rule is narrow: the turn's whole reply must be one short
+paragraph (at most 300 bytes) that starts with `⚠` and says "quota reached",
+with no tool call in the turn. A reply that mentions a quota, or says more,
+is an answer.
+
 Octet starts `agy acp` with a settings folder of its own, `antigravity/review`
 (`antigravity/proceed` for `full-access`) in the journal directory. Its
 `settings.json` is built from your `~/.gemini/antigravity-cli/settings.json`,
