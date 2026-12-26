@@ -1451,7 +1451,16 @@ async fn codex_a_refused_effort_update_is_noted_and_leaves_the_level_unknown() {
 }
 #[tokio::test]
 async fn codex_a_compaction_cancelled_while_its_effort_is_set_never_starts() {
-    let (handle, mut events, task) = spawn(config());
+    // The fake holds its settings reply until `settings-go` is in the
+    // workspace, so the cancel lands first whatever the load.
+    let workspace = octet_testkit::TempDir::new("octet-live-codex-settings-hold");
+    std::fs::create_dir_all(workspace.path()).unwrap();
+    std::fs::write(workspace.path().join("settings-hold"), "").unwrap();
+    let (dir, script) = logged("octet-live-codex-settings-hold-vendor");
+    let mut c = config();
+    c.binary = script;
+    c.cwd = workspace.path().to_path_buf();
+    let (handle, mut events, task) = spawn(c);
     wait_for(&mut events, |e| matches!(e, Event::Ready { .. })).await;
     handle.send(Command::SetEffort(Some("low".into()))).unwrap();
     wait_for(
@@ -1461,8 +1470,16 @@ async fn codex_a_compaction_cancelled_while_its_effort_is_set_never_starts() {
     .await;
     handle.send(Command::Compact).unwrap();
     wait_for(&mut events, |e| matches!(e, Event::Started)).await;
-    // The fake answers the settings update after 300 ms.
     handle.interrupt();
+    // The driver takes a cancel before any command, so once this command's
+    // notice is out the turn is stopping.
+    handle.send(Command::DescribeEffort).unwrap();
+    wait_for(
+        &mut events,
+        |e| matches!(e, Event::Notice(n) if n.starts_with("Reasoning effort")),
+    )
+    .await;
+    std::fs::write(workspace.path().join("settings-go"), "").unwrap();
     let (outcome, errors, notices) = turn_outcome(&mut events).await;
     assert_eq!(outcome, Outcome::Interrupted, "{errors:?}");
     assert!(
@@ -1470,6 +1487,9 @@ async fn codex_a_compaction_cancelled_while_its_effort_is_set_never_starts() {
         "{notices:?}"
     );
     stop(&handle, task).await;
+    let sent = std::fs::read_to_string(dir.path().join("sent.log")).unwrap();
+    assert!(sent.contains("thread/settings/update"), "{sent}");
+    assert!(!sent.contains("thread/compact/start"), "{sent}");
 }
 #[tokio::test]
 async fn codex_a_compaction_at_the_threads_level_sends_no_settings_update() {

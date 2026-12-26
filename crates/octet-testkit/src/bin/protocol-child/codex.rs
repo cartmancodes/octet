@@ -170,7 +170,8 @@ impl CodexFixture {
 
     /// Sets the effort for the thread's next turns, as Codex does.
     /// The reply comes after a pause, from another thread, so a request sent
-    /// before it can be seen.
+    /// before it can be seen. With a `settings-hold` file in the workspace it
+    /// waits instead until a `settings-go` file is there too.
     fn update_settings(&mut self, v: &Value) {
         if self.thread_params["model"] == scenario::REFUSE_SETTINGS {
             emit(&json!({"id":v["id"],"error":{"code":-32601,"message":"method not found"}}));
@@ -182,8 +183,19 @@ impl CodexFixture {
         self.settings_pending.store(true, Ordering::SeqCst);
         let pending = Arc::clone(&self.settings_pending);
         let id = v["id"].clone();
+        let cwd = self.thread_params["cwd"].clone();
+        let hold = workspace_has(&cwd, "settings-hold");
         thread::spawn(move || {
-            thread::sleep(Duration::from_millis(300));
+            if hold {
+                for _ in 0..1000 {
+                    if workspace_has(&cwd, "settings-go") {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
+            } else {
+                thread::sleep(Duration::from_millis(300));
+            }
             pending.store(false, Ordering::SeqCst);
             emit(&json!({"id":id,"result":{}}));
         });
