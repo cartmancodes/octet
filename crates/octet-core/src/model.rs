@@ -53,7 +53,7 @@ impl Selection {
         if !provider.is_vendor() {
             return Err(SelectionError::Demo);
         }
-        if !octet_engine::live::valid_identifier(model) {
+        if !valid_model(model) {
             return Err(SelectionError::InvalidModel);
         }
         Ok(Self {
@@ -103,6 +103,16 @@ impl Selection {
             },
         }
     }
+}
+/// Whether `name` can be a model ID, for `/model` and `--model` alike: a
+/// vendor identifier (not empty, at most 256 bytes, no control characters)
+/// with no whitespace, and not starting with `/`, which is a mistyped
+/// command (`/model /bogus-id`). A name outside the vendor's list passes.
+#[must_use]
+pub fn valid_model(name: &str) -> bool {
+    octet_engine::live::valid_identifier(name)
+        && !name.starts_with('/')
+        && !name.chars().any(char::is_whitespace)
 }
 /// Where `/model`'s name was found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -457,6 +467,39 @@ mod tests {
             assert!(Selection::parse(bad, Engine::CODEX).is_err());
         }
         assert!(Selection::parse("example", Engine::DEMO).is_err());
+    }
+    #[test]
+    fn a_text_that_cannot_be_a_model_id_is_refused() {
+        // A mistyped command, whitespace or a control character is never a
+        // model ID, in any form `/model` takes and on the command line.
+        for bad in [
+            "/bogus-id",
+            "claude /bogus-id",
+            "codex//x",
+            "claude bad\u{7}id",
+        ] {
+            assert_eq!(
+                Selection::parse(bad, Engine::CODEX),
+                Err(SelectionError::InvalidModel),
+                "{bad:?}"
+            );
+            assert_eq!(
+                Selection::resolve(bad, Engine::CODEX, &lists(), crate::Auth::Subscription),
+                Err(SelectionError::InvalidModel),
+                "{bad:?}"
+            );
+        }
+        for bad in ["/bogus-id", "a b", "tab\tid", "", "bell\u{7}"] {
+            assert!(!valid_model(bad), "{bad:?}");
+        }
+        for good in [
+            "gpt-6-astra",
+            "claude-opus-5-5",
+            "opencode/glm-5.3-flash-free",
+            "openai/gpt-5.5",
+        ] {
+            assert!(valid_model(good), "{good:?}");
+        }
     }
     #[test]
     fn same_provider_retains_context_and_custom_binary() {

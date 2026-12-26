@@ -530,8 +530,10 @@ pub struct SkillInfo {
 pub struct Listing {
     /// The model catalog.
     pub models: Vec<ModelInfo>,
-    /// The skills, empty when the CLI listed none.
-    pub skills: Vec<SkillInfo>,
+    /// The skills, empty when the CLI listed none; `None` when it did not
+    /// list them (its commands did not come in time, or its list failed),
+    /// which is not the same as having none.
+    pub skills: Option<Vec<SkillInfo>>,
 }
 
 /// What Octet says when a provider whose mode applies from the next turn,
@@ -1081,6 +1083,10 @@ fn emit(tx: &mpsc::Sender<Event>, event: Event) -> Result<(), DriverError> {
 /// only be refused too.
 pub const NOT_SENT: &str = "Not sent: ";
 
+/// How a session's error starts when its CLI could not be started at all
+/// (not installed, say): `Cannot start opencode: …`.
+pub const CANNOT_START: &str = "Cannot start ";
+
 /// The demo prompt that opens its sample approval dialog.
 pub const APPROVAL_DEMO: &str = "/approval-demo";
 /// Refusal: a turn is already running or the session is not ready.
@@ -1157,19 +1163,19 @@ pub async fn probe(mut config: Config, limit: Duration) -> Result<Listing, Strin
     config.catalog_only = true;
     let (handle, mut events, task) = spawn(config);
     let listed = timeout(limit, async {
-        let (mut ready, mut models, mut skills) = (false, None, Vec::new());
+        let (mut ready, mut models, mut skills) = (false, None, None);
         while let Some(event) = events.recv().await {
             match event {
                 Event::Ready { .. } => ready = true,
                 Event::Models(list) => models = Some(list),
-                Event::Skills(list) => skills = list,
+                Event::Skills(list) => skills = Some(list),
                 Event::Error(error) => return Err(error),
                 _ => {}
             }
             if ready && let Some(models) = models.take() {
                 return Ok(Listing {
                     models,
-                    skills: std::mem::take(&mut skills),
+                    skills: skills.take(),
                 });
             }
         }

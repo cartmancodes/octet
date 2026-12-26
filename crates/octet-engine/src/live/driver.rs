@@ -2,9 +2,9 @@
 //! lives in its own file as a `Protocol`; this loop owns the timers,
 //! approvals and commands, and calls the protocol for the rest.
 use super::{
-    BUSY, CUT_MARK, Channels, Command, Config, DriverError, Engine, Event, FULL_ACCESS_RECONNECTS,
-    HEADROOM, ImageAttachment, Limits, Mode, NO_TURN, NOT_SENT, Outcome, Prepared, TurnGate,
-    deadline_after, launch_env, prepare,
+    BUSY, CANNOT_START, CUT_MARK, Channels, Command, Config, DriverError, Engine, Event,
+    FULL_ACCESS_RECONNECTS, HEADROOM, ImageAttachment, Limits, Mode, NO_TURN, NOT_SENT, Outcome,
+    Prepared, TurnGate, deadline_after, launch_env, prepare,
     protocol::{Core, Phase, Protocol},
     redact::Redactor,
     vendor_process,
@@ -97,7 +97,7 @@ pub(super) async fn run<P: Protocol>(
     let _scratch = Scratch(scratch);
     let command = child_process(&config, P::launch_args(&config), env, env_remove);
     let process = Process::spawn(&command)
-        .map_err(|e| format!("Cannot start {engine}: {e}. Install the CLI and sign in first."))?;
+        .map_err(|e| format!("{CANNOT_START}{engine}: {e}. Install the CLI and sign in first."))?;
     let mut driver = Driver {
         core: Core::new::<P>(config, limits, process, events),
         protocol: P::default(),

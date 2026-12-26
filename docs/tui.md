@@ -674,6 +674,9 @@ Antigravity's slash commands, and thinking levels come from the model
 Use a model name supported by your installed vendor CLI and account. Octet
 passes the name to that CLI; it does not maintain a hard-coded catalog or guarantee
 that every name is available. Vendor errors remain visible in the conversation.
+A text that cannot be a model name is refused before any reconnect, by `/model`
+and by `--model` alike: one that is empty, over 256 bytes, has spaces or control
+characters, or starts with `/` (a mistyped command, as in `/model /bogus-id`).
 
 Model changes require an idle session. Changing models within one provider
 reconnects with the existing vendor session ID. Switching providers starts a new
@@ -976,7 +979,17 @@ bring, and runs them.
 - `/skills` lists the current provider's skills first (as its session
   reported them), then each other provider's, cached per workspace in
   `skills.json` beside `models.json` and fetched with the model lists (also
-  when a workspace has none yet, or they are a day old).
+  when a workspace has none yet, or they are a day old). A list still being
+  fetched shows the next time the picker opens; until then the picker says
+  `opencode: still listing its skills…`. A provider whose fetch failed this
+  run (it did not answer within 20 s, say) is named with the reason and
+  `/model refresh tries again`, rather than shown as having no skills; one
+  whose CLI could not be started at all (not installed) gets no line, as
+  `/model list` already names it. A provider that listed its models but not
+  its skills (opencode's and Antigravity's commands come after their session
+  opens, and a fetch waits 2 s for them) is named the same way: nothing is
+  cached for it, and it is not fetched again until `/model refresh` or the
+  next start of Octet.
 - Enter (or Tab) on a skill puts `/name ` in the prompt, and nothing runs
   until you send it; add arguments first if it takes any. Sending another
   provider's skill switches to that provider (its default model, the

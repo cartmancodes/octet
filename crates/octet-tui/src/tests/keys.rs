@@ -950,6 +950,200 @@ fn skills_app() -> App {
     );
     app
 }
+/// `skills_app` with its model and skill lists kept in `dir`, and probes
+/// allowed in its workspace.
+fn skills_app_attached(dir: &std::path::Path) -> App {
+    let mut app = skills_app();
+    let cwd = app.workspace().to_path_buf();
+    app.models.attach(
+        dir,
+        crate::models::Prober {
+            cwd,
+            binaries: std::collections::HashMap::new(),
+            limit: octet_core::PROBE_LIMIT,
+            plugins: octet_core::Plugins::default(),
+            data_dir: None,
+            trust_workspace: None,
+            auth: octet_core::Auth::default(),
+            claude_unknown: None,
+        },
+    );
+    // Attaching loaded the (empty) cache: Claude's list again.
+    let ws = app.workspace().to_path_buf();
+    app.models.skill_catalogs.set(
+        Engine::CLAUDE,
+        &ws,
+        vec![skill("brainstorming", &[], None)],
+        std::time::SystemTime::now(),
+    );
+    app
+}
+/// The `/skills` picker as drawn, 100 by 40.
+async fn skills_picker(app: &mut App, vendor: &RecordingVendor) -> String {
+    use ratatui::{Terminal, backend::TestBackend};
+    type_keys(app, vendor, "/skills").await;
+    key_action(app, vendor, key(KeyCode::Enter)).await;
+    assert!(app.composer.completion.is_some(), "picker open");
+    let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
+    terminal
+        .draw(|frame| crate::view::draw(frame, app))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let text = (0..40)
+        .map(|y| {
+            (0..100)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    key_action(app, vendor, key(KeyCode::Esc)).await;
+    text
+}
+#[tokio::test]
+async fn the_skills_picker_names_a_provider_whose_skills_could_not_be_listed() {
+    let dir = octet_testkit::TempDir::new("octet-skills-probe-failed");
+    std::fs::create_dir_all(dir.path()).unwrap();
+    let mut app = skills_app_attached(dir.path());
+    let vendor = RecordingVendor::default();
+    // opencode's probe gave up under load, as `octet_core::probe` does past
+    // its time limit: its skills are unknown, not "none".
+    let failed = crate::models::Probed {
+        engine: Engine::OPENCODE,
+        auth: octet_core::Auth::default(),
+        result: Err("opencode did not list its models within 20 s".into()),
+    };
+    assert!(
+        app.models
+            .probed(failed, std::time::SystemTime::now())
+            .is_empty()
+    );
+    let shown = skills_picker(&mut app, &vendor).await;
+    assert!(shown.contains("brainstorming · claude"), "{shown}");
+    assert!(
+        shown.contains("opencode: skills not listed · /model refresh tries again · opencode did"),
+        "{shown}"
+    );
+}
+#[tokio::test]
+async fn the_skills_picker_says_nothing_of_a_provider_whose_cli_could_not_start() {
+    // Not installed: `/model list` says so; the picker adds no line for it.
+    let dir = octet_testkit::TempDir::new("octet-skills-probe-not-installed");
+    std::fs::create_dir_all(dir.path()).unwrap();
+    let mut app = skills_app_attached(dir.path());
+    let vendor = RecordingVendor::default();
+    let failed = crate::models::Probed {
+        engine: Engine::OPENCODE,
+        auth: octet_core::Auth::default(),
+        // The driver's text when the CLI cannot be started.
+        result: Err(
+            "Cannot start opencode: process I/O failed: No such file or directory \
+             (os error 2). Install the CLI and sign in first."
+                .into(),
+        ),
+    };
+    assert!(
+        app.models
+            .probed(failed, std::time::SystemTime::now())
+            .is_empty()
+    );
+    assert!(app.skill_gaps().is_empty(), "{:?}", app.skill_gaps());
+    let shown = skills_picker(&mut app, &vendor).await;
+    assert!(shown.contains("brainstorming · claude"), "{shown}");
+    assert!(!shown.contains("opencode:"), "{shown}");
+}
+#[tokio::test]
+async fn the_skills_picker_names_a_provider_that_listed_its_models_but_not_its_skills() {
+    let dir = octet_testkit::TempDir::new("octet-skills-probe-unlisted");
+    std::fs::create_dir_all(dir.path()).unwrap();
+    let mut app = skills_app_attached(dir.path());
+    let vendor = RecordingVendor::default();
+    let unlisted = crate::models::Probed {
+        engine: Engine::OPENCODE,
+        auth: octet_core::Auth::default(),
+        result: Ok(octet_core::Listing {
+            models: vec![octet_core::ModelInfo {
+                selection: "a/b".into(),
+                id: Some("a/b".into()),
+                name: "A B".into(),
+                description: String::new(),
+            }],
+            skills: None,
+        }),
+    };
+    assert!(
+        app.models
+            .probed(unlisted, std::time::SystemTime::now())
+            .is_empty()
+    );
+    let shown = skills_picker(&mut app, &vendor).await;
+    assert!(
+        shown.contains("opencode: skills not listed · /model refresh tries again · it listed"),
+        "{shown}"
+    );
+}
+#[tokio::test]
+async fn a_long_skills_list_keeps_the_line_about_a_provider_whose_skills_are_missing() {
+    let dir = octet_testkit::TempDir::new("octet-skills-probe-failed-long");
+    std::fs::create_dir_all(dir.path()).unwrap();
+    let mut app = skills_app_attached(dir.path());
+    // Many more skills than the popup has rows, as Claude lists.
+    let ws = app.workspace().to_path_buf();
+    let many = (0..80)
+        .map(|n| skill(&format!("skill-{n:02}"), &[], None))
+        .collect();
+    app.models
+        .skill_catalogs
+        .set(Engine::CLAUDE, &ws, many, std::time::SystemTime::now());
+    let vendor = RecordingVendor::default();
+    let failed = crate::models::Probed {
+        engine: Engine::OPENCODE,
+        auth: octet_core::Auth::default(),
+        result: Err("opencode did not list its models within 20 s".into()),
+    };
+    assert!(
+        app.models
+            .probed(failed, std::time::SystemTime::now())
+            .is_empty()
+    );
+    let shown = skills_picker(&mut app, &vendor).await;
+    assert!(shown.contains("skill-00 · claude"), "{shown}");
+    assert!(
+        shown.contains("opencode: skills not listed · /model refresh tries again"),
+        "{shown}"
+    );
+}
+#[tokio::test]
+async fn a_skills_list_that_lands_after_the_picker_opened_shows_the_next_time() {
+    let dir = octet_testkit::TempDir::new("octet-skills-probe-late");
+    std::fs::create_dir_all(dir.path()).unwrap();
+    let mut app = skills_app_attached(dir.path());
+    let vendor = RecordingVendor::default();
+    // opencode's probe is still running when the picker opens.
+    app.models.probing.insert(Engine::OPENCODE);
+    let shown = skills_picker(&mut app, &vendor).await;
+    assert!(
+        shown.contains("opencode: still listing its skills"),
+        "{shown}"
+    );
+    assert!(!shown.contains("review · opencode"), "{shown}");
+    let listed = crate::models::Probed {
+        engine: Engine::OPENCODE,
+        auth: octet_core::Auth::default(),
+        result: Ok(octet_core::Listing {
+            models: Vec::new(),
+            skills: Some(vec![skill("review", &[], None)]),
+        }),
+    };
+    assert!(
+        app.models
+            .probed(listed, std::time::SystemTime::now())
+            .is_empty()
+    );
+    let shown = skills_picker(&mut app, &vendor).await;
+    assert!(shown.contains("review · opencode"), "{shown}");
+    assert!(!shown.contains("opencode: "), "{shown}");
+}
 #[tokio::test]
 async fn enter_in_the_skills_picker_prepares_the_skill() {
     let mut app = skills_app();

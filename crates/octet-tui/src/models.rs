@@ -109,6 +109,10 @@ pub(crate) struct Models {
     reporting: HashSet<Engine>,
     /// Probes that failed this run: not retried until `/model refresh`.
     pub(crate) failed: HashMap<Engine, String>,
+    /// Providers whose last probe listed their models but not their skills
+    /// (opencode's commands not in time): unknown, not "none", and, like a
+    /// failed one, not probed again until `/model refresh`.
+    pub(crate) unlisted: HashSet<Engine>,
     /// The last skip note [`Models::probe_stale`] gave, so it is given once.
     told: Option<String>,
     tx: mpsc::UnboundedSender<Probed>,
@@ -127,6 +131,7 @@ impl Default for Models {
             probing: HashSet::new(),
             reporting: HashSet::new(),
             failed: HashMap::new(),
+            unlisted: HashSet::new(),
             told: None,
             tx,
             rx,
@@ -194,7 +199,7 @@ impl Models {
     }
 
     /// Probes every other provider whose list is missing or stale, unless a
-    /// probe of it failed this run. The offline demo starts no CLI: there,
+    /// probe of it failed this run or did not list its skills. The offline demo starts no CLI: there,
     /// only `/model refresh` fetches.
     /// Claude is skipped while its stored default cannot be read; the note
     /// saying so is returned once for each reason.
@@ -206,6 +211,7 @@ impl Models {
         for engine in others(active) {
             if (self.catalogs.stale(engine, self.auth(), now) || self.skills_stale(engine, now))
                 && !self.failed.contains_key(&engine)
+                && !self.unlisted.contains(&engine)
             {
                 if let Some(note) = self.claude_skipped(engine).cloned() {
                     if self.told.as_ref() != Some(&note) {
@@ -308,10 +314,18 @@ impl Models {
                 self.catalogs.set(engine, probed.auth, listing.models, now);
                 let saved = self.save();
                 // The probe ran in the workspace, so its skills are that one's.
-                let skills_saved = self.prober.as_ref().map(|p| p.cwd.clone()).and_then(|ws| {
-                    self.skill_catalogs.set(engine, &ws, listing.skills, now);
-                    self.save_skills()
-                });
+                // Skills it did not get stay unknown, not kept as none: the
+                // next fetch (`/model refresh`, the next start) asks again.
+                let skills_saved = if let Some(skills) = listing.skills {
+                    self.unlisted.remove(&engine);
+                    self.prober.as_ref().map(|p| p.cwd.clone()).and_then(|ws| {
+                        self.skill_catalogs.set(engine, &ws, skills, now);
+                        self.save_skills()
+                    })
+                } else {
+                    self.unlisted.insert(engine);
+                    None
+                };
                 notes.extend(saved.or(skills_saved));
             }
             Err(error) => {
@@ -571,7 +585,7 @@ mod tests {
             auth: octet_core::Auth::Key,
             result: Ok(octet_core::Listing {
                 models: vec![model("glm-x")],
-                skills: Vec::new(),
+                skills: Some(Vec::new()),
             }),
         };
         assert!(models.probed(probed, now).is_empty());
@@ -594,7 +608,7 @@ mod tests {
             auth: octet_core::Auth::Key,
             result: Ok(octet_core::Listing {
                 models: vec![model("sonnet")],
-                skills: Vec::new(),
+                skills: Some(Vec::new()),
             }),
         };
         // The session's sign-in changed while the probe ran.
@@ -773,7 +787,7 @@ mod tests {
         let mut models = attached(dir.path());
         let listing = octet_core::Listing {
             models: vec![model("gpt-x")],
-            skills: vec![skill("pdf")],
+            skills: Some(vec![skill("pdf")]),
         };
         let probed = Probed {
             engine: Engine::CODEX,
@@ -787,6 +801,93 @@ mod tests {
         let cached =
             octet_core::skills::SkillCatalogs::load(&dir.path().join(octet_core::skills::FILE));
         assert_eq!(cached.get(Engine::CODEX, &ws).unwrap()[0].name, "pdf");
+    }
+
+    #[tokio::test]
+    async fn skills_a_probe_did_not_get_are_not_cached_as_none() {
+        // opencode opens the session and lists its models, but its commands
+        // do not come within the probe's wait (as under load): the probe
+        // settles for the models alone.
+        let dir = temp("octet-models-skills-unlisted");
+        let options = serde_json::json!([
+            {"id": "model", "currentValue": "a/b", "options": [{"value": "a/b", "name": "A B"}]},
+            {"id": "mode", "currentValue": "build", "options": [{"value": "build", "name": "build"}]},
+        ]);
+        let frames = [
+            serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {"agentInfo": {"version": "1.18.25"}}}),
+            serde_json::json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "s1", "configOptions": options}}),
+            serde_json::json!({"jsonrpc": "2.0", "id": 3, "result": {}}),
+        ];
+        let mut body = String::from("if [ \"$1\" = session ]; then exit 0; fi\n");
+        for frame in &frames {
+            body.push_str("read line\necho '");
+            body.push_str(&frame.to_string());
+            body.push_str("'\n");
+        }
+        body.push_str("exec sleep 30\n");
+        let vendor = octet_testkit::write_script(&dir.path().join("bin"), "opencode", &body);
+        let mut prober = fake_prober(dir.path());
+        prober.binaries.insert(Engine::OPENCODE, vendor);
+        let mut models = Models::default();
+        models.attach(dir.path(), prober);
+        assert!(models.probe(Engine::OPENCODE));
+        let probed = models.next().await;
+        assert!(probed.result.is_ok(), "{:?}", probed.result);
+        assert!(models.probed(probed, SystemTime::now()).is_empty());
+        assert_eq!(models.cached(Engine::OPENCODE).unwrap().models.len(), 1);
+        // Its skills are unknown, not "none": not cached, so the next fetch
+        // (`/model refresh`, or the next start) asks for them again.
+        assert_eq!(
+            models.skill_catalogs.get(Engine::OPENCODE, dir.path()),
+            None
+        );
+        assert!(models.skills_stale(Engine::OPENCODE, SystemTime::now()));
+        let cached =
+            octet_core::skills::SkillCatalogs::load(&dir.path().join(octet_core::skills::FILE));
+        assert_eq!(cached.get(Engine::OPENCODE, dir.path()), None);
+    }
+
+    #[tokio::test]
+    async fn a_provider_that_did_not_list_its_skills_waits_for_a_refresh() {
+        // Each probe of opencode opens and deletes a session: one that did
+        // not list its skills is not probed again at every `ready`.
+        let dir = temp("octet-models-skills-unlisted-backoff");
+        let mut models = attached(dir.path());
+        let now = SystemTime::now();
+        for engine in [Engine::CODEX, Engine::ANTIGRAVITY] {
+            models.catalogs.set(
+                engine,
+                octet_core::Auth::Subscription,
+                vec![model("m")],
+                now,
+            );
+            models
+                .skill_catalogs
+                .set(engine, dir.path(), vec![skill("s")], now);
+        }
+        let unlisted = Probed {
+            engine: Engine::OPENCODE,
+            auth: octet_core::Auth::Subscription,
+            result: Ok(octet_core::Listing {
+                models: vec![model("a/b")],
+                skills: None,
+            }),
+        };
+        assert!(models.probed(unlisted, now).is_empty());
+        // The next `ready`: nothing to probe.
+        assert!(models.probe_stale(Engine::CLAUDE, now).is_empty());
+        assert!(models.probing.is_empty(), "{:?}", models.probing);
+        // `/model refresh` asks again.
+        assert!(
+            models
+                .refresh(Engine::CLAUDE)
+                .started
+                .contains(&Engine::OPENCODE)
+        );
+        while !models.probing.is_empty() {
+            let probed = models.next().await;
+            models.probed(probed, SystemTime::now());
+        }
     }
 
     #[tokio::test]

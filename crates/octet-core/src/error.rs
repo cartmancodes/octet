@@ -70,8 +70,11 @@ pub enum SelectionError {
     /// The demo has no models to select.
     #[error("{}", crate::model::usage_demo(&crate::model::vendor_names()))]
     Demo,
-    /// The model name is empty, too long, or has control characters.
-    #[error("Model must be a non-empty vendor model name, at most 256 bytes")]
+    /// The model name is empty, too long, has whitespace or control
+    /// characters, or starts with `/` (a mistyped command).
+    #[error(
+        "Model must be a vendor model name of at most 256 bytes: no spaces, control characters or leading /"
+    )]
     InvalidModel,
     /// The name is in several providers' lists, none of them the current one.
     #[error("{name} is in the {providers} model lists; choose one: /model <provider> {name}")]
@@ -209,7 +212,7 @@ mod tests {
             ),
             (
                 SelectionError::InvalidModel.to_string(),
-                "Model must be a non-empty vendor model name, at most 256 bytes",
+                "Model must be a vendor model name of at most 256 bytes: no spaces, control characters or leading /",
             ),
             (
                 SessionError::Create(io()).to_string(),
