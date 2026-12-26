@@ -478,6 +478,16 @@ Claude Code and Codex CLIs.
   card had no `in …` line, and its summary (`--output json`, `--rpc`) no
   `cwd`. Codex's request names none, so the approval now carries the
   session's folder, as Claude's approvals do.
+- After Codex refused a reasoning effort level for a turn, `compact`
+  (`/compact`, rpc `compact`) kept failing with that level's error until a
+  turn ran at another level: Codex keeps a turn's level on the thread, even
+  one the model refused, and its compaction names none. Octet now sets the
+  level in force (the one chosen, else the vendor default where Octet knows
+  it) on the thread before compacting, when the thread may run at another
+  (`thread/settings/update`), and waits for Codex to take it. If Codex
+  refuses the update, a notice says so ("Codex did not set reasoning effort
+  … for the compaction (…); it runs at the thread's level") and the
+  compaction runs at the thread's level.
 - Octet said at connect that a Codex model was not in Codex's model list
   when Codex lists it as hidden (`gpt-5.6-terra`). Octet now asks for the
   hidden models too, and they count as listed; as in Codex's own picker,
