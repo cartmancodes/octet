@@ -114,8 +114,11 @@ pub fn event_json(event: &Event) -> Value {
 }
 /// Appends `event` to `out` as one JSON line: the bytes of
 /// [`event_json`]'s value, then a newline. A text is written straight from
-/// the event, without being copied into a value first.
+/// the event, without being copied into a value first. U+0080–U+009F, the
+/// bidirectional controls and U+2028/U+2029 are written as `\uXXXX` escapes
+/// ([`text::escape_json_controls`]): the value read back is the same.
 pub fn write_event_line(event: &Event, out: &mut Vec<u8>) {
+    let start = out.len();
     // Serialising to memory cannot fail: a JSON value has only string keys.
     if let Event::Text(text) = event {
         out.extend_from_slice(br#"{"data":"#);
@@ -124,6 +127,7 @@ pub fn write_event_line(event: &Event, out: &mut Vec<u8>) {
     } else {
         let _ = serde_json::to_writer(&mut *out, &event_json(event));
     }
+    text::escape_json_controls(out, start);
     out.push(b'\n');
 }
 /// How long the interface may take to accept one event.
@@ -426,6 +430,7 @@ pub mod model;
 pub mod remote;
 pub mod sessions;
 pub mod skills;
+pub mod text;
 pub use octet_store::JournalSummary;
 pub use sessions::{RecentSession, recent_sessions, recent_sessions_in};
 
@@ -490,6 +495,45 @@ mod tests {
         assert_eq!(data["summary"]["action"], "Run a shell command");
         assert_eq!(data["summary"]["command"], "ls");
         assert_eq!(data["summary"]["scope"], APPROVAL_SCOPE);
+    }
+
+    #[test]
+    fn a_json_line_escapes_c1_bidi_and_separators_and_reads_back_the_same() {
+        let raw = "A\u{9b}2JB\u{9d}0;C1TITLE\u{9c}C\u{1b}D\u{202e}E\u{2028}F\u{61c}\u{200f}\u{2066}G\u{85}é—👩\u{200d}💻";
+        let summary = ApprovalSummary {
+            command: Some(raw.into()),
+            ..ApprovalSummary::new(raw)
+        };
+        for event in [
+            Event::Text(raw.into()),
+            Event::Notice(raw.into()),
+            Event::Approval {
+                id: 1,
+                detail: raw.into(),
+                summary,
+            },
+        ] {
+            let mut line = Vec::new();
+            write_event_line(&event, &mut line);
+            let text = String::from_utf8(line.clone()).unwrap();
+            for c in text.chars() {
+                assert!(
+                    !matches!(c, '\u{80}'..='\u{9f}' | '\u{61c}' | '\u{200e}' | '\u{200f}'
+                        | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}'),
+                    "{c:?} raw in {text}"
+                );
+            }
+            assert!(
+                text.contains("A\\u009b2JB\\u009d0;C1TITLE\\u009c"),
+                "{text}"
+            );
+            assert!(text.contains("\\u202eE\\u2028F\\u061c"), "{text}");
+            // Other characters stay as they are; a parser reads back the same value.
+            assert!(text.contains("é—👩\u{200d}💻"), "{text}");
+            assert!(text.ends_with('\n'));
+            let back: Value = serde_json::from_slice(&line).unwrap();
+            assert_eq!(back, event_json(&event));
+        }
     }
 
     #[tokio::test]

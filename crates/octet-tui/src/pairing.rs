@@ -189,7 +189,8 @@ impl Question {
 
     /// `Phone shows 482 913? Pair "<name>" (<platform>)? [y/N]`; for one that replaces a device,
     /// a question that says the device goes and when it was last seen. The name and platform are
-    /// the phone's claims, shown plain. Either way no is the default.
+    /// the phone's claims: no character of them is dropped, each hidden one shows as its token
+    /// (`\u{9d}`), and only length cuts them. Either way no is the default.
     #[must_use]
     pub fn prompt(&self) -> String {
         self.prompt_at(SystemTime::now())
@@ -199,8 +200,8 @@ impl Question {
     #[must_use]
     pub fn prompt_at(&self, now: SystemTime) -> String {
         let code = code_shown(&self.code);
-        let name = plain(&self.name, NAME_CHARS);
-        let platform = plain(&self.platform, NAME_CHARS);
+        let name = claimed(&self.name);
+        let platform = claimed(&self.platform);
         if !self.replaces {
             return format!("Phone shows {code}? Pair \"{name}\" ({platform})? [y/N]");
         }
@@ -225,6 +226,17 @@ pub fn ago(now: SystemTime, then: SystemTime) -> String {
         3_600..86_400 => format!("{} h ago", seconds / 3_600),
         _ => format!("{} d ago", seconds / 86_400),
     }
+}
+
+/// A phone's claim on one line, every character shown, cut after `NAME_CHARS` of them with `…`.
+fn claimed(text: &str) -> String {
+    let mut chars = text.chars();
+    let kept: String = chars.by_ref().take(NAME_CHARS).collect();
+    let mut shown = octet_core::text::visible(&kept);
+    if chars.next().is_some() {
+        shown.push('…');
+    }
+    shown
 }
 
 /// A six-digit code as the phone and the Mac show it: `482 913`.
@@ -412,7 +424,7 @@ mod tests {
     const PENDING: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
 
     #[test]
-    fn the_prompt_shows_the_code_spaced_and_the_phones_claims_plain() {
+    fn the_prompt_shows_the_code_spaced_and_every_character_of_the_phones_claims() {
         let asked = Question::read(&question("Pixel", false)).unwrap();
         assert_eq!(
             asked.prompt(),
@@ -427,7 +439,13 @@ mod tests {
         let odd = Question::read(&question("Pix\nel\u{202e}\u{1b}", false)).unwrap();
         assert_eq!(
             odd.prompt(),
-            "Phone shows 482 913? Pair \"Pix el\" (ios)? [y/N]"
+            "Phone shows 482 913? Pair \"Pix\\u{a}el\\u{202e}\\u{1b}\" (ios)? [y/N]"
+        );
+        // No character of the phone's claims is dropped: each hidden one shows as a token.
+        let hidden = Question::read(&question("Pi\u{200b}xel\u{9d}2\u{2028}", false)).unwrap();
+        assert_eq!(
+            hidden.prompt(),
+            "Phone shows 482 913? Pair \"Pi\\u{200b}xel\\u{9d}2\\u{2028}\" (ios)? [y/N]"
         );
         let long = Question::read(&question(&"x".repeat(70), false)).unwrap();
         assert!(long.prompt().contains(&format!("\"{}…\"", "x".repeat(64))));

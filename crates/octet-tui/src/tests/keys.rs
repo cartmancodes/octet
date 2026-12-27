@@ -497,9 +497,17 @@ async fn an_answer_key_right_after_an_approval_is_ignored() {
         vendor.sent.borrow()
     );
     assert_eq!(app.overlay.approvals.len(), 1);
-    // Once the dialog has been up a moment, the same key answers.
-    // Shown on screen a moment ago.
-    app.overlay.approval_shown = std::time::Instant::now().checked_sub(Duration::from_secs(1));
+    // Once the dialog has been up a moment, the same key answers; that early letter was typing,
+    // so it takes two.
+    // Shown on screen a moment ago, its one-line request whole.
+    app.overlay.approval_guard.age();
+    app.overlay.approval_read = true;
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(
+        vendor.sent.borrow().is_empty(),
+        "the early letter was typing"
+    );
+    app.overlay.approval_guard.age();
     key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
     assert!(matches!(
         vendor.sent.borrow().as_slice(),
@@ -1710,4 +1718,621 @@ async fn the_composer_never_shows_a_stale_layout_after_an_edit() {
     app.composer.editor.set("edited outside".into());
     let screen = drawn(&mut app, "the external editor");
     assert!(screen.contains("edited outside") && !screen.contains("from history"));
+}
+#[tokio::test]
+async fn allow_waits_until_the_end_of_a_long_request_was_on_screen() {
+    use ratatui::{Terminal, backend::TestBackend};
+    let draw = |app: &mut crate::app::App| {
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|frame| crate::view::draw(frame, app))
+            .unwrap();
+    };
+    let mut app = app();
+    let vendor = RecordingVendor::default();
+    let detail = (0..60)
+        .map(|n| format!("L{n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.event(crate::test_support::approval(7, &detail));
+    draw(&mut app);
+    app.overlay.approval_guard.age();
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(vendor.sent.borrow().is_empty(), "allowed unread");
+    assert!(app.status_line.contains("PgDn"), "{}", app.status_line);
+    // Read to its end, it can be allowed.
+    for _ in 0..20 {
+        key_action(&mut app, &vendor, key(KeyCode::PageDown)).await;
+        draw(&mut app);
+    }
+    assert!(app.overlay.approval_read);
+    app.overlay.approval_guard.age();
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(matches!(
+        vendor.sent.borrow().as_slice(),
+        [Command::Answer { id: 7, allow: true }]
+    ));
+    // Deny never needs reading.
+    app.event(crate::test_support::approval(8, &detail));
+    draw(&mut app);
+    app.overlay.approval_guard.age();
+    key_action(&mut app, &vendor, key(KeyCode::Char('d'))).await;
+    assert_eq!(vendor.sent.borrow().len(), 2);
+    assert!(app.overlay.approvals.is_empty());
+}
+/// Draws `app` once, as the event loop does after each key.
+fn drawn(app: &mut crate::app::App) {
+    use ratatui::{Terminal, backend::TestBackend};
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    terminal
+        .draw(|frame| crate::view::draw(frame, app))
+        .unwrap();
+}
+/// Types `text` into `app`, one key every `gap`, drawing after each.
+async fn type_slowly(
+    app: &mut crate::app::App,
+    vendor: &RecordingVendor,
+    text: &str,
+    gap: Duration,
+) {
+    for c in text.chars() {
+        key_action(app, vendor, key(KeyCode::Char(c))).await;
+        drawn(app);
+        crate::clock::advance(gap);
+    }
+}
+#[tokio::test]
+async fn typing_at_the_dialog_never_allows_it() {
+    let quiet = crate::app::APPROVAL_ARM + Duration::from_millis(50);
+    let gap = Duration::from_millis(125);
+    // At 8 characters a second, a sentence typed across the request's arrival.
+    let mut app = app();
+    let vendor = RecordingVendor::default();
+    type_slowly(&mut app, &vendor, "please ", gap).await;
+    app.event(crate::test_support::approval(7, "rm -rf build"));
+    drawn(&mut app);
+    type_slowly(&mut app, &vendor, "add a cache and run all", gap).await;
+    assert!(
+        vendor.sent.borrow().is_empty(),
+        "{:?}",
+        vendor.sent.borrow()
+    );
+    // With a pause of a second before a word that starts with "a".
+    crate::clock::advance(Duration::from_secs(1));
+    type_slowly(&mut app, &vendor, "again", gap).await;
+    assert!(
+        vendor.sent.borrow().is_empty(),
+        "{:?}",
+        vendor.sent.borrow()
+    );
+    // Typed into, the dialog says Allow needs A twice; each after a quiet moment, it allows.
+    let text = {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        terminal
+            .draw(|frame| crate::view::draw(frame, &mut app))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..30)
+            .map(|y| {
+                (0..100)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert!(text.contains("Allow needs A twice"), "{text}");
+    crate::clock::advance(quiet);
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(
+        vendor.sent.borrow().is_empty(),
+        "one A after typing allowed"
+    );
+    assert!(app.status_line.contains("A again"), "{}", app.status_line);
+    crate::clock::advance(quiet);
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(matches!(
+        vendor.sent.borrow().as_slice(),
+        [Command::Answer { id: 7, allow: true }]
+    ));
+}
+#[tokio::test]
+async fn every_key_at_the_dialog_restarts_its_quiet_period() {
+    let quiet = crate::app::APPROVAL_ARM + Duration::from_millis(50);
+    let mut app = app();
+    let vendor = RecordingVendor::default();
+    app.event(crate::test_support::approval(7, "rm -rf build"));
+    drawn(&mut app);
+    crate::clock::advance(quiet);
+    // A scroll key is not typing, but the keyboard was not quiet: the answer right after waits.
+    key_action(&mut app, &vendor, key(KeyCode::PageDown)).await;
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(
+        vendor.sent.borrow().is_empty(),
+        "allowed straight after a key"
+    );
+    // So does the refused answer key, which counts as typing: after a quiet moment Allow needs
+    // A twice. With no typing, one A after a quiet moment allows (the scroll key was not typing).
+    crate::clock::advance(quiet);
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(vendor.sent.borrow().is_empty(), "one A after a refused A");
+    crate::clock::advance(quiet);
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(matches!(
+        vendor.sent.borrow().as_slice(),
+        [Command::Answer { id: 7, allow: true }]
+    ));
+    // A scroll key alone is not typing: one A after a quiet moment allows.
+    let mut fresh = super::app();
+    let vendor = RecordingVendor::default();
+    fresh.event(crate::test_support::approval(8, "rm -rf build"));
+    drawn(&mut fresh);
+    key_action(&mut fresh, &vendor, key(KeyCode::PageDown)).await;
+    crate::clock::advance(quiet);
+    key_action(&mut fresh, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(matches!(
+        vendor.sent.borrow().as_slice(),
+        [Command::Answer { id: 8, allow: true }]
+    ));
+}
+#[tokio::test]
+async fn after_stray_typing_deny_is_one_key_and_allow_two_in_a_row() {
+    let quiet = crate::app::APPROVAL_ARM + Duration::from_millis(50);
+    let mut app = app();
+    let vendor = RecordingVendor::default();
+    app.event(crate::test_support::approval(7, "rm -rf build"));
+    // A key that reaches the dialog before it is first drawn is typing too.
+    key_action(&mut app, &vendor, key(KeyCode::Char('x'))).await;
+    drawn(&mut app);
+    crate::clock::advance(quiet);
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    crate::clock::advance(quiet);
+    // Another key between the two As starts over.
+    key_action(&mut app, &vendor, key(KeyCode::PageUp)).await;
+    crate::clock::advance(quiet);
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(
+        vendor.sent.borrow().is_empty(),
+        "{:?}",
+        vendor.sent.borrow()
+    );
+    crate::clock::advance(quiet);
+    key_action(&mut app, &vendor, key(KeyCode::Char('d'))).await;
+    assert!(matches!(
+        vendor.sent.borrow().as_slice(),
+        [Command::Answer {
+            id: 7,
+            allow: false
+        }]
+    ));
+}
+#[tokio::test]
+async fn an_answer_key_refused_as_too_soon_counts_as_typing() {
+    let quiet = crate::app::APPROVAL_ARM + Duration::from_millis(50);
+    for early in ["a", "d", "ad", "Dad"] {
+        let mut app = app();
+        let vendor = RecordingVendor::default();
+        app.event(crate::test_support::approval(7, "rm -rf build"));
+        drawn(&mut app);
+        // Typed as the dialog appeared: every key is an answer key, each refused as too soon.
+        for c in early.chars() {
+            key_action(&mut app, &vendor, key(KeyCode::Char(c))).await;
+        }
+        assert!(vendor.sent.borrow().is_empty(), "{early}");
+        // After a pause, one A only primes: those keys were typing.
+        crate::clock::advance(quiet);
+        key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+        assert!(vendor.sent.borrow().is_empty(), "{early}: one A allowed");
+        crate::clock::advance(quiet);
+        key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+        assert_eq!(vendor.sent.borrow().len(), 1, "{early}");
+    }
+}
+/// The interface's screen, 100 by 30, as text.
+fn screen_text(app: &mut crate::app::App) -> String {
+    use ratatui::{Terminal, backend::TestBackend};
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    terminal
+        .draw(|frame| crate::view::draw(frame, app))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    (0..30)
+        .map(|y| {
+            (0..100)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+#[tokio::test]
+async fn typing_just_before_the_dialog_appears_counts_as_typing_at_it() {
+    let gap = Duration::from_millis(125);
+    let mut app = app();
+    let vendor = RecordingVendor::default();
+    // "please " into the prompt, then a one-second pause, 0.2 s into which the approval is drawn.
+    // (`type_slowly` already waited 125 ms after the last key.)
+    type_slowly(&mut app, &vendor, "please ", gap).await;
+    crate::clock::advance(Duration::from_millis(75));
+    app.event(crate::test_support::approval(7, "rm -rf build"));
+    let text = screen_text(&mut app);
+    assert!(text.contains("Allow needs A twice"), "{text}");
+    crate::clock::advance(Duration::from_millis(800));
+    type_slowly(&mut app, &vendor, "add a cache", gap).await;
+    assert!(
+        vendor.sent.borrow().is_empty(),
+        "{:?}",
+        vendor.sent.borrow()
+    );
+    // With no key in the two seconds before it is drawn, a dialog is not typed into.
+    let mut quiet = super::app();
+    type_slowly(&mut quiet, &vendor, "please", gap).await;
+    crate::clock::advance(Duration::from_secs(2));
+    quiet.event(crate::test_support::approval(8, "rm -rf build"));
+    assert!(!screen_text(&mut quiet).contains("Allow needs A twice"));
+    crate::clock::advance(Duration::from_millis(450));
+    key_action(&mut quiet, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(matches!(
+        vendor.sent.borrow().as_slice(),
+        [Command::Answer { id: 8, allow: true }]
+    ));
+}
+#[tokio::test]
+async fn the_next_approval_keeps_the_evidence_of_typing_at_the_last() {
+    let quiet = crate::app::APPROVAL_ARM + Duration::from_millis(50);
+    let mut app = app();
+    let vendor = RecordingVendor::default();
+    app.event(crate::test_support::approval(1, "rm -rf build"));
+    app.event(crate::test_support::approval(2, "rm -rf dist"));
+    drawn(&mut app);
+    // Typed into approval 1, which then expires (or the phone answers it) 1.5 s later.
+    key_action(&mut app, &vendor, key(KeyCode::Char('x'))).await;
+    crate::clock::advance(Duration::from_millis(1500));
+    app.event(octet_core::Event::ApprovalClosed(1));
+    // Approval 2 is in front; even first drawn a second later, it was typed into.
+    crate::clock::advance(Duration::from_secs(1));
+    drawn(&mut app);
+    crate::clock::advance(quiet);
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(
+        vendor.sent.borrow().is_empty(),
+        "{:?}",
+        vendor.sent.borrow()
+    );
+    crate::clock::advance(quiet);
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(matches!(
+        vendor.sent.borrow().as_slice(),
+        [Command::Answer { id: 2, allow: true }]
+    ));
+}
+#[tokio::test]
+async fn a_paste_at_an_approval_counts_as_typing() {
+    let quiet = crate::app::APPROVAL_ARM + Duration::from_millis(50);
+    let mut app = app();
+    let vendor = RecordingVendor::default();
+    app.event(crate::test_support::approval(7, "rm -rf build"));
+    drawn(&mut app);
+    crate::clock::advance(Duration::from_secs(3));
+    crate::input::paste(&mut app, "pasted words");
+    // The paste restarted the quiet period: an A straight after waits.
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(vendor.sent.borrow().is_empty());
+    crate::clock::advance(quiet);
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(
+        vendor.sent.borrow().is_empty(),
+        "one A after a paste allowed"
+    );
+    crate::clock::advance(quiet);
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    assert_eq!(vendor.sent.borrow().len(), 1);
+    // Marked typed-into by the paste alone, and quiet again: one A only primes.
+    let mut pasted = super::app();
+    let vendor = RecordingVendor::default();
+    pasted.event(crate::test_support::approval(8, "rm -rf build"));
+    drawn(&mut pasted);
+    crate::clock::advance(Duration::from_secs(3));
+    crate::input::paste(&mut pasted, "x");
+    crate::clock::advance(Duration::from_secs(3));
+    key_action(&mut pasted, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(
+        vendor.sent.borrow().is_empty(),
+        "one A after a paste allowed"
+    );
+}
+#[tokio::test]
+async fn an_answer_letter_with_control_or_alt_is_typing_not_an_answer() {
+    use crossterm::event::{KeyEvent, KeyModifiers};
+    let quiet = crate::app::APPROVAL_ARM + Duration::from_millis(50);
+    for (c, modifiers) in [
+        ('a', KeyModifiers::CONTROL),
+        ('a', KeyModifiers::ALT),
+        ('A', KeyModifiers::ALT | KeyModifiers::SHIFT),
+        ('d', KeyModifiers::CONTROL),
+    ] {
+        let mut app = app();
+        let vendor = RecordingVendor::default();
+        app.event(crate::test_support::approval(7, "rm -rf build"));
+        drawn(&mut app);
+        crate::clock::advance(Duration::from_secs(3));
+        key_action(
+            &mut app,
+            &vendor,
+            KeyEvent::new(KeyCode::Char(c), modifiers),
+        )
+        .await;
+        assert!(
+            vendor.sent.borrow().is_empty(),
+            "{c} {modifiers:?} answered"
+        );
+        crate::clock::advance(quiet);
+        key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+        assert!(
+            vendor.sent.borrow().is_empty(),
+            "{c} {modifiers:?}: not typing"
+        );
+    }
+}
+#[tokio::test]
+async fn a_dialog_seen_again_after_the_window_regains_focus_is_a_fresh_view() {
+    let quiet = crate::app::APPROVAL_ARM + Duration::from_millis(50);
+    let mut app = app();
+    let vendor = RecordingVendor::default();
+    app.event(crate::test_support::approval(7, "rm -rf build"));
+    drawn(&mut app);
+    crate::clock::advance(Duration::from_secs(3));
+    // The user switches away and back; the first key on return does not answer.
+    crate::input::focus(&mut app, false);
+    drawn(&mut app);
+    crate::clock::advance(Duration::from_secs(5));
+    crate::input::focus(&mut app, true);
+    drawn(&mut app);
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(
+        vendor.sent.borrow().is_empty(),
+        "the first key on return allowed"
+    );
+    // Open across the focus loss (a frame was drawn while away), and a key straight after the
+    // return: typed into, so Allow needs A twice.
+    crate::clock::advance(quiet);
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(vendor.sent.borrow().is_empty(), "one A allowed");
+    crate::clock::advance(quiet);
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    assert_eq!(vendor.sent.borrow().len(), 1);
+}
+#[tokio::test]
+async fn a_dialog_open_across_a_focus_loss_counts_as_typed_into() {
+    let quiet = crate::app::APPROVAL_ARM + Duration::from_millis(50);
+    // First drawn while the window was away: not seen, and typed into once focus returns.
+    let mut app = app();
+    let vendor = RecordingVendor::default();
+    crate::input::focus(&mut app, false);
+    app.event(crate::test_support::approval(7, "rm -rf build"));
+    drawn(&mut app);
+    crate::clock::advance(Duration::from_secs(10));
+    assert!(!app.overlay.approval_armed(), "armed while away");
+    crate::input::focus(&mut app, true);
+    drawn(&mut app);
+    crate::clock::advance(quiet);
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(vendor.sent.borrow().is_empty(), "one A allowed");
+    // Seen, then the window loses focus. The loop draws a frame after the loss (the input marks
+    // the screen dirty), and that frame is drawn away: on return, Allow needs `A` twice.
+    let mut seen = super::app();
+    let vendor = RecordingVendor::default();
+    seen.event(crate::test_support::approval(8, "rm -rf build"));
+    drawn(&mut seen);
+    crate::clock::advance(Duration::from_secs(3));
+    crate::input::focus(&mut seen, false);
+    drawn(&mut seen);
+    crate::clock::advance(Duration::from_secs(3));
+    crate::input::focus(&mut seen, true);
+    drawn(&mut seen);
+    crate::clock::advance(quiet);
+    key_action(&mut seen, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(
+        vendor.sent.borrow().is_empty(),
+        "one A allowed after a focus loss"
+    );
+    crate::clock::advance(quiet);
+    key_action(&mut seen, &vendor, key(KeyCode::Char('a'))).await;
+    assert_eq!(vendor.sent.borrow().len(), 1);
+}
+#[tokio::test]
+async fn a_new_front_approval_starts_with_a_full_page() {
+    let mut app = app();
+    app.event(crate::test_support::approval(1, "rm -rf build"));
+    // The last dialog was drawn in a one-row box.
+    app.overlay.approval_page = 1;
+    app.event(octet_core::Event::ApprovalClosed(1));
+    app.event(crate::test_support::approval(2, "rm -rf dist"));
+    assert_eq!(app.overlay.approval_page, crate::app::APPROVAL_PAGE);
+}
+#[tokio::test]
+async fn the_typed_into_keys_row_is_whole_at_the_narrowest_width() {
+    use ratatui::{Terminal, backend::TestBackend};
+    let mut app = app();
+    let vendor = RecordingVendor::default();
+    app.event(crate::test_support::approval(7, "rm -rf build"));
+    drawn(&mut app);
+    key_action(&mut app, &vendor, key(KeyCode::Char('x'))).await;
+    let (width, height) = (38, 16);
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal
+        .draw(|frame| crate::view::draw(frame, &mut app))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let rows: Vec<String> = (0..height)
+        .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
+        .collect();
+    let text = rows.join("\n");
+    // Every word of the warning and the keys is on screen, none cut at the edge.
+    // Borders of the boxes around the dialog are not words.
+    let words: String = rows
+        .join(" ")
+        .chars()
+        .map(|c| {
+            if "│╭╮╰╯─".contains(c) {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let words: Vec<&str> = words.split_whitespace().collect();
+    let shown = words.join(" ");
+    for wanted in [
+        "Keys were typed here: Allow needs A twice in a row",
+        "A A Allow once",
+        "D / Esc Deny",
+        "Ctrl+C Cancel turn",
+    ] {
+        assert!(shown.contains(wanted), "{wanted}\n{text}");
+    }
+}
+/// The mirror: an approval seen, then covered (help, as `/help` opens it), keys typed while it is
+/// covered (they go to help), then shown again: a fresh first view, so the typing counts.
+#[tokio::test]
+async fn an_approval_shown_again_after_being_covered_counts_the_typing_before_it() {
+    let mut app = app();
+    let vendor = RecordingVendor::default();
+    app.event(crate::test_support::approval(7, "rm -rf build"));
+    drawn(&mut app);
+    crate::clock::advance(Duration::from_secs(3));
+    app.overlay.help = true;
+    drawn(&mut app);
+    for c in "please add a cache".chars() {
+        key_action(&mut app, &vendor, key(KeyCode::Char(c))).await;
+    }
+    key_action(&mut app, &vendor, key(KeyCode::Esc)).await;
+    assert!(!app.overlay.help);
+    crate::clock::advance(Duration::from_millis(100));
+    let text = screen_text(&mut app);
+    assert!(text.contains("Allow needs A twice"), "{text}");
+    crate::clock::advance(Duration::from_millis(500));
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(vendor.sent.borrow().is_empty(), "one A allowed");
+    // Shown again with no key in the two seconds before, it is not typed into.
+    let mut quiet = super::app();
+    quiet.event(crate::test_support::approval(8, "rm -rf build"));
+    drawn(&mut quiet);
+    quiet.overlay.help = true;
+    drawn(&mut quiet);
+    quiet.overlay.help = false;
+    crate::clock::advance(Duration::from_secs(3));
+    assert!(!screen_text(&mut quiet).contains("Allow needs A twice"));
+}
+/// A terminal too small to draw the dialog hides it: shown again, it waits its quiet period
+/// anew, and keys typed while it could not be seen count.
+#[tokio::test]
+async fn a_terminal_too_small_for_the_dialog_hides_it() {
+    use ratatui::{Terminal, backend::TestBackend};
+    let mut app = app();
+    let vendor = RecordingVendor::default();
+    app.event(crate::test_support::approval(7, "rm -rf build"));
+    drawn(&mut app);
+    crate::clock::advance(Duration::from_secs(3));
+    assert!(app.overlay.approval_armed());
+    let mut small = Terminal::new(TestBackend::new(30, 10)).unwrap();
+    small
+        .draw(|frame| crate::view::draw(frame, &mut app))
+        .unwrap();
+    assert!(!app.overlay.approval_armed(), "armed while not drawn");
+    crate::clock::advance(Duration::from_secs(1));
+    // Drawn again after a key: typed into, and waiting anew.
+    key_action(&mut app, &vendor, key(KeyCode::PageDown)).await;
+    crate::clock::advance(Duration::from_millis(100));
+    let text = screen_text(&mut app);
+    assert!(text.contains("Allow needs A twice"), "{text}");
+    assert!(!app.overlay.approval_armed());
+}
+/// A terminal that reports focus lost and never focus regained (a tmux pane switch, a dropped
+/// report) does not lock the dialog: a key or a paste while out of focus counts as focus
+/// regained, and the dialog is then a fresh view that was typed into.
+#[tokio::test]
+async fn a_key_after_focus_lost_with_no_focus_regained_counts_as_regaining_it() {
+    let quiet = crate::app::APPROVAL_ARM + Duration::from_millis(50);
+    for deny in [true, false] {
+        let mut app = app();
+        let vendor = RecordingVendor::default();
+        app.event(crate::test_support::approval(7, "rm -rf build"));
+        drawn(&mut app);
+        crate::input::focus(&mut app, false);
+        drawn(&mut app);
+        crate::clock::advance(Duration::from_secs(3));
+        let answer = if deny { 'd' } else { 'a' };
+        // The first key comes back to a dialog not seen yet: refused, and typing.
+        key_action(&mut app, &vendor, key(KeyCode::Char(answer))).await;
+        assert!(vendor.sent.borrow().is_empty(), "deny: {deny}");
+        assert!(app.focused);
+        drawn(&mut app);
+        crate::clock::advance(quiet);
+        key_action(&mut app, &vendor, key(KeyCode::Char(answer))).await;
+        if !deny {
+            assert!(vendor.sent.borrow().is_empty(), "one A allowed");
+            crate::clock::advance(quiet);
+            key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+        }
+        assert!(
+            matches!(
+                vendor.sent.borrow().as_slice(),
+                [Command::Answer { id: 7, allow }] if *allow != deny
+            ),
+            "deny: {deny}: {:?}",
+            vendor.sent.borrow()
+        );
+    }
+    // A paste out of focus counts as focus regained too.
+    let mut app = app();
+    app.event(crate::test_support::approval(8, "rm -rf build"));
+    drawn(&mut app);
+    crate::input::focus(&mut app, false);
+    drawn(&mut app);
+    crate::input::paste(&mut app, "x");
+    assert!(app.focused);
+}
+/// An `A` at a request not read to its end, while the keyboard is not quiet, is typing (as an
+/// answer key refused as too soon is): after reading, Allow needs `A` twice. Once the keyboard
+/// was quiet, the same `A` only asks for the reading.
+#[tokio::test]
+async fn an_a_too_soon_at_an_unread_request_counts_as_typing() {
+    use ratatui::{Terminal, backend::TestBackend};
+    let quiet = crate::app::APPROVAL_ARM + Duration::from_millis(50);
+    let draw = |app: &mut crate::app::App| {
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|frame| crate::view::draw(frame, app))
+            .unwrap();
+    };
+    let detail = (0..60)
+        .map(|n| format!("L{n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for armed in [false, true] {
+        let mut app = app();
+        let vendor = RecordingVendor::default();
+        app.event(crate::test_support::approval(7, &detail));
+        crate::clock::advance(Duration::from_secs(3));
+        draw(&mut app);
+        if armed {
+            crate::clock::advance(quiet);
+        }
+        key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+        assert_eq!(
+            app.overlay.approval_guard.typed_into(),
+            !armed,
+            "armed: {armed}"
+        );
+        for _ in 0..20 {
+            key_action(&mut app, &vendor, key(KeyCode::PageDown)).await;
+            draw(&mut app);
+        }
+        assert!(app.overlay.approval_read);
+        crate::clock::advance(quiet);
+        key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+        assert_eq!(vendor.sent.borrow().is_empty(), !armed, "armed: {armed}");
+    }
 }

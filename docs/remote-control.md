@@ -101,6 +101,8 @@ Phone shows 482 913? Pair "Shubh's iPhone" (ios)? [y/N]
   holds their phone, not yours. Answer `n` (or let the two
   minutes pass), then run `octet pair` again for a fresh link.
 - The name and platform in the prompt are the phone's own claim, shown for convenience.
+  No character of them is dropped: a control, bidirectional or invisible character shows as
+  an escaped token such as `\u{202e}`.
   When a phone of that name is already paired, the prompt says pairing REMOVES that phone
   and when it was last seen, and asks `Replace "NAME"?`; a phone of that name that is
   connected right now can't be replaced at all: see [Pairing a phone
@@ -605,7 +607,9 @@ A paired phone is sent the list of live sessions, one row each: what it is
 doing, its workspace, mode and model, how many approvals wait (with a short
 gist of the first), its goal, the NOW line, a usage line, and whether its turn
 ended on a question. It is sent the transcript, state and catalog only of the
-sessions it opens.
+sessions it opens. For a session hosted in the terminal interface, the approval
+text the phone receives already carries the escaped tokens the terminal shows
+(such as `\u{202e}` for an invisible or control character), not the raw characters.
 
 - **When.** The list goes when a row changes, at most four times a second: a
   change after a quiet spell goes at once, and the changes after it within a

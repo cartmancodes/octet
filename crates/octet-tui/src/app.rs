@@ -329,11 +329,15 @@ pub(crate) struct Asked {
 pub(crate) struct Overlays {
     pub(crate) approvals: VecDeque<Asked>,
     pub(crate) approval_scroll: u16,
-    /// When the front approval was last drawn after being hidden (it
-    /// arrived, or help, the palette or the editor covered it); `None` while
-    /// unseen. Answer keys wait `APPROVAL_ARM` after that, so a key typed as
-    /// the dialog appears cannot answer it.
-    pub(crate) approval_shown: Option<std::time::Instant>,
+    /// The front approval's answer keys: they count once the keyboard has been quiet for
+    /// `APPROVAL_ARM` since the dialog was drawn (again, after help or the editor covered it).
+    pub(crate) approval_guard: Guard,
+    /// The end of the front approval's full request has been on screen: until then `A` does
+    /// not allow it.
+    pub(crate) approval_read: bool,
+    /// How many rows of the full request the dialog last showed: PgUp/PgDn move by that many
+    /// (eight at most), so no row is skipped.
+    pub(crate) approval_page: u16,
     pub(crate) help: bool,
     /// Lines scrolled past at the top of the help screen.
     pub(crate) help_scroll: u16,
@@ -342,30 +346,181 @@ pub(crate) struct Overlays {
     pub(crate) palette_query: String,
     pub(crate) selection: usize,
 }
-/// How long answer keys wait after an approval is shown.
+/// The most rows PgUp/PgDn move the approval's full request, and the fewest it shows when the
+/// request has that many and the screen has room.
+pub(crate) const APPROVAL_PAGE: u16 = 8;
+/// How long the keyboard must be quiet, with a dialog on screen, before its answer keys count.
 pub(crate) const APPROVAL_ARM: std::time::Duration = std::time::Duration::from_millis(400);
+/// How long typing stays evidence against a dialog: a key this soon before a dialog's first draw,
+/// or typing at the approval it replaces this recently, marks it typed-into.
+pub(crate) const TYPED_WINDOW: std::time::Duration = std::time::Duration::from_secs(2);
+/// What a key is to a dialog's answer guard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Press {
+    /// Allow (an approval's `A`, the pairing question's `Y`).
+    Allow,
+    /// Deny (`D`, Esc; the pairing question's `N`, Enter, Esc, Ctrl+C).
+    Deny,
+    /// A key the dialog uses that is not typing: a scroll key, Ctrl+C.
+    Neutral,
+    /// Any other key: typing that reached the dialog.
+    Stray,
+}
+/// What a dialog's answer guard makes of a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Guarded {
+    Allow,
+    Deny,
+    /// An answer key while the keyboard was not quiet, or before the dialog was seen.
+    TooSoon,
+    /// The first `A` after typing reached the dialog: a second, straight after, allows.
+    AgainToAllow,
+    /// Not an answer.
+    Nothing,
+}
+/// Guards a dialog's answer keys (an approval, the pairing question) against typing that was
+/// meant for the prompt: an answer key counts only once the keyboard has been quiet for
+/// [`APPROVAL_ARM`] since the dialog was first drawn and since the last key that reached it,
+/// and once typing has reached the dialog, Allow needs its key twice in a row.
+#[derive(Debug, Default)]
+pub(crate) struct Guard {
+    /// The dialog's draw since it was last shown (first, or again after it was hidden), or the
+    /// last key that reached it since, whichever is later; `None` while unseen.
+    quiet_from: Option<std::time::Instant>,
+    /// Typing reached the dialog: a key other than an answer, scroll or Ctrl+C, or an answer
+    /// key refused as too soon.
+    stray: bool,
+    /// The last key was an `A` that counted after stray typing.
+    primed: bool,
+    /// When typing last reached the dialog.
+    typed_at: Option<std::time::Instant>,
+    /// The dialog was drawn while the terminal window was out of focus.
+    drawn_away: bool,
+    /// When the terminal window last regained focus.
+    focus_at: Option<std::time::Instant>,
+}
+impl Guard {
+    /// A guard for the dialog that replaces the one `previous` guarded: typed-into when that one
+    /// was typed into within [`TYPED_WINDOW`].
+    pub(crate) fn after(previous: &Self) -> Self {
+        let now = crate::clock::now();
+        let recent = previous
+            .typed_at
+            .is_some_and(|at| now.saturating_duration_since(at) < TYPED_WINDOW);
+        Self {
+            stray: recent,
+            typed_at: previous.typed_at.filter(|_| recent),
+            ..Self::default()
+        }
+    }
+    /// The dialog was drawn: the quiet period runs from now, unless it was already on screen.
+    /// Each time it is shown (first drawn, or drawn again after it was covered or hidden), a key
+    /// within [`TYPED_WINDOW`] before it (`last_key`, any key at all) marks it typed-into:
+    /// typing meant for the prompt, or for whatever covered it, may run on into it.
+    pub(crate) fn drawn(&mut self, last_key: Option<std::time::Instant>) {
+        if self.quiet_from.is_some() {
+            return;
+        }
+        let now = crate::clock::now();
+        self.quiet_from = Some(now);
+        if last_key.is_some_and(|at| now.saturating_duration_since(at) < TYPED_WINDOW) {
+            self.typed(now);
+        }
+    }
+    /// The dialog was drawn while the terminal window was out of focus: not seen.
+    pub(crate) fn drawn_away(&mut self) {
+        self.hidden();
+        self.drawn_away = true;
+    }
+    /// The terminal window regained focus: the next draw is a fresh first view, typed-into when
+    /// the dialog was drawn while away; a key within [`APPROVAL_ARM`] of now is typing too.
+    pub(crate) fn focus_gained(&mut self) {
+        let now = crate::clock::now();
+        self.hidden();
+        self.focus_at = Some(now);
+        if std::mem::take(&mut self.drawn_away) {
+            self.typed(now);
+        }
+    }
+    /// Typing reached the dialog at `now`.
+    fn typed(&mut self, now: std::time::Instant) {
+        self.stray = true;
+        self.typed_at = Some(now);
+    }
+    /// Something covers the dialog: it must be seen again before a key answers it.
+    pub(crate) fn hidden(&mut self) {
+        self.quiet_from = None;
+        self.primed = false;
+    }
+    /// The dialog is on screen and the keyboard has been quiet for [`APPROVAL_ARM`].
+    pub(crate) fn armed(&self) -> bool {
+        self.quiet_from.is_some_and(|quiet| {
+            crate::clock::now().saturating_duration_since(quiet) >= APPROVAL_ARM
+        })
+    }
+    /// Typing reached the dialog: Allow needs its key twice.
+    pub(crate) fn typed_into(&self) -> bool {
+        self.stray
+    }
+    /// A key reached the dialog: what it does. Every key restarts the quiet period.
+    pub(crate) fn press(&mut self, press: Press) -> Guarded {
+        let armed = self.armed();
+        let primed = std::mem::take(&mut self.primed);
+        let now = crate::clock::now();
+        if self.quiet_from.is_some() {
+            self.quiet_from = Some(now);
+        }
+        // A key straight after the window regained focus was typed before the dialog was seen.
+        if self
+            .focus_at
+            .is_some_and(|at| now.saturating_duration_since(at) < APPROVAL_ARM)
+        {
+            self.typed(now);
+        }
+        match press {
+            Press::Stray => {
+                self.typed(now);
+                Guarded::Nothing
+            }
+            Press::Neutral => Guarded::Nothing,
+            // An answer key while the keyboard was busy is typing, as any other key is.
+            Press::Allow | Press::Deny if !armed => {
+                self.typed(now);
+                Guarded::TooSoon
+            }
+            Press::Deny => Guarded::Deny,
+            Press::Allow if !self.stray || primed => Guarded::Allow,
+            Press::Allow => {
+                self.primed = true;
+                Guarded::AgainToAllow
+            }
+        }
+    }
+    /// Ages the quiet period past [`APPROVAL_ARM`], as if the dialog had been on screen that
+    /// long with no key.
+    #[cfg(test)]
+    pub(crate) fn age(&mut self) {
+        self.quiet_from = crate::clock::now().checked_sub(APPROVAL_ARM);
+    }
+}
 impl Overlays {
-    /// A different approval is now in front: it starts unscrolled and
-    /// unseen.
+    /// A different approval is now in front: it starts unscrolled and unseen, and typed-into
+    /// only when the one before it was typed into within `TYPED_WINDOW`.
     pub(crate) fn front_changed(&mut self) {
         self.approval_scroll = 0;
-        self.approval_shown = None;
+        self.approval_guard = Guard::after(&self.approval_guard);
+        self.approval_read = false;
+        self.approval_page = APPROVAL_PAGE;
     }
     /// Something covers the dialog (help, the palette, the editor): it must
     /// be seen again before a key answers it.
     pub(crate) fn approval_hidden(&mut self) {
-        self.approval_shown = None;
+        self.approval_guard.hidden();
     }
-    /// The dialog was drawn: its answer keys wait from now, unless it was
-    /// already on screen.
-    pub(crate) fn approval_drawn(&mut self) {
-        self.approval_shown
-            .get_or_insert_with(std::time::Instant::now);
-    }
-    /// The front approval has been on screen for `APPROVAL_ARM`.
+    /// The front approval is on screen and the keyboard has been quiet for `APPROVAL_ARM`.
+    #[cfg(test)]
     pub(crate) fn approval_armed(&self) -> bool {
-        self.approval_shown
-            .is_some_and(|shown| shown.elapsed() >= APPROVAL_ARM)
+        self.approval_guard.armed()
     }
 }
 pub(crate) struct App {
@@ -382,6 +537,12 @@ pub(crate) struct App {
     /// Until when a second Ctrl+C quits; set by the first press on an idle,
     /// empty prompt.
     pub(crate) quit_armed: Option<tokio::time::Instant>,
+    /// When the latest key press of any kind reached the interface (the prompt's included), on
+    /// the guards' clock: typing just before a dialog appears counts as typing at it.
+    pub(crate) last_key: Option<std::time::Instant>,
+    /// The terminal window has focus, as far as the terminal says: true until it reports
+    /// otherwise (a terminal that sends no focus events always looks focused).
+    pub(crate) focused: bool,
     pub(crate) goals: octet_core::goal::GoalRunner,
     /// The one job running off the loop.
     pub(crate) job: Option<crate::jobs::Running>,
@@ -462,7 +623,9 @@ impl App {
             overlay: Overlays {
                 approvals: VecDeque::new(),
                 approval_scroll: 0,
-                approval_shown: None,
+                approval_guard: Guard::default(),
+                approval_read: false,
+                approval_page: APPROVAL_PAGE,
                 help: false,
                 help_scroll: 0,
                 palette: false,
@@ -473,6 +636,8 @@ impl App {
             status_line: String::new(),
             status_kind: StatusKind::Plain,
             quit_armed: None,
+            last_key: None,
+            focused: true,
             goals: octet_core::goal::GoalRunner::default(),
             job: None,
             shell: None,
@@ -999,6 +1164,20 @@ impl App {
         let paused = if paused { "; paused" } else { "" };
         self.error(format!("Goal persistence failed{paused}: {error}"));
     }
+    /// Nothing of the interface can be seen (the terminal is too small, or an editor or the
+    /// shell has it): every dialog must be shown again before a key answers it.
+    pub(crate) fn dialogs_hidden(&mut self) {
+        self.overlay.approval_hidden();
+        if let Some(wait) = self.pairing.as_mut() {
+            wait.hidden();
+        }
+    }
+    /// The interface has the terminal back from an editor or the shell. The keys typed there
+    /// count as a key just now, so a dialog shown again straight after is typed into.
+    pub(crate) fn terminal_back(&mut self) {
+        self.dialogs_hidden();
+        self.last_key = Some(crate::clock::now());
+    }
     /// The pairing question waits for the owner's answer.
     pub(crate) fn pairing_asked(&self) -> bool {
         self.pairing
@@ -1158,16 +1337,24 @@ impl App {
             } => {
                 self.flush_marker();
                 let first = self.overlay.approvals.is_empty();
+                // What the user consents to drops no character: each hidden one is a token.
                 let summary = octet_core::ApprovalSummary {
-                    action: clean(&summary.action),
-                    command: summary.command.as_deref().map(clean),
-                    files: summary.files.iter().map(|f| clean(f)).collect(),
-                    cwd: summary.cwd.as_deref().map(clean),
-                    scope: clean(&summary.scope),
+                    action: octet_core::text::visible(&summary.action),
+                    command: summary
+                        .command
+                        .as_deref()
+                        .map(octet_core::text::visible_lines),
+                    files: summary
+                        .files
+                        .iter()
+                        .map(|f| octet_core::text::visible(f))
+                        .collect(),
+                    cwd: summary.cwd.as_deref().map(octet_core::text::visible),
+                    scope: octet_core::text::visible(&summary.scope),
                 };
                 self.overlay.approvals.push_back(Asked {
                     id,
-                    detail: clean(&detail),
+                    detail: octet_core::text::visible_lines(&detail),
                     summary,
                     arrived: tokio::time::Instant::now(),
                 });
@@ -1177,6 +1364,11 @@ impl App {
                 // Keys reach an approval before the palette, so it must not wait under one: the
                 // palette closes, and (taking no keys while an approval is open) stays closed.
                 self.overlay.palette = false;
+                // Keys reach it before the pairing question too, from now on, frame or no frame:
+                // the question is covered now, not only once a frame draws the approval over it.
+                if let Some(wait) = self.pairing.as_mut() {
+                    wait.hidden();
+                }
             }
             Event::ApprovalClosed(id) => {
                 let front = self.overlay.approvals.front().map(|asked| asked.id);

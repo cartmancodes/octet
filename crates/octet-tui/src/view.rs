@@ -9,6 +9,7 @@ use ratatui::{
     prelude::*,
     widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
 };
+use std::fmt::Write as _;
 use unicode_width::UnicodeWidthStr;
 
 // Warm charcoal and burgundy surfaces with readable, muted crimson accents.
@@ -71,6 +72,8 @@ fn paint(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     frame.render_widget(Block::default().style(Style::default().bg(BG).fg(FG)), area);
     if area.width < 38 || area.height < 12 {
+        // No dialog is drawn: each must be shown again before a key answers it.
+        app.dialogs_hidden();
         frame.render_widget(
             Paragraph::new(
                 "Octet\n\nEnlarge the terminal to at least 38 × 12.\nPress Ctrl+C twice to quit.",
@@ -401,32 +404,75 @@ fn overlays(frame: &mut Frame, area: Rect, app: &mut App, cursor: (u16, u16)) {
         );
     } else if let Some(asked) = app.overlay.approvals.front() {
         let count = app.overlay.approvals.len();
-        approval(frame, area, asked, &mut app.overlay.approval_scroll, count);
-        app.overlay.approval_drawn();
+        // Seen from this frame on, unless the window is away; the guard first, so the frame says
+        // whether it was typed into.
+        if app.focused {
+            app.overlay.approval_guard.drawn(app.last_key);
+        } else {
+            app.overlay.approval_guard.drawn_away();
+        }
+        let typed_into = app.overlay.approval_guard.typed_into();
+        let shown = approval(
+            frame,
+            area,
+            asked,
+            &mut app.overlay.approval_scroll,
+            count,
+            typed_into,
+        );
+        app.overlay.approval_page = shown.page;
+        app.overlay.approval_read |= shown.end;
     } else if let Some(wait) = app.pairing.as_mut()
         && let Some(question) = &wait.question
     {
-        pair_question(frame, area, &question.prompt());
-        wait.drawn();
+        if app.focused {
+            wait.guard.drawn(app.last_key);
+        } else {
+            wait.guard.drawn_away();
+        }
+        pair_question(frame, area, &question.prompt(), wait.guard.typed_into());
     } else {
         frame.set_cursor_position(cursor);
     }
 }
 /// The pairing question over everything: the prompt `octet pair` asks, and its keys.
-fn pair_question(frame: &mut Frame, area: Rect, prompt: &str) {
-    const KEYS: &str = "Y  Yes     N / Enter / Esc  No";
-    let width = cells(prompt.width().max(KEYS.width())).saturating_add(4);
+fn pair_question(frame: &mut Frame, area: Rect, prompt: &str, typed_into: bool) {
+    // Typed into, the blank row above the keys says Yes needs its key twice.
+    const TYPED: &str = "Keys were typed here: Yes needs Y twice in a row";
+    let keys = if typed_into {
+        "Y Y  Yes     N / Enter / Esc  No"
+    } else {
+        "Y  Yes     N / Enter / Esc  No"
+    };
+    let widest = prompt.width().max(TYPED.width());
+    let width = cells(widest).saturating_add(4);
     let width = width.min(area.width.saturating_sub(4));
-    let rows = wrapped(&[prompt], usize::from(width.saturating_sub(4)));
-    let area = modal(area, width, cells(rows.len()).saturating_add(5));
+    let inner = usize::from(width.saturating_sub(4));
+    let rows = wrapped(&[prompt], inner);
+    // Typed into, the warning takes the blank row, wrapped to stay whole when narrow.
+    let typed = if typed_into {
+        wrapped(&[TYPED], inner)
+    } else {
+        vec![String::new()]
+    };
+    let keys = wrapped(&[keys], inner);
+    let area = modal(
+        area,
+        width,
+        cells(rows.len() + typed.len() + keys.len()).saturating_add(3),
+    );
     frame.render_widget(Clear, area);
     let mut lines = vec![Line::default()];
     lines.extend(rows.into_iter().map(|row| Line::from(format!(" {row}"))));
-    lines.push(Line::default());
-    lines.push(Line::from(Span::styled(
-        format!(" {KEYS}"),
-        Style::default().fg(AMBER),
-    )));
+    lines.extend(
+        typed
+            .into_iter()
+            .map(|row| Line::from(Span::styled(format!(" {row}"), Style::default().fg(AMBER)))),
+    );
+    lines.extend(
+        keys.into_iter()
+            .map(|row| Line::from(Span::styled(format!(" {row}"), Style::default().fg(AMBER)))),
+    );
     frame.render_widget(
         Paragraph::new(lines)
             .block(card(" Pair a phone ").border_style(Style::default().fg(AMBER)))
@@ -848,17 +894,153 @@ fn wrapped<S: AsRef<str>>(lines: &[S], width: usize) -> Vec<String> {
         .flat_map(|line| transcript::wrap(line.as_ref(), width))
         .collect()
 }
-/// The approval's lead: what it would do, its command (3 lines at most), its files (5 at most),
-/// where, and what allowing grants.
+/// The longest run of blank-rendering units a line shows as it is; a longer run (padding that
+/// would push the rest out of the dialog) is drawn as a count: `[␠×6000]`.
+const BLANK_RUN: usize = 8;
+/// The longest indentation of spaces a line of the full request keeps as it is (JSON and YAML
+/// nest with spaces); deeper indentation is padding and drawn as a count.
+const INDENT_KEPT: usize = 40;
+/// The fewest blank lines in a row the full request draws as one `(N blank lines)` row.
+const BLANK_LINES: usize = 3;
+/// The length of the escaped token at the start of `text`, when it stands for a character
+/// consent text escapes ([`octet_core::text::hidden`]): `\u{200b}`, `\u{1b}`. Text that only
+/// looks like a token, such as `\u{65}`, is the agent's own text (`visible` leaves a backslash as
+/// it is) and is drawn as text, never counted. A literal `\u{200b}` written by the agent is taken
+/// for the token: a count of it still shows exactly that text and how many times it is there.
+fn token_len(text: &str) -> Option<usize> {
+    let body = text.strip_prefix("\\u{")?;
+    let end = body.find('}')?;
+    let hex = body
+        .get(..end)
+        .filter(|hex| (1..=6).contains(&hex.len()) && hex.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    u32::from_str_radix(hex, 16)
+        .ok()
+        .and_then(char::from_u32)
+        .filter(|&c| octet_core::text::hidden(c))
+        .map(|_| 3 + end + 1)
+}
+/// `line` as the units it is drawn in: each escaped token ([`token_len`]), and each other
+/// character.
+fn units(line: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = line;
+    while let Some(c) = rest.chars().next() {
+        let len = token_len(rest).unwrap_or(c.len_utf8());
+        out.push(&rest[..len]);
+        rest = &rest[len..];
+    }
+    out
+}
+/// Whether `c`, drawn as itself, is blank: whitespace of any kind, the Braille blank, a Hangul
+/// filler.
+fn blank_char(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '\u{2800}' | '\u{3164}' | '\u{115f}' | '\u{1160}' | '\u{ffa0}'
+        )
+}
+/// Whether `unit` draws as blank or as nothing: a blank character, or an escaped token.
+fn padding(unit: &str) -> bool {
+    token_len(unit).is_some() || unit.chars().all(blank_char)
+}
+/// How a count names `unit`: `␠` for a space, a token as itself, any other as its token.
+fn unit_symbol(unit: &str) -> String {
+    match unit {
+        " " => "␠".to_owned(),
+        _ if token_len(unit).is_some() => unit.to_owned(),
+        _ => unit.chars().fold(String::new(), |mut out, c| {
+            let _ = write!(out, "\\u{{{:x}}}", u32::from(c));
+            out
+        }),
+    }
+}
+/// `line` with each run of more than [`BLANK_RUN`] padding units drawn as a count, run-length
+/// encoded in order so nothing is lost, and always closed in brackets so where it ends never
+/// depends on the text after it (`[␠×9]1234` is not `[␠×91]234`): one kind as `[␠×6000]` or
+/// `[\u{a0}×300]`; mixed kinds as each stretch of one kind in turn, `[␠×100 \u{a0}×100]` (a
+/// hundred of each, one after the other), `[␠ \u{a0} ␠ \u{a0}]` (alternating).
+fn blanks_counted(line: &str) -> String {
+    let units = units(line);
+    let mut out = String::with_capacity(line.len());
+    let mut at = 0;
+    while at < units.len() {
+        let run = units[at..].iter().take_while(|unit| padding(unit)).count();
+        if run == 0 {
+            out.push_str(units[at]);
+            at += 1;
+            continue;
+        }
+        let stretch = &units[at..at + run];
+        if run > BLANK_RUN {
+            let mut kinds: Vec<(&str, usize)> = Vec::new();
+            for unit in stretch {
+                match kinds.last_mut() {
+                    Some((kind, count)) if kind == unit => *count += 1,
+                    _ => kinds.push((unit, 1)),
+                }
+            }
+            let counts: Vec<String> = kinds
+                .iter()
+                .map(|&(kind, count)| match count {
+                    1 => unit_symbol(kind),
+                    _ => format!("{}×{count}", unit_symbol(kind)),
+                })
+                .collect();
+            let _ = write!(out, "[{}]", counts.join(" "));
+        } else {
+            out.extend(stretch.iter().copied());
+        }
+        at += run;
+    }
+    out
+}
+/// The full request's lines as the dialog draws them: padding counted (indentation of up to
+/// [`INDENT_KEPT`] spaces kept), and each run of [`BLANK_LINES`] or more lines that are empty or
+/// hold only blank characters drawn as themselves as one `(N blank lines)` row. A line with any
+/// other character, an escaped token or text that looks like one included, is always drawn.
+fn request_lines(detail: &str) -> Vec<String> {
+    let blank = |line: &str| line.chars().all(blank_char);
+    let mut out = Vec::new();
+    let mut lines = detail.lines().peekable();
+    while let Some(line) = lines.next() {
+        if blank(line) {
+            let mut run = vec![line];
+            while let Some(next) = lines.next_if(|next| blank(next)) {
+                run.push(next);
+            }
+            if run.len() >= BLANK_LINES {
+                out.push(format!("({} blank lines)", run.len()));
+            } else {
+                out.extend(run.into_iter().map(blanks_counted));
+            }
+            continue;
+        }
+        let rest = line.trim_start_matches(' ');
+        let indent = line.len() - rest.len();
+        let kept = indent <= INDENT_KEPT && !units(rest).first().is_some_and(|unit| padding(unit));
+        out.push(if kept {
+            format!("{}{}", &line[..indent], blanks_counted(rest))
+        } else {
+            blanks_counted(line)
+        });
+    }
+    out
+}
+/// The approval's lead: what it would do, its command (3 lines at most, padding counted), its
+/// files (5 at most), where, and what allowing grants.
 pub(crate) fn summary_lines(summary: &octet_core::ApprovalSummary) -> Vec<String> {
     let mut lines = vec![summary.action.clone()];
     if let Some(command) = &summary.command {
         let all: Vec<&str> = command.lines().collect();
         for (n, line) in all.iter().take(3).enumerate() {
+            let line = blanks_counted(line);
             lines.push(format!("{} {line}", if n == 0 { "$" } else { " " }));
         }
         if all.len() > 3 {
-            lines.push("  …".into());
+            let more = all.len() - 3;
+            let s = if more == 1 { "" } else { "s" };
+            lines.push(format!("  … {more} more line{s} in the full request"));
         }
     }
     lines.extend(summary.files.iter().take(5).cloned());
@@ -882,20 +1064,30 @@ fn fit_lead(rows: Vec<String>, room: usize, tail: usize) -> Vec<String> {
     let head = if free > 1 { free - 1 } else { free };
     let mut fitted: Vec<String> = rows[..head].to_vec();
     if free > 1 {
-        fitted.push("…".into());
+        fitted.push(LEAD_CUT.into());
     }
     fitted.extend_from_slice(&rows[rows.len() - tail..]);
     fitted
 }
+/// What stands for the lead's rows a small dialog cuts.
+const LEAD_CUT: &str = "… (cut: all of it is in the full request)";
 /// The fewest rows the approval's full request keeps: its borders and one line.
 const REQUEST_ROWS: u16 = 3;
+/// What the approval dialog showed of its full request.
+struct RequestShown {
+    /// Its rows on screen (0 when the box did not fit).
+    page: u16,
+    /// Its last row was on screen.
+    end: bool,
+}
 fn approval(
     frame: &mut Frame,
     area: Rect,
     asked: &crate::app::Asked,
     scroll: &mut u16,
     count: usize,
-) {
+    typed_into: bool,
+) -> RequestShown {
     let area = modal(area, 86, 24);
     frame.render_widget(Clear, area);
     // Framed where there is room, so on a wide screen it reads as a dialog
@@ -921,11 +1113,33 @@ fn approval(
         width,
     )
     .len();
-    // The heading, the keys and the smallest request box (a border and one line) keep their
-    // rows, so the full request can always be scrolled to before it is allowed.
+    // The full request's rows, at the box's inner width (the dialog's, less the box's borders).
+    let rows = wrapped(&request_lines(&asked.detail), width);
+    // The heading and the keys keep their rows. The request box keeps a page (its borders and up
+    // to `APPROVAL_PAGE` rows) where the screen has room after the lead's first row and the rows
+    // that must stay; it never gets less than its borders and one line.
+    // The keys row; typed into, a warning above it, both wrapped to stay whole when narrow.
+    let keys_rows: Vec<String> = if typed_into {
+        wrapped(
+            &[
+                "Keys were typed here: Allow needs A twice in a row",
+                "A A  Allow once     D / Esc  Deny     Ctrl+C  Cancel turn",
+            ],
+            width,
+        )
+    } else {
+        vec![
+            String::new(),
+            "A  Allow once     D / Esc  Deny     Ctrl+C  Cancel turn".to_owned(),
+        ]
+    };
+    let keys_height = cells(keys_rows.len());
+    let room = area.height.saturating_sub(1 + keys_height);
+    let page = REQUEST_ROWS - 1 + cells(rows.len()).clamp(1, crate::app::APPROVAL_PAGE);
+    let must = cells(kept + 1).min(room.saturating_sub(REQUEST_ROWS));
     let lead = fit_lead(
         wrapped(&lines, width),
-        usize::from(area.height.saturating_sub(3 + REQUEST_ROWS)),
+        usize::from(room.saturating_sub(page).max(must)),
         kept,
     );
     // The keys keep their rows; the lead comes next; the full request takes what is left.
@@ -933,7 +1147,7 @@ fn approval(
         Constraint::Length(1),
         Constraint::Length(cells(lead.len())),
         Constraint::Min(0),
-        Constraint::Length(2),
+        Constraint::Length(keys_height),
     ])
     .areas(area);
     frame.render_widget(
@@ -953,24 +1167,36 @@ fn approval(
         .style(Style::default().fg(FG).bg(PANEL)),
         lead_area,
     );
-    let inner = usize::from(request.width.saturating_sub(2));
-    let rows = wrapped(&asked.detail.lines().collect::<Vec<_>>(), inner);
     let visible = request.height.saturating_sub(2);
     *scroll = (*scroll).min(cells(rows.len()).saturating_sub(visible));
-    if request.height >= REQUEST_ROWS {
+    let below = cells(rows.len()).saturating_sub(scroll.saturating_add(visible));
+    let shown = request.height >= REQUEST_ROWS;
+    if shown {
+        let title = match below {
+            0 => " Full request · PgUp/PgDn ".to_owned(),
+            1 => " Full request · 1 more line · PgDn ".to_owned(),
+            n => format!(" Full request · {n} more lines · PgDn "),
+        };
         frame.render_widget(
             Paragraph::new(rows.join("\n"))
                 .scroll((*scroll, 0))
-                .block(card(" Full request · PgUp/PgDn "))
+                .block(card(&title))
                 .style(Style::default().bg(PANEL).fg(MUTED)),
             request,
         );
     }
+    let keys_text: Vec<Line> = keys_rows
+        .iter()
+        .map(|row| Line::from(format!(" {row}")))
+        .collect();
     frame.render_widget(
-        Paragraph::new("\n A  Allow once     D / Esc  Deny     Ctrl+C  Cancel turn")
-            .style(Style::default().fg(AMBER).bg(PANEL)),
+        Paragraph::new(keys_text).style(Style::default().fg(AMBER).bg(PANEL)),
         keys,
     );
+    RequestShown {
+        page: if shown { visible } else { 0 },
+        end: shown && below == 0,
+    }
 }
 
 pub(crate) mod transcript;

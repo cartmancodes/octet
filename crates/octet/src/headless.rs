@@ -2,8 +2,7 @@
 //! Approvals fail closed: print mode denies them, RPC clients answer them.
 use crate::args::{CliError, check_prompt_size};
 use octet_core::{
-    Command, Config, Event, Mode, Outcome, Session, background::Background, event_json,
-    write_event_line,
+    Command, Config, Event, Mode, Outcome, Session, background::Background, write_event_line,
 };
 use serde_json::Value;
 use std::path::PathBuf;
@@ -23,7 +22,14 @@ pub(crate) const TERMINATED: i32 = 143;
 /// the session must still shut down.
 pub(crate) fn warn(text: &str) {
     use std::io::Write;
-    let _ = writeln!(std::io::stderr(), "octet: {text}");
+    let _ = writeln!(std::io::stderr(), "{}", warning(text));
+}
+
+/// `octet: text`, as [`warn`] writes it: without escape sequences, control or invisible
+/// formatting characters (tabs and line breaks stay), so vendor text in a notice or an error
+/// cannot steer the terminal.
+fn warning(text: &str) -> String {
+    format!("octet: {}", octet_core::text::strip(text))
 }
 
 /// `text`'s first line without control or invisible formatting characters:
@@ -37,43 +43,15 @@ pub(crate) fn plain(text: &str) -> String {
         .collect()
 }
 
-/// A Unicode format character (category `Cf`) that a terminal shows as
-/// nothing or uses to reorder text: the bidirectional controls, the
-/// zero-width characters, the soft hyphen, the byte-order mark, the tag
-/// characters and the like. Text with one can show something other than
-/// what it is.
-pub(crate) fn invisible(c: char) -> bool {
-    matches!(
-        u32::from(c),
-        0x00AD
-            | 0x0600..=0x0605
-            | 0x061C
-            | 0x06DD
-            | 0x070F
-            | 0x0890..=0x0891
-            | 0x08E2
-            | 0x180E
-            | 0x200B..=0x200F
-            | 0x202A..=0x202E
-            | 0x2060..=0x2064
-            | 0x2066..=0x206F
-            | 0xFEFF
-            | 0xFFF9..=0xFFFB
-            | 0x110BD
-            | 0x110CD
-            | 0x13430..=0x1343F
-            | 0x1BCA0..=0x1BCA3
-            | 0x1D173..=0x1D17A
-            | 0xE0001
-            | 0xE0020..=0xE007F
-    )
-}
+pub(crate) use octet_core::text::invisible;
 
-/// What a denied approval was for, as it is safe to print.
+/// What a denied approval was for, on one line with every character shown: each hidden one,
+/// line breaks included, as its token (`\u{9d}`).
 pub(crate) fn denied(summary: &octet_core::ApprovalSummary) -> String {
+    use octet_core::text::visible;
     match &summary.command {
-        Some(command) => format!("{}: {}", plain(&summary.action), plain(command)),
-        None => plain(&summary.action),
+        Some(command) => format!("{}: {}", visible(&summary.action), visible(command)),
+        None => visible(&summary.action),
     }
 }
 
@@ -157,7 +135,9 @@ async fn drive_print(
             break stopped;
         };
         if json {
-            write_line(&event_json(&event)).await?;
+            let mut line = Vec::new();
+            write_event_line(&event, &mut line);
+            write_out(&line).await?;
         }
         background.track(&event, held.is_some());
         match event {
@@ -648,9 +628,12 @@ async fn read_line(
     ))
 }
 
-/// The reply text in print mode, streamed to stdout.
-#[derive(Default)]
+/// The reply text in print mode, streamed to stdout through the stripping cleaner, whether or
+/// not stdout is a terminal: escape sequences (even split across chunks), control and invisible
+/// formatting characters go; tabs and line breaks stay. JSON mode is the raw form.
 struct Reply {
+    /// Cleans the reply as it streams.
+    clean: octet_core::text::Sanitizer,
     /// Whether the last text written left a line open.
     open_line: bool,
     /// Whether any reply text was written.
@@ -658,8 +641,23 @@ struct Reply {
     /// A tool call came after the text: the next text is a new paragraph.
     paragraph: bool,
 }
+impl Default for Reply {
+    fn default() -> Self {
+        Self {
+            clean: octet_core::text::Sanitizer::keeping_tabs(),
+            open_line: false,
+            written: false,
+            paragraph: false,
+        }
+    }
+}
 impl Reply {
+    /// `text` as print mode writes it, continuing from the text before it.
+    fn shown(&mut self, text: &str) -> String {
+        self.clean.push(text)
+    }
     async fn text(&mut self, text: &str) -> Result<(), String> {
+        let text = &self.shown(text);
         if !text.is_empty() {
             if std::mem::take(&mut self.paragraph) {
                 write_out(b"\n").await?;
@@ -686,11 +684,6 @@ impl Reply {
         }
         Ok(())
     }
-}
-
-/// Writes `value` as one JSON line.
-async fn write_line(value: &Value) -> Result<(), String> {
-    write_out(format!("{value}\n").as_bytes()).await
 }
 
 /// Writes to stdout and flushes, so a reader sees each line as it happens.
@@ -772,13 +765,35 @@ mod tests {
     }
 
     #[test]
-    fn a_denied_approval_names_one_clean_line() {
+    fn a_denied_approval_names_every_character_on_one_line() {
         let summary = octet_core::ApprovalSummary {
-            command: Some("echo \u{1b}[2Jhi\rthere\nrm -rf /".into()),
+            command: Some("echo \u{1b}[2Jhi\rthere\nrm -rf /\u{9d}x\u{9c}\u{200b}\u{2028}".into()),
             ..octet_core::ApprovalSummary::new("Run\u{1b}[31m a shell command\nsecond")
         };
-        assert_eq!(denied(&summary), "Run[31m a shell command: echo [2Jhithere");
+        assert_eq!(
+            denied(&summary),
+            "Run\\u{1b}[31m a shell command\\u{a}second: \
+             echo \\u{1b}[2Jhi\\u{d}there\\u{a}rm -rf /\\u{9d}x\\u{9c}\\u{200b}\\u{2028}"
+        );
         let bare = octet_core::ApprovalSummary::new("Approve a Codex request");
         assert_eq!(denied(&bare), "Approve a Codex request");
+    }
+
+    #[test]
+    fn print_mode_strips_what_a_terminal_would_act_on() {
+        // A reply, streamed: escape sequences split across chunks go, tabs and lines stay.
+        let mut reply = Reply::default();
+        let chunks = [
+            "hello \u{1b}]0;PWNED-TITLE\u{7} \u{1b}]52;c;cm0gLXJmIH4K",
+            "\u{7} \u{1b}[2J\u{1b}[31mRED\u{1b}[0m \u{1b}]8;;http://evil.example\u{7}click\u{1b}]8;;\u{7}\n",
+            "\tcode\u{9d}0;C1TITLE\u{9c} \u{9b}2Jx zw\u{200b}\u{2028}next\r\n",
+        ];
+        let shown: String = chunks.iter().map(|chunk| reply.shown(chunk)).collect();
+        assert_eq!(shown, "hello   RED click\n\tcode x zw\nnext\n");
+        // A notice or an error.
+        assert_eq!(
+            warning("boom \u{1b}]0;ERR-TITLE\u{7}\u{1b}]52;c;ZXZpbA==\u{7}\u{1b}[1A\rforged"),
+            "octet: boom forged"
+        );
     }
 }

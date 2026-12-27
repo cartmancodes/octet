@@ -367,17 +367,10 @@ fn trust_summary(resolved: &Resolved) -> String {
 }
 
 /// `text` on one line with every control or invisible formatting character
-/// (a line break too) escaped as `\u{…}`, so what is shown is what is there.
+/// (a line break too) and line or paragraph separator escaped as `\u{…}`, so
+/// what is shown is what is there: the consent text rule, shared.
 fn visible(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            if c.is_control() || invisible(c) {
-                format!("\\u{{{:x}}}", u32::from(c))
-            } else {
-                c.to_string()
-            }
-        })
-        .collect()
+    octet_core::text::visible(text)
 }
 
 /// Where the trust record of workflow `hash` is.

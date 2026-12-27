@@ -285,7 +285,7 @@ impl Loop<'_> {
                 self.stop_editor().await;
                 return Ok(Some(Exit::Quit));
             }
-            Wake::Suspend => self.suspend()?,
+            Wake::Suspend => self.suspend(app)?,
         }
         self.dirty = true;
         self.share(app).await;
@@ -325,6 +325,10 @@ impl Loop<'_> {
                 fit(self.terminal)?;
                 Action::Continue
             }
+            Input::FocusGained | Input::FocusLost => {
+                crate::input::focus(app, matches!(input, Input::FocusGained));
+                Action::Continue
+            }
             _ => Action::Continue,
         };
         let exit = self.apply(action, app)?;
@@ -360,7 +364,7 @@ impl Loop<'_> {
                     running.cancel();
                 }
             }
-            Action::Suspend => self.suspend()?,
+            Action::Suspend => self.suspend(app)?,
             Action::Exit(exit) => return Ok(Some(exit)),
         }
         Ok(None)
@@ -376,10 +380,10 @@ impl Loop<'_> {
                 return Ok(());
             }
         };
-        // Stop reading keys so the editor gets them all. A waiting approval
+        // Stop reading keys so the editor gets them all. A waiting dialog
         // is hidden behind it, and must be seen again before a key answers.
         self.keys.reader = None;
-        app.overlay.approval_hidden();
+        app.dialogs_hidden();
         TerminalGuard::restore();
         let (program, args) = edit.command();
         match tokio::process::Command::new(program)
@@ -390,6 +394,7 @@ impl Loop<'_> {
             Ok(child) => self.editing = Some((child, edit)),
             Err(error) => {
                 regain_terminal(self.guard, self.terminal, &mut self.keys.reader)?;
+                app.terminal_back();
                 app.note(format!("Cannot start {}: {error}", edit.editor));
             }
         }
@@ -405,6 +410,7 @@ impl Loop<'_> {
         // of it; clear the record first.
         let _ = crossterm::terminal::disable_raw_mode();
         regain_terminal(self.guard, self.terminal, &mut self.keys.reader)?;
+        app.terminal_back();
         let code = status.as_ref().ok().and_then(ExitStatus::code);
         match edit.finish(code) {
             Ok(text) => app.composer.editor.set(text),
@@ -415,7 +421,7 @@ impl Loop<'_> {
 
     /// Ctrl+Z or SIGTSTP: suspends to the shell. While the editor has the
     /// terminal it restores it on `fg`; Octet only stops alongside it.
-    fn suspend(&mut self) -> io::Result<()> {
+    fn suspend(&mut self, app: &mut App) -> io::Result<()> {
         if self.editing.is_some() {
             // SAFETY: raise only delivers SIGSTOP to this process.
             unsafe {
@@ -423,7 +429,8 @@ impl Loop<'_> {
             }
             return Ok(());
         }
-        self.guard.suspend()?;
+        let guard = self.guard;
+        to_the_shell(app, || guard.suspend())?;
         fit(self.terminal)
     }
 
@@ -446,6 +453,15 @@ impl Loop<'_> {
             let _ = child.kill().await;
         }
     }
+}
+
+/// Hands the terminal to the shell with `stop` (Ctrl+Z or SIGTSTP) until `fg`. A waiting dialog
+/// must be seen again after, and the terminal counts as back even when `stop` fails.
+fn to_the_shell(app: &mut App, stop: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    app.dialogs_hidden();
+    let stopped = stop();
+    app.terminal_back();
+    stopped
 }
 
 /// Whether the frame cap lets a frame be painted now, `last_paint` being when the last one was.
@@ -602,6 +618,20 @@ fn edits_draft(app: &App, key: KeyEvent) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_failed_suspend_still_counts_as_coming_back() {
+        let mut app = crate::test_support::app_for(octet_core::Engine::DEMO);
+        app.event(crate::test_support::approval(7, "rm -rf build"));
+        crate::clock::advance(Duration::from_secs(5));
+        let before = crate::clock::now();
+        let failed = to_the_shell(&mut app, || Err(io::Error::other("no tty")));
+        assert!(failed.is_err());
+        assert!(
+            app.last_key.is_some_and(|at| at >= before),
+            "a failed suspend did not count as coming back"
+        );
+        assert!(!app.overlay.approval_armed());
+    }
     #[test]
     fn only_plain_editing_keys_apply_while_a_session_stops() {
         let mut app = crate::test_support::app_for(octet_core::Engine::DEMO);
