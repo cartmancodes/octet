@@ -37,43 +37,15 @@ pub(crate) fn plain(text: &str) -> String {
         .collect()
 }
 
-/// A Unicode format character (category `Cf`) that a terminal shows as
-/// nothing or uses to reorder text: the bidirectional controls, the
-/// zero-width characters, the soft hyphen, the byte-order mark, the tag
-/// characters and the like. Text with one can show something other than
-/// what it is.
-pub(crate) fn invisible(c: char) -> bool {
-    matches!(
-        u32::from(c),
-        0x00AD
-            | 0x0600..=0x0605
-            | 0x061C
-            | 0x06DD
-            | 0x070F
-            | 0x0890..=0x0891
-            | 0x08E2
-            | 0x180E
-            | 0x200B..=0x200F
-            | 0x202A..=0x202E
-            | 0x2060..=0x2064
-            | 0x2066..=0x206F
-            | 0xFEFF
-            | 0xFFF9..=0xFFFB
-            | 0x110BD
-            | 0x110CD
-            | 0x13430..=0x1343F
-            | 0x1BCA0..=0x1BCA3
-            | 0x1D173..=0x1D17A
-            | 0xE0001
-            | 0xE0020..=0xE007F
-    )
-}
+pub(crate) use octet_core::text::invisible;
 
-/// What a denied approval was for, as it is safe to print.
+/// What a denied approval was for, on one line with every character shown: each hidden one,
+/// line breaks included, as its token (`\u{9d}`).
 pub(crate) fn denied(summary: &octet_core::ApprovalSummary) -> String {
+    use octet_core::text::visible;
     match &summary.command {
-        Some(command) => format!("{}: {}", plain(&summary.action), plain(command)),
-        None => plain(&summary.action),
+        Some(command) => format!("{}: {}", visible(&summary.action), visible(command)),
+        None => visible(&summary.action),
     }
 }
 
@@ -772,12 +744,16 @@ mod tests {
     }
 
     #[test]
-    fn a_denied_approval_names_one_clean_line() {
+    fn a_denied_approval_names_every_character_on_one_line() {
         let summary = octet_core::ApprovalSummary {
-            command: Some("echo \u{1b}[2Jhi\rthere\nrm -rf /".into()),
+            command: Some("echo \u{1b}[2Jhi\rthere\nrm -rf /\u{9d}x\u{9c}\u{200b}\u{2028}".into()),
             ..octet_core::ApprovalSummary::new("Run\u{1b}[31m a shell command\nsecond")
         };
-        assert_eq!(denied(&summary), "Run[31m a shell command: echo [2Jhithere");
+        assert_eq!(
+            denied(&summary),
+            "Run\\u{1b}[31m a shell command\\u{a}second: \
+             echo \\u{1b}[2Jhi\\u{d}there\\u{a}rm -rf /\\u{9d}x\\u{9c}\\u{200b}\\u{2028}"
+        );
         let bare = octet_core::ApprovalSummary::new("Approve a Codex request");
         assert_eq!(denied(&bare), "Approve a Codex request");
     }

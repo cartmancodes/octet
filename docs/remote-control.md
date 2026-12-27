@@ -101,6 +101,8 @@ Phone shows 482 913? Pair "Shubh's iPhone" (ios)? [y/N]
   holds their phone, not yours. Answer `n` (or let the two
   minutes pass), then run `octet pair` again for a fresh link.
 - The name and platform in the prompt are the phone's own claim, shown for convenience.
+  No character of them is dropped: a control, bidirectional or invisible character shows as
+  an escaped token such as `\u{202e}`.
   `Replace` stands in for `Pair` when a phone of that name is already paired: see [Pairing
   a phone again](#pairing-a-phone-again).
 - The link's secret is spent the moment the hub accepts a phone's `pair`, whatever you

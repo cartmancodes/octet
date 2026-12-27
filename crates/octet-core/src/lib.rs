@@ -426,6 +426,7 @@ pub mod model;
 pub mod remote;
 pub mod sessions;
 pub mod skills;
+pub mod text;
 pub use octet_store::JournalSummary;
 pub use sessions::{RecentSession, recent_sessions, recent_sessions_in};
 

@@ -401,8 +401,14 @@ and `Allows: This request only, once`. A Codex command approval names the
 folder Codex sends with it. Codex's file-change request names no folder, so
 its approval names the session's folder, as Claude's approvals do. Below
 that, under the heading "Full request · PgUp/PgDn", is the complete request as
-the vendor sent it, then the keys row. Headless, the denial warning names the
-action and the command's first line.
+the vendor sent it, then the keys row. No character of what you are asked
+to allow is dropped: in the action, the command, the files, the folder and the
+full request, every control character (C0, C1, ESC), bidirectional control,
+zero-width or other invisible formatting character, tag character and U+2028/U+2029
+shows as an escaped token such as `\u{9d}`, the form fleet's trust prompt uses; a
+line break in a command stays a line break. Headless, the denial warning names the
+action and the whole command on one line, shown the same way (a line break as
+`\u{a}`).
 
 **Scrollback.** Scrolling up with PageUp/PageDown stops following: the text
 stays where you put it, and when new rows arrive below, the conversation's
@@ -1109,7 +1115,10 @@ session; an interface or output reader stalled for more than 2 seconds still sto
 it, and the journal says why. A reply shows at most 2 MiB, and ends with a note where it is cut; the
 journal holds the same cut text. A Claude subagent's messages (the Task tool) show
 as tool activity, not as the reply. Escape sequences in vendor and command output
-are removed, including unterminated ones, which end at the line.
+are removed, including unterminated ones, which end at the line, and so are
+invisible formatting characters (bidirectional controls, zero-width and tag
+characters, the soft hyphen, the byte-order mark) except the joiners U+200C and
+U+200D, which shape emoji and scripts; U+2028 and U+2029 break the line.
 
 A turn may run for any length of time. The session is stopped only if the vendor
 sends nothing for this session for 10 minutes inside a turn (time spent waiting on

@@ -1158,16 +1158,24 @@ impl App {
             } => {
                 self.flush_marker();
                 let first = self.overlay.approvals.is_empty();
+                // What the user consents to drops no character: each hidden one is a token.
                 let summary = octet_core::ApprovalSummary {
-                    action: clean(&summary.action),
-                    command: summary.command.as_deref().map(clean),
-                    files: summary.files.iter().map(|f| clean(f)).collect(),
-                    cwd: summary.cwd.as_deref().map(clean),
-                    scope: clean(&summary.scope),
+                    action: octet_core::text::visible(&summary.action),
+                    command: summary
+                        .command
+                        .as_deref()
+                        .map(octet_core::text::visible_lines),
+                    files: summary
+                        .files
+                        .iter()
+                        .map(|f| octet_core::text::visible(f))
+                        .collect(),
+                    cwd: summary.cwd.as_deref().map(octet_core::text::visible),
+                    scope: octet_core::text::visible(&summary.scope),
                 };
                 self.overlay.approvals.push_back(Asked {
                     id,
-                    detail: clean(&detail),
+                    detail: octet_core::text::visible_lines(&detail),
                     summary,
                     arrived: tokio::time::Instant::now(),
                 });

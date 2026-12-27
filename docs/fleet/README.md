@@ -281,7 +281,8 @@ Trust this workflow and run it? [y/N]
 ```
 
 Each value is shown whole and as it is: a control character, a bidirectional override or a
-zero-width character is shown escaped (`\u{202e}`), a line break in a binary path too, and every
+zero-width character, a tag character or U+2028/U+2029 is shown escaped (`\u{202e}`), a line
+break in a binary path too, and every
 line of a multi-line test command on a line of its own, so the prompt cannot show something other
 than what would run.
 
