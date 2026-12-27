@@ -50,6 +50,19 @@ impl Driver {
                 recover::options(reason).join(", ")
             )));
         }
+        // The ceiling `max_rounds` has at validation.
+        if let Decision::Rounds { n } = decision
+            && n > crate::validate::MAX_ROUNDS
+        {
+            return Err(RunnerError::Refused(
+                crate::validate::ValidationError::LimitTooHigh {
+                    key: "max_rounds",
+                    found: n,
+                    max: crate::validate::MAX_ROUNDS,
+                }
+                .to_string(),
+            ));
+        }
         let decision = match decision {
             Decision::Kill => {
                 if let ProcessCheck::Verified(pids) = &obs.processes {

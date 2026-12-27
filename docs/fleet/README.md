@@ -130,7 +130,7 @@ silently ignored.
 |---|---|
 | `version` | Must be `1`. |
 | `name` | The workflow's name, shown in `status`. |
-| `limits.max_rounds` | Backward jumps allowed per edge (default 5: the first attempt plus five revisions; at most 50). Past it the run pauses `round_limit`, where `rounds N` raises the cap. |
+| `limits.max_rounds` | Backward jumps allowed per edge (default 5: the first attempt plus five revisions; at most 50). Past it the run pauses `round_limit`, where `rounds N` raises the cap (N at most 50 too). |
 | `limits.transient_retries` | Automatic retries of a transient failure per attempt (default 3; at most 20). |
 | `profiles` | Named provider settings, below. |
 | `roles` | Named kinds of work, below. |
@@ -439,7 +439,7 @@ Every pause can also be ended with `stop`. After a decision is logged, the next 
 |---|---|---|
 | `reconcile` (change step) | A coder's attempt ended unfinished (crash, signal or transient failure) and left the tree changed. | `keep` → continue the same vendor session (or a fresh one if none was logged), told it was interrupted and its partial changes are in place · `adopt` → the current tree becomes the change's candidate; next is the tests step · `stop` |
 | `reconcile` (tests step) | The tester's turn ended unfinished and left the tree changed. | `keep` → continue the tester · `adopt` → the tester's edits become a derived candidate; next is the evidence runner on it · `stop` |
-| `round_limit` | A jump back would exceed `max_rounds` on that edge. | `continue` → the pending jump is taken (one round past the limit) · `rounds N` → raise the cap (it never lowers it), then the same · `stop` |
+| `round_limit` | A jump back would exceed `max_rounds` on that edge. | `continue` → the pending jump is taken (one round past the limit) · `rounds N` → raise the cap (it never lowers it; N above 50 is refused), then the same · `stop` |
 | `stalled` | A round made no progress (below). | `continue` → go on past the stall · `rounds N` → the same, with the cap raised to N (a smaller N leaves the cap as it is) · `stop` |
 | `unstable_tests` | The tree changed during the test commands on three runs of the list. | `retry` → the evidence runner starts afresh on the current tip, restart count reset · `stop` |
 | `drift` | The live tree is not the tree the run last recorded. The pause shows the diffstat between the two trees and the `git diff <recorded> <live>` command that shows the whole change. | `adopt` → the live tree becomes a derived candidate (origin `drift`); next is whatever step is now due: once a change exists, its tests and then its review run again on the new candidate (the coder does not); before that, the run goes on to the next document step · `stop` |

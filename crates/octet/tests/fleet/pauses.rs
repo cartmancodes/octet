@@ -293,6 +293,41 @@ fn paused_at_the_round_limit(bench: &Bench) {
     assert_eq!(last_pause(&bench.records()), PauseReason::RoundLimit);
 }
 
+/// `--rounds N` at a round-limit pause has the ceiling `max_rounds` has at
+/// validation: above 50 it is refused, with validation's message, and
+/// nothing runs; 50 is taken.
+#[test]
+fn a_rounds_decision_has_the_max_rounds_ceiling() {
+    let bench = Bench::new("octet-fleet-rounds-ceiling");
+    paused_at_the_round_limit(&bench);
+    let played = bench.played().len();
+    for n in ["51", "4000000000"] {
+        let refused = bench
+            .resume_args(&["--decision", "rounds", "--rounds", n])
+            .finish();
+        refused.expect_code(2);
+        let said = format!("limits.max_rounds: must be at most 50, found {n}");
+        assert!(refused.stderr.contains(&said), "{n}: {}", refused.stderr);
+        assert_eq!(bench.played().len(), played, "{n}: a turn was played");
+        assert_eq!(last_pause(&bench.records()), PauseReason::RoundLimit);
+        assert!(
+            !bench
+                .records()
+                .iter()
+                .any(|record| matches!(record, Record::Decision { .. })),
+            "{n}: a decision was logged"
+        );
+    }
+    bench
+        .resume_args(&["--decision", "rounds", "--rounds", "50"])
+        .finish()
+        .expect_code(0);
+    assert!(matches!(
+        bench.records().last(),
+        Some(Record::Completed { .. })
+    ));
+}
+
 /// The trust hash of `workflow`, as `octet fleet run` computes it.
 fn trust_hash(bench: &Bench, workflow: &serde_json::Value) -> String {
     use std::io::Write as _;
