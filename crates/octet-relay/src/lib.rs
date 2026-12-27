@@ -405,7 +405,10 @@ struct Registration {
 /// A phone socket of a registration.
 struct Phone {
     /// Where its hub data connection goes; taken by the first data connection that names it.
+    /// While it is here the phone is waiting.
     hub: Option<oneshot::Sender<Upgraded>>,
+    /// The key of the address it came from.
+    address: String,
 }
 
 /// A hub data connection on its way to its phone, with the place it holds.
@@ -580,10 +583,10 @@ impl Shared {
         Some((held, ids))
     }
 
-    /// Takes a place for a phone on `channel` and asks its hub to connect: the place, where
-    /// the hub data connection will come, and a receiver that ends with the registration. The
-    /// close code to refuse the phone with otherwise.
-    fn join(self: &Arc<Self>, channel: &str) -> Result<Joined, u16> {
+    /// Takes a place for a phone at `client` on `channel` and asks its hub to connect: the
+    /// place, where the hub data connection will come, and a receiver that ends with the
+    /// registration. The close code to refuse the phone with otherwise.
+    fn join(self: &Arc<Self>, channel: &str, client: &Client) -> Result<Joined, u16> {
         let mut id = [0; 16];
         let random = getrandom::fill(&mut id);
         let mut state = self.state();
@@ -594,7 +597,14 @@ impl Shared {
             counts.no_hub += 1;
             return Err(NO_HUB);
         };
-        if registration.phones.len() >= self.limits.phones_per_channel {
+        let waiting = registration
+            .phones
+            .values()
+            .filter(|phone| phone.hub.is_some() && phone.address == client.key)
+            .count();
+        if registration.phones.len() >= self.limits.phones_per_channel
+            || waiting >= self.limits.waiting_phones_per_address
+        {
             counts.limited += 1;
             return Err(LIMIT);
         }
@@ -609,9 +619,11 @@ impl Shared {
             return Err(LIMIT);
         }
         let (hub, arrived) = oneshot::channel();
-        registration
-            .phones
-            .insert(id.clone(), Phone { hub: Some(hub) });
+        let phone = Phone {
+            hub: Some(hub),
+            address: client.key.clone(),
+        };
+        registration.phones.insert(id.clone(), phone);
         counts.phones += 1;
         Ok(Joined {
             place: Place {
@@ -1358,7 +1370,7 @@ async fn phone(shared: &Arc<Shared>, socket: Socket, channel: &str, address: &Cl
         place,
         arrived,
         ended,
-    } = match shared.join(channel) {
+    } = match shared.join(channel, address) {
         Ok(joined) => joined,
         Err(NO_HUB) => return close(socket, NO_HUB, "no hub").await,
         Err(RELAY_ERROR) => {

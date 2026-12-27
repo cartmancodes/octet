@@ -35,6 +35,10 @@ pub struct Limits {
     /// [`Limits::sockets_per_address`] for an IPv6 /48 as a whole, beside the count for each /64
     /// in it.
     pub sockets_per_ipv6_48: usize,
+    /// Of one channel's places, those still waiting for their hub data connection that one
+    /// client address (an IPv4 address, or an IPv6 /64) may hold; one more is closed with 4429.
+    /// Places already spliced do not count, so the phones of a household can share an address.
+    pub waiting_phones_per_address: usize,
     /// Phone sockets one client address may open per minute; one more is closed with 4429.
     pub connects_per_minute: u32,
     /// Hub control sockets (registration attempts) one client address may open per minute; one
@@ -67,6 +71,7 @@ impl Default for Limits {
             sockets_per_address: 64,
             channels_per_ipv6_48: 64,
             sockets_per_ipv6_48: 1_024,
+            waiting_phones_per_address: 2,
             connects_per_minute: 30,
             registrations_per_minute: 10,
             bytes_per_second: 262_144,

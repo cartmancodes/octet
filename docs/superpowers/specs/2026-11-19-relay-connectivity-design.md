@@ -402,8 +402,13 @@ to be permanent.
   The handshake accepts only an exact-size first message, the hub bounds how many it will
   entertain, and an unknown key that does not present a valid pairing secret is refused. The
   handshake and frame reassembly get fuzz tests. Such a person can also fill a channel's 16
-  places at the relay for 10 seconds at a time, keeping its phones out; the relay's per-address
-  limit is the only brake on that.
+  places at the relay, each for about 10 seconds, and by coming back keep its phones out for as
+  long as they like. The relay's brakes are the per-address connect rate (about 5 places held
+  per address) and a cap of 2 places per address that still wait for the hub's data connection
+  (places already spliced do not count), so it takes 4 addresses (or IPv6 /64s) at the least,
+  and 8 once the hub stops splicing. That raises the number of addresses needed and does not end
+  the problem; the lasting fix, a per-device ticket the hub issues and checks before the
+  relay gives a phone a place, is a protocol change left for the owner.
 - **A photographed pairing code** is single-use, expires in 10 minutes, and still needs the
   confirmation at the Mac. Whoever uses it first is the one held: the Mac shows a code, and the
   owner's own phone shows a refusal and no code, so the owner answers no. A guess at the code is

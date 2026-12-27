@@ -64,6 +64,7 @@ fn roomy_limits() -> Limits {
         sockets_per_address: 10_000,
         channels_per_ipv6_48: 10_000,
         sockets_per_ipv6_48: 10_000,
+        waiting_phones_per_address: 10_000,
         ..Limits::default()
     }
 }
@@ -1627,4 +1628,49 @@ async fn silent_connections_give_back_what_their_address_held() {
     holds_again(addr, "2001:db8:1::1").await;
     holds_again(addr, "2001:db8:2::1").await;
     holds_again(addr, "198.51.100.1").await;
+}
+
+#[tokio::test]
+async fn one_address_holds_at_most_two_of_a_channels_waiting_places() {
+    let relay = by_header(Limits {
+        waiting_phones_per_address: 2,
+        ..roomy_limits()
+    })
+    .await;
+    let key = new_key();
+    let channel = channel_of(&key);
+    let mut control = register(relay.addr, &key).await;
+    let phone_from = async |address: &str| {
+        try_open(
+            relay.addr,
+            &phone_path(&channel),
+            &[(ADDRESS_HEADER, address)],
+        )
+        .await
+        .expect("upgraded")
+    };
+    let mut waiting = Vec::new();
+    for _ in 0..2 {
+        waiting.push(phone_from("198.51.100.1").await);
+        next_connect(&mut control).await;
+    }
+    let mut third = phone_from("198.51.100.1").await;
+    assert_eq!(closed_with(&mut third).await, Some(4429));
+    waiting.push(phone_from("198.51.100.2").await);
+    let id = next_connect(&mut control).await;
+    // The same /64 is the same address.
+    for address in ["2001:db8:1:1::1", "2001:db8:1:1:ffff::2"] {
+        waiting.push(phone_from(address).await);
+        next_connect(&mut control).await;
+    }
+    let mut third = phone_from("2001:db8:1:1::3").await;
+    assert_eq!(closed_with(&mut third).await, Some(4429));
+    // A spliced place no longer waits, so its address may have another waiting.
+    let _data = open(relay.addr, &data_path(&channel, &id)).await;
+    waiting.push(phone_from("198.51.100.2").await);
+    next_connect(&mut control).await;
+    waiting.push(phone_from("198.51.100.2").await);
+    next_connect(&mut control).await;
+    let mut third = phone_from("198.51.100.2").await;
+    assert_eq!(closed_with(&mut third).await, Some(4429));
 }

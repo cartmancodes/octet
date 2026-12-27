@@ -140,7 +140,8 @@ connections still sending their request (one more is closed as it is accepted, u
 phone connections and 10 registration attempts a minute per client address (an IPv6 address
 counts by its /64); what one client address holds at once: 8 registered channels and 64 open
 sockets (control, phone and data alike) for an IPv4 address or an IPv6 /64, and 64 channels and
-1,024 sockets for an IPv6 /48 as a whole; 256 KiB a second per connection after a 4 MiB burst, every message counting
+1,024 sockets for an IPv6 /48 as a whole; of one channel's 16 places, at most 2 still waiting
+for their hub per client address (places already spliced do not count); 256 KiB a second per connection after a 4 MiB burst, every message counting
 (control messages, pings and pongs too); 10 seconds for a phone's hub to connect, for a hub to
 answer its challenge, and for a client to send its request; a ping every 20 seconds, and a
 connection that leaves two unanswered is dropped. Over a limit the newcomer is refused; an
@@ -157,7 +158,22 @@ sockets 313 (or 20 /48s).
 The trade-off is people behind one address. Carrier-grade NAT on mobile networks, and offices,
 put many users behind one IPv4 address, and they share its allowance: 64 sockets is about three
 Macs with 16 phones each, or some 60 phones at once, and 8 registered hubs. Past that, the next
-one is refused with 4429 and retries on its reconnect schedule. If real users meet the caps,
+one is refused with 4429 and retries on its reconnect schedule. Of one channel's places, one address may hold
+only 2 that still wait for the hub's data connection: three phones of one household that
+connect in the same instant (the hub splices in milliseconds) see the third retry.
+
+**Someone who knows a channel id** (a revoked phone, anyone who saw the pairing QR code) can
+still keep that channel's phones out by holding its 16 places, coming back as each one ends. A
+place the hub has spliced is held until the hub drops a phone that never says hello (10
+seconds), and the per-minute connect rate (30) bounds those to about 5 per address. A place the
+hub has not spliced (it ignores connects past its own rate) waits up to 10 seconds, and the cap
+bounds those to 2 per address. So holding all 16 takes 4 addresses at the least and 8 once the
+hub stops splicing (4 either way before the cap). That raises the number of addresses needed; it
+does not end the problem. The lasting fix is a per-device
+ticket the hub hands out and checks before the relay gives a phone a place: a protocol change,
+left for the owner.
+
+If real users meet the caps,
 raise them in `crates/octet-relay/src/limits.rs`, knowing that each raise lowers the number of
 addresses it takes to fill the relay.
 
