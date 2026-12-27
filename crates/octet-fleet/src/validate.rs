@@ -249,6 +249,13 @@ pub struct ResolvedProfile {
     /// this existed, and its workflow's trust hash is unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<String>,
+    /// The git hash of the binary's content, for a binary inside the work
+    /// tree or the data directory ([`crate::store::pin_binaries`]): a step
+    /// there may rewrite it, so the trust decision covers the content and
+    /// every launch checks it. `None` for any other binary, and left out of
+    /// the JSON, so such a workflow's trust hash is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary_hash: Option<String>,
 }
 
 impl Step {
@@ -786,6 +793,7 @@ fn resolve_profile(
         mode: mode.to_owned(),
         approval_timeout_secs,
         auth,
+        binary_hash: None,
     })
 }
 

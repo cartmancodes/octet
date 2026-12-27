@@ -346,10 +346,17 @@ fn trust_summary(resolved: &Resolved) -> String {
     {
         let _ = writeln!(
             text,
-            "  {}: {} {} (mode {}{})",
+            "  {}: {} {}{} (mode {}{})",
             visible(id),
             visible(&profile.engine),
             visible(&profile.binary.display().to_string()),
+            profile
+                .binary_hash
+                .as_deref()
+                .map_or_else(String::new, |hash| format!(
+                    " (content {}, checked before every launch)",
+                    visible(hash)
+                )),
             visible(&profile.mode),
             profile
                 .auth
@@ -407,6 +414,103 @@ async fn remember_trust(data_dir: &Path, hash: &str, summary: &str) -> Result<()
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
         Err(e) => Err(fail(e)),
     }
+}
+
+/// The trust hash of `resolved`: the git hash of its JSON, which holds every
+/// value the trust prompt shows.
+async fn trust_hash(repo_top: &Path, resolved: &Resolved) -> Result<String, CliError> {
+    let bytes = serde_json::to_vec(resolved).map_err(|e| CliError::Run(e.to_string()))?;
+    store::workflow_hash(repo_top, &bytes)
+        .await
+        .map_err(|e| CliError::Run(plain(&e.to_string())))
+}
+
+/// The trust hash of `resolved` with no binary's content pinned: the same
+/// for a workflow whose pinned binaries alone changed, so their trusted
+/// content can be found and compared.
+async fn shape_hash(repo_top: &Path, resolved: &Resolved) -> Result<String, CliError> {
+    let mut shape = resolved.clone();
+    for step in &mut shape.steps {
+        step.profile.binary_hash = None;
+    }
+    trust_hash(repo_top, &shape).await
+}
+
+/// Where the content of the pinned binaries of the trusted workflow of
+/// shape `shape` is recorded.
+fn pins_path(data_dir: &Path, shape: &str) -> Result<PathBuf, CliError> {
+    Ok(trust_path(data_dir, shape)?.with_extension("binaries"))
+}
+
+/// Each pinned binary and its content.
+fn pins(resolved: &Resolved) -> std::collections::BTreeMap<String, String> {
+    resolved
+        .steps
+        .iter()
+        .filter_map(|step| {
+            let hash = step.profile.binary_hash.clone()?;
+            Some((step.profile.binary.display().to_string(), hash))
+        })
+        .collect()
+}
+
+/// A line for each pinned binary whose content differs from what was last
+/// trusted for this workflow: why it asks again. None when nothing was
+/// trusted before or nothing is pinned.
+async fn changed_binaries(
+    data_dir: &Path,
+    shape: &str,
+    resolved: &Resolved,
+) -> Result<Vec<String>, CliError> {
+    let now = pins(resolved);
+    if now.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Ok(bytes) = tokio::fs::read(pins_path(data_dir, shape)?).await else {
+        return Ok(Vec::new());
+    };
+    let before: std::collections::BTreeMap<String, String> =
+        serde_json::from_slice(&bytes).unwrap_or_default();
+    Ok(now
+        .iter()
+        .filter_map(|(binary, hash)| {
+            let trusted = before.get(binary)?;
+            (trusted != hash).then(|| {
+                format!(
+                    "The binary {} changed since this workflow was last trusted (content {}, \
+                     now {}).",
+                    visible(binary),
+                    visible(trusted),
+                    visible(hash)
+                )
+            })
+        })
+        .collect())
+}
+
+/// Records the content of the trusted workflow's pinned binaries, owner-only,
+/// replacing an earlier record for the same shape.
+async fn remember_binaries(
+    data_dir: &Path,
+    shape: &str,
+    resolved: &Resolved,
+) -> Result<(), CliError> {
+    let pins = pins(resolved);
+    if pins.is_empty() {
+        return Ok(());
+    }
+    let path = pins_path(data_dir, shape)?;
+    let fail = |e: std::io::Error| CliError::Run(format!("Cannot record the trust decision: {e}"));
+    let bytes = serde_json::to_vec(&pins).map_err(|e| CliError::Run(e.to_string()))?;
+    match tokio::fs::remove_file(&path).await {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(fail(e)),
+        _ => {}
+    }
+    let mut file = octet_store::create_private(&path).await.map_err(fail)?;
+    tokio::io::AsyncWriteExt::write_all(&mut file, &bytes)
+        .await
+        .map_err(fail)?;
+    file.sync_all().await.map_err(fail)
 }
 
 // ---- reading the user --------------------------------------------------
@@ -1274,7 +1378,7 @@ async fn run_command(
         }
     };
     let workflow = load_workflow(&spec, &cwd).await?;
-    let resolved = match validated(&workflow, &cwd, &data_dir) {
+    let mut resolved = match validated(&workflow, &cwd, &data_dir) {
         Ok(resolved) => resolved,
         Err(errors) => return Ok(report_errors(&errors)),
     };
@@ -1292,41 +1396,23 @@ async fn run_command(
         .map_err(snapshot_error)?;
     let data_dir = crate::make_data_dir(&data_dir)?;
     let journal_dir = journal_dir.map(|_| data_dir.clone());
-    let bytes = serde_json::to_vec(&resolved).map_err(|e| CliError::Run(e.to_string()))?;
-    let hash = store::workflow_hash(&repo.top, &bytes)
+    // A binary a step could rewrite is trusted by its content too.
+    store::pin_binaries(&mut resolved, &repo.top, &data_dir)
         .await
         .map_err(|e| CliError::Run(plain(&e.to_string())))?;
+    let hash = trust_hash(&repo.top, &resolved).await?;
     // The terminal answers questions unless stdin carried the task.
     let interactive = terminal() && !from_stdin;
     let signals = watch_signals()?;
     let prompter = Prompter::new();
-    let known = tokio::fs::try_exists(trust_path(&data_dir, &hash)?)
-        .await
-        .unwrap_or(false);
-    if !known {
-        let summary = trust_summary(&resolved);
-        say(&format!("{summary}\n"));
-        let allowed = if trust {
-            true
-        } else if interactive {
-            let mut signals = signals.clone();
-            let answer = tokio::select! {
-                answer = prompter.ask("Trust this workflow and run it? [y/N] ") => answer,
-                name = next_signal(&mut signals) => return Ok(signal_code(name)),
-            };
-            answer.is_some_and(|answer| yes(&answer))
-        } else {
-            return Err(CliError::Usage(
-                "Running a workflow is a trust decision, and nothing here can ask. \
-                 Review the above and pass --trust."
-                    .into(),
-            ));
-        };
-        if !allowed {
-            say("Not trusted; nothing was started.\n");
-            return Ok(2);
-        }
-        remember_trust(&data_dir, &hash, &summary).await?;
+    let asked = Asked {
+        trust,
+        interactive,
+        signals: &signals,
+        prompter: &prompter,
+    };
+    if let Some(code) = decide_trust(&data_dir, &repo.top, &resolved, &hash, &asked).await? {
+        return Ok(code);
     }
     let start = Start {
         workflow: resolved,
@@ -1346,6 +1432,61 @@ async fn run_command(
         console: Console::new(),
     };
     drive(&front, Call::Start(Box::new(start))).await
+}
+
+/// How the trust question may be answered: `--trust`, or a terminal.
+struct Asked<'a> {
+    trust: bool,
+    interactive: bool,
+    signals: &'a Signals,
+    prompter: &'a Prompter,
+}
+
+/// Shows what an untrusted workflow would run and asks whether to trust it,
+/// recording a yes. `Some(code)` when the run must not start: not trusted,
+/// or a signal came first.
+async fn decide_trust(
+    data_dir: &Path,
+    repo_top: &Path,
+    resolved: &Resolved,
+    hash: &str,
+    asked: &Asked<'_>,
+) -> Result<Option<i32>, CliError> {
+    let known = tokio::fs::try_exists(trust_path(data_dir, hash)?)
+        .await
+        .unwrap_or(false);
+    if known {
+        return Ok(None);
+    }
+    let shape = shape_hash(repo_top, resolved).await?;
+    for line in changed_binaries(data_dir, &shape, resolved).await? {
+        say(&format!("{line}\n"));
+    }
+    let summary = trust_summary(resolved);
+    say(&format!("{summary}\n"));
+    let allowed = if asked.trust {
+        true
+    } else if asked.interactive {
+        let mut signals = asked.signals.clone();
+        let answer = tokio::select! {
+            answer = asked.prompter.ask("Trust this workflow and run it? [y/N] ") => answer,
+            name = next_signal(&mut signals) => return Ok(Some(signal_code(name))),
+        };
+        answer.is_some_and(|answer| yes(&answer))
+    } else {
+        return Err(CliError::Usage(
+            "Running a workflow is a trust decision, and nothing here can ask. \
+             Review the above and pass --trust."
+                .into(),
+        ));
+    };
+    if !allowed {
+        say("Not trusted; nothing was started.\n");
+        return Ok(Some(2));
+    }
+    remember_trust(data_dir, hash, &summary).await?;
+    remember_binaries(data_dir, &shape, resolved).await?;
+    Ok(None)
 }
 
 /// `status`: every run in a table, or one run in detail.

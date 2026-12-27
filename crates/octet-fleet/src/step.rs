@@ -196,6 +196,30 @@ async fn attend(
     if let Err(end) = test_pause(plan, "go").await {
         return Ok(end);
     }
+    // A binary in the work tree or the data directory may have been
+    // rewritten since the workflow was trusted: the changed file is never
+    // launched, and nothing trusts it again here.
+    if let Some(trusted) = &plan.step.profile.binary_hash {
+        let binary = &plan.step.profile.binary;
+        match crate::store::binary_hash(&plan.cwd, binary).await {
+            Ok(now) if now == *trusted => {}
+            Ok(now) => {
+                return Ok(local(format!(
+                    "The vendor binary {} changed since the workflow was trusted (content \
+                     {trusted}, now {now}), so it was not launched. Put it back as it was and \
+                     retry, or start a new run to review and trust the new one.",
+                    binary.display()
+                )));
+            }
+            Err(error) => {
+                return Ok(local(format!(
+                    "Cannot check the vendor binary {} against the trusted one, so it was not \
+                     launched: {error}",
+                    binary.display()
+                )));
+            }
+        }
+    }
     // Only now may the vendor run.
     if let Err(error) = gate::release(&plan.attempt_dir).await {
         return Ok(local(format!("Cannot release the vendor: {error}")));

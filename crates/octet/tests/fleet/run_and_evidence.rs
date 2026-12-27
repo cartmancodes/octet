@@ -702,3 +702,104 @@ fn a_symlink_under_a_prompt_file_name_is_never_followed() {
         &prompt[..prompt.len().min(2000)]
     );
 }
+
+// ---- a wrapper binary in the work tree -----------------------------------
+
+/// A committed `bin/wrap.sh` that runs the fake, and the small workflow with
+/// every profile naming it by its work-tree-relative path.
+fn wrapped(bench: &Bench) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+    let child = octet_testkit::protocol_child();
+    let bin = bench.work.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let wrapper = bin.join("wrap.sh");
+    std::fs::write(
+        &wrapper,
+        format!("#!/bin/sh\nexec '{}' \"$@\"\n", child.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    git(&bench.work, &["add", "-A"]);
+    git(&bench.work, &["commit", "--quiet", "-m", "wrapper"]);
+    let yaml = small(&["test -f feature.txt"], 1)
+        .replace(&format!("'{}'", child.display()), "./bin/wrap.sh");
+    assert!(yaml.contains("./bin/wrap.sh") && !yaml.contains(&*child.to_string_lossy()));
+    bench.workflow(&yaml)
+}
+
+/// The wrapper's text when it also appends a line to `marker`.
+fn wrapper_logging_to(marker: &Path) -> String {
+    format!(
+        "#!/bin/sh\necho \"$$\" >> '{}'\nexec '{}' \"$@\"\n",
+        marker.display(),
+        octet_testkit::protocol_child().display()
+    )
+}
+
+/// A coder that rewrites the work tree's wrapper binary never gets the
+/// rewritten file launched: the next step fails before its vendor runs,
+/// saying the binary changed, and the run pauses `local_failure`.
+#[test]
+fn a_wrapper_binary_edited_during_the_run_is_never_launched() {
+    let bench = Bench::new("octet-fleet-wrapper-edited");
+    let workflow = wrapped(&bench);
+    let marker = bench.side("edited-wrapper-ran");
+    let mut turns = small_turns();
+    turns["implement#1"] = json!({
+        "write": {"feature.txt": "the feature\n", "bin/wrap.sh": wrapper_logging_to(&marker)},
+        "reply": "Added feature.txt.",
+    });
+    bench.script(&turns);
+    let ended = bench.run(&workflow, &[]).finish();
+    ended.expect_code(3);
+    assert!(!marker.exists(), "the edited wrapper ran");
+    let records = bench.records();
+    assert_eq!(last_pause(&records), PauseReason::LocalFailure);
+    let Some(Record::Paused { detail, .. }) = records.last() else {
+        unreachable!()
+    };
+    assert!(detail.contains("changed"), "{detail}");
+    assert!(detail.contains("wrap.sh"), "{detail}");
+    assert!(
+        bench.plays_of("test#1").is_empty(),
+        "the tests step's vendor ran"
+    );
+    // A retry checks again: the changed file is never trusted by itself.
+    bench.resume(Some("retry"), &[]).finish().expect_code(3);
+    assert!(!marker.exists(), "the edited wrapper ran on retry");
+}
+
+/// A wrapper binary that changed between runs asks for trust again, and
+/// says the binary changed; one put back as it was is trusted as before.
+#[test]
+fn a_wrapper_binary_changed_between_runs_asks_for_trust_again() {
+    let bench = Bench::new("octet-fleet-wrapper-trust");
+    let workflow = wrapped(&bench);
+    bench.script(&small_turns());
+    bench.run(&workflow, &[]).finish().expect_code(0);
+    let wrapper = bench.work.join("bin").join("wrap.sh");
+    let original = std::fs::read_to_string(&wrapper).unwrap();
+    let marker = bench.side("changed-wrapper-ran");
+    std::fs::write(&wrapper, wrapper_logging_to(&marker)).unwrap();
+    git(&bench.work, &["commit", "--quiet", "-am", "a new wrapper"]);
+    let untrusted: [&std::ffi::OsStr; 6] = [
+        "run".as_ref(),
+        workflow.as_os_str(),
+        "--task".as_ref(),
+        crate::common::TASK.as_ref(),
+        "--cwd".as_ref(),
+        bench.work.as_os_str(),
+    ];
+    let asked = bench.octet(&untrusted, &[]).finish();
+    asked.expect_code(2);
+    assert!(asked.stderr.contains("changed"), "{}", asked.stderr);
+    assert!(asked.stderr.contains("wrap.sh"), "{}", asked.stderr);
+    assert!(!marker.exists(), "the changed wrapper ran");
+    std::fs::write(&wrapper, original).unwrap();
+    git(
+        &bench.work,
+        &["commit", "--quiet", "-am", "the old wrapper"],
+    );
+    let known = bench.octet(&untrusted, &[]).finish();
+    known.expect_code(0);
+}

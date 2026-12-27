@@ -464,6 +464,60 @@ pub async fn workflow_hash(repo_top: &Path, resolved_json: &[u8]) -> Result<Stri
     Ok(String::from_utf8_lossy(&out).trim().to_string())
 }
 
+/// The git hash of the content of the file `binary` names (a symlink is
+/// followed), as `git hash-object --no-filters --stdin` prints it, run in
+/// `dir`.
+///
+/// # Errors
+///
+/// [`StoreError::Io`] when the file cannot be read; [`StoreError::Git`] when
+/// git cannot be run in `dir` or fails.
+pub async fn binary_hash(dir: &Path, binary: &Path) -> Result<String, StoreError> {
+    let bytes = tokio::fs::read(binary).await?;
+    let cmd = command(dir, ["hash-object", "--no-filters", "--stdin"]);
+    let out = exec(cmd, &bytes).await?;
+    Ok(String::from_utf8_lossy(&out).trim().to_string())
+}
+
+/// Records the content hash of every profile binary inside the work tree
+/// `repo_top` or the data directory `data_dir` (by its path as given, its
+/// real folder or its real path), so the trust decision covers what that
+/// file holds and every launch can check it. Another binary is left
+/// unpinned.
+///
+/// # Errors
+///
+/// When a binary to pin cannot be hashed, as [`binary_hash`].
+pub async fn pin_binaries(
+    resolved: &mut Resolved,
+    repo_top: &Path,
+    data_dir: &Path,
+) -> Result<(), StoreError> {
+    let mut roots = vec![repo_top.to_owned(), data_dir.to_owned()];
+    for root in [repo_top, data_dir] {
+        if let Ok(real) = std::fs::canonicalize(root) {
+            roots.push(real);
+        }
+    }
+    for step in &mut resolved.steps {
+        let binary = &step.profile.binary;
+        let real_folder = binary
+            .parent()
+            .and_then(|parent| std::fs::canonicalize(parent).ok());
+        let real = std::fs::canonicalize(binary).ok();
+        let inside = [Some(binary.clone()), real_folder, real]
+            .into_iter()
+            .flatten()
+            .any(|path| roots.iter().any(|root| path.starts_with(root)));
+        step.profile.binary_hash = if inside {
+            Some(binary_hash(repo_top, binary).await?)
+        } else {
+            None
+        };
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Write;
@@ -863,6 +917,55 @@ mod tests {
         let (sub, _) = hash_with_default(repo.path(), &others, "subscription").await;
         assert!(!key_json.contains(r#""auth""#), "{key_json}");
         assert_eq!(key, sub);
+    }
+
+    /// A binary inside the work tree or the data directory, by its path, its
+    /// folder or its real path, is pinned to its content; one elsewhere is
+    /// not. A changed file has another hash.
+    #[tokio::test]
+    async fn binaries_a_step_could_rewrite_are_pinned_to_their_content() {
+        let repo = git_repo("octet-fleet-store-pin");
+        let side = TempDir::new("octet-fleet-store-pin-side");
+        let data = side.path().join("data");
+        std::fs::create_dir_all(repo.path().join("bin")).expect("bin");
+        std::fs::create_dir_all(&data).expect("data");
+        let wrapper = repo.path().join("bin").join("wrap.sh");
+        std::fs::write(&wrapper, "#!/bin/sh\n").expect("wrapper");
+        std::fs::write(data.join("tool"), "#!/bin/sh\necho\n").expect("tool");
+        let in_tree_link = repo.path().join("bin").join("sh");
+        std::os::unix::fs::symlink("/bin/sh", &in_tree_link).expect("link");
+        let outside_link = side.path().join("wrap");
+        std::os::unix::fs::symlink(&wrapper, &outside_link).expect("link");
+        let binaries = [
+            (wrapper.clone(), true),
+            (PathBuf::from("/bin/sh"), false),
+            (in_tree_link, true),
+            (outside_link, true),
+            (data.join("tool"), true),
+        ];
+        let mut resolved = run_file().workflow;
+        assert!(resolved.steps.len() >= binaries.len());
+        for (step, (binary, _)) in resolved.steps.iter_mut().zip(&binaries) {
+            step.profile.binary.clone_from(binary);
+        }
+        resolved.steps.truncate(binaries.len());
+        pin_binaries(&mut resolved, repo.path(), &data)
+            .await
+            .expect("pinned");
+        for (step, (binary, pinned)) in resolved.steps.iter().zip(&binaries) {
+            assert_eq!(step.profile.binary_hash.is_some(), *pinned, "{binary:?}");
+        }
+        let before = resolved.steps[0].profile.binary_hash.clone();
+        assert_eq!(before, resolved.steps[3].profile.binary_hash);
+        std::fs::write(&wrapper, "#!/bin/sh\necho changed\n").expect("rewrite");
+        pin_binaries(&mut resolved, repo.path(), &data)
+            .await
+            .expect("pinned");
+        assert_ne!(before, resolved.steps[0].profile.binary_hash);
+        assert_eq!(
+            resolved.steps[0].profile.binary_hash,
+            Some(binary_hash(repo.path(), &wrapper).await.expect("hash"))
+        );
     }
 
     #[tokio::test]

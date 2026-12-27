@@ -157,6 +157,14 @@ for. For example, to run Codex on a model its config file does not name:
 exec codex -c model="gpt-5.6-terra" -c model_reasoning_effort="low" "$@"
 ```
 
+A write step can edit any file in the work tree, a wrapper there too. So a `binary` inside the
+work tree or the data directory (by its path, its folder or the file a symlink names) is trusted
+by its content as well as its path: the trust prompt shows its content hash, and a wrapper that
+changed since you trusted the workflow asks again, saying which binary changed. During a run the
+content is checked before every launch; a binary a step rewrote is never launched: that step
+fails, saying so, and the run pauses `local_failure`. Retrying checks again, so nothing trusts
+the changed file by itself; put it back as it was, or start a new run and review the new one.
+
 ### Roles
 
 A role is `kind` and `instructions`. The instructions open the step's prompt; Octet adds the
@@ -215,6 +223,13 @@ A `trap` on TERM, in the command or in anything it started (a test runner tearin
 container or a database), gets those 5 s to clean up. When a command exits by itself, anything it left running in its group is killed
 (SIGKILL) at once. Only the workflow's commands run; Octet never runs a command a model proposes
 as evidence.
+
+**A tests step runs the edited code outside any sandbox.** The commands are the workflow's, but
+what they run (the tests, a build script, a `Makefile`) is the work tree's, which a change step
+may have edited. So a change step that may edit files, followed by a tests step, can run any
+code it writes as you, with no vendor sandbox around it, whatever its `mode` allows the agent
+itself to do. Trust a workflow with a tests step as you would trust running its change step's
+output.
 
 ### What `validate` and `run` check
 
