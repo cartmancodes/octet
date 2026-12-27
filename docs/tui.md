@@ -80,6 +80,10 @@ octet --rpc                                              # JSON-line commands on
 - **`--output json`** writes every event as one JSON line in the journal's
   shape, `{"type": …, "data": …}`. A turn that runs ends with
   `{"type":"finished",…}`; a session that stops ends with `stopped`.
+  In every JSON line (here and in `--rpc`), U+0080–U+009F, the bidirectional
+  controls and U+2028/U+2029 are written as `\uXXXX` escapes, so a line shown
+  raw in a terminal has no control for it to act on; a JSON parser reads the
+  same string.
 - **Approvals in print mode are denied**, with a note on stderr. For
   unattended runs choose the policy up front with `--mode auto` (the
   vendor's reviewer decides) or `--mode full-access`.

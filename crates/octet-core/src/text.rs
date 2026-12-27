@@ -79,6 +79,49 @@ pub fn visible_lines(text: &str) -> String {
     out
 }
 
+/// A character a JSON line writes as a `\uXXXX` escape, though JSON allows it raw: a C1 control
+/// (U+0080–U+009F, which some terminals act on), a bidirectional control, or U+2028/U+2029.
+fn json_escaped(c: char) -> bool {
+    matches!(
+        c,
+        '\u{80}'..='\u{9f}'
+            | '\u{61c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{2028}'
+            | '\u{2029}'
+    )
+}
+
+/// Rewrites the JSON in `out` from `start` on with each C1 control (U+0080–U+009F),
+/// bidirectional control and U+2028/U+2029 as a `\uXXXX` escape. The value it decodes to is
+/// the same; a terminal shown the line raw has nothing to act on. Outside its strings JSON is
+/// ASCII, so every such character is inside a string, where the escape is valid. JSON that is
+/// not UTF-8 (never what `serde_json` writes) is left as it is.
+pub fn escape_json_controls(out: &mut Vec<u8>, start: usize) {
+    let Some(json) = out
+        .get(start..)
+        .and_then(|tail| std::str::from_utf8(tail).ok())
+    else {
+        return;
+    };
+    if !json.chars().any(json_escaped) {
+        return;
+    }
+    let mut escaped = String::with_capacity(json.len() + 16);
+    for c in json.chars() {
+        if json_escaped(c) {
+            let _ = write!(escaped, "\\u{:04x}", u32::from(c));
+        } else {
+            escaped.push(c);
+        }
+    }
+    out.truncate(start);
+    out.extend_from_slice(escaped.as_bytes());
+}
+
 /// Stateful sanitizer state: escape strings may cross streaming frame boundaries.
 #[derive(Clone, Copy, Debug, Default)]
 enum State {

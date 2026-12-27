@@ -2,8 +2,7 @@
 //! Approvals fail closed: print mode denies them, RPC clients answer them.
 use crate::args::{CliError, check_prompt_size};
 use octet_core::{
-    Command, Config, Event, Mode, Outcome, Session, background::Background, event_json,
-    write_event_line,
+    Command, Config, Event, Mode, Outcome, Session, background::Background, write_event_line,
 };
 use serde_json::Value;
 use std::path::PathBuf;
@@ -136,7 +135,9 @@ async fn drive_print(
             break stopped;
         };
         if json {
-            write_line(&event_json(&event)).await?;
+            let mut line = Vec::new();
+            write_event_line(&event, &mut line);
+            write_out(&line).await?;
         }
         background.track(&event, held.is_some());
         match event {
@@ -683,11 +684,6 @@ impl Reply {
         }
         Ok(())
     }
-}
-
-/// Writes `value` as one JSON line.
-async fn write_line(value: &Value) -> Result<(), String> {
-    write_out(format!("{value}\n").as_bytes()).await
 }
 
 /// Writes to stdout and flushes, so a reader sees each line as it happens.
