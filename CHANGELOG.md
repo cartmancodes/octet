@@ -956,11 +956,14 @@ Claude Code and Codex CLIs.
   their git commands run with `core.hooksPath` set to `/dev/null`. A
   repository whose own git config sets a `hook.*` key fails the snapshot,
   and `octet fleet stop` of a run there, with a message that names the key
-  (not its value) and says: if you did not set it, remove it
-  (`git config --local --unset-all <key>` in that repository); a hook of
-  your own belongs in your global git config. A `hook.*` key in your own
-  global config is yours and is left alone: a git that supports hooks
-  defined in config runs it.
+  (not its value) and says what to do if you did not set it; a hook of your
+  own belongs in your global git config. For an ordinary key name (ASCII
+  letters, digits, `.`, `-` and `_`) it shows the command that removes it,
+  `git config --local --unset-all <key>`; for a name with any other
+  character it shows no command, names the key with hidden characters as
+  `\u{…}` tokens, and says to remove that key from `.git/config` by hand. A
+  `hook.*` key in your own global config is yours and is left alone: a git
+  that supports hooks defined in config runs it.
 - A fleet workflow's `max_rounds` is at most 50 and `transient_retries` at
   most 20, and `--rounds` above 50 is refused.
 - Fleet writes each prompt file new inside a reviewer's clone or an

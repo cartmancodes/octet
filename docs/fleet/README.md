@@ -657,12 +657,15 @@ Each snapshot is kept alive by a ref, `refs/octet-fleet/<run>/<seq>`.
 > `-c core.hooksPath=/dev/null`, so git runs no hook from the repository's hooks folder
 > (`.git/hooks`) or from a folder `core.hooksPath` names. That setting does not switch off a hook
 > defined by a `hook.*` key. When the repository's own config sets one, the snapshot fails, with a
-> message that names the key (not its value) and says: if you did not set it, remove it
-> (`git config --local --unset-all <key>` in that repository); a hook of your own belongs in your
-> global git config. While the key is there, `octet fleet stop` of a run in that repository is
-> refused the same way, so remove the key, then stop or resume. A `hook.*` key in your own global
-> config is yours and is left alone: a git that supports hooks defined in config runs it during the
-> snapshots.
+> message that names the key (not its value) and says what to do if you did not set it; a hook of
+> your own belongs in your global git config. For an ordinary key name (ASCII letters, digits, `.`,
+> `-` and `_`) it shows the command: remove it (`git config --local --unset-all <key>` in that
+> repository). For a name with any other character, which a shell could act on in a pasted command,
+> it shows no command: it names the key, with hidden characters drawn as `\u{…}` tokens, and says to
+> remove that key from the repository's `.git/config` by hand. While the key is there,
+> `octet fleet stop` of a run in that repository is refused the same way, so remove the key, then
+> stop or resume. A `hook.*` key in your own global config is yours and is left alone: a git that
+> supports hooks defined in config runs it during the snapshots.
 
 > **sparse checkouts are refused** at validation (`core.sparseCheckout` set, or any index entry
 > with `skip-worktree`): clearing the flag would record the absent files as deleted, and keeping
