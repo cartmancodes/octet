@@ -34,6 +34,7 @@ export {
   useIsPaired,
   useLinks,
   useMac,
+  useMacLabel,
   useMacNames,
   useMacs,
   useNotice,

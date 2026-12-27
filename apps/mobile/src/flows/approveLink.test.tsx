@@ -87,15 +87,15 @@ describe("parseApproveLink", () => {
 });
 
 describe("the system path of an approve link", () => {
-  it("is handed to the shell, and the router is given nothing; any other path is left as it is", () => {
+  it("is handed to the shell, and the router is given nothing; any other path becomes the Inbox", () => {
     const got: string[] = [];
     const stop = watchApproveLinks((url) => got.push(url));
     expect(redirectSystemPath({ path: link(CHANNEL, S, 3), initial: false })).toBeNull();
     expect(redirectSystemPath({ path: "octet://approve/garbage", initial: true })).toBeNull();
     stop();
     expect(got).toEqual([link(CHANNEL, S, 3), "octet://approve/garbage"]);
-    expect(redirectSystemPath({ path: "octet://", initial: true })).toBe("octet://");
-    expect(redirectSystemPath({ path: "/session/x", initial: false })).toBe("/session/x");
+    expect(redirectSystemPath({ path: "octet://", initial: true })).toBe("/");
+    expect(redirectSystemPath({ path: "/session/x", initial: false })).toBe("/");
   });
 });
 

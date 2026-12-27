@@ -140,6 +140,27 @@ export function cleanMacName(raw: unknown): string | null {
   return name === "" ? null : name;
 }
 
+/** What `macLabel` reads of a Mac: its id, its name and its relay (`host` or `host:port`). */
+export interface Named {
+  id: string;
+  macName: string;
+  relay: string;
+}
+
+/** Whether two Macs' names are the same to a person: case aside. */
+export const sameName = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
+
+/** How `mac` is named wherever its name is shown: its name, and, while another of `macs` has the
+ * same name (a different Mac, perhaps a stranger's that copied it), its relay with it. */
+export function macLabel(mac: Named, macs: readonly Named[]): string {
+  return macs.some((m) => m.id !== mac.id && sameName(m.macName, mac.macName)) ? `${mac.macName} (${mac.relay})` : mac.macName;
+}
+
+/** `macLabel` of each of `macs`, by id, in their order. */
+export function macLabels(macs: readonly Named[]): Map<string, string> {
+  return new Map(macs.map((m) => [m.id, macLabel(m, macs)]));
+}
+
 /** What a Mac's group header says after its name: nothing when ready; "asleep" once its first
  * attempt is over and it is not ready (a dropped link, a Mac asleep or away); "connecting…"
  * before that. */

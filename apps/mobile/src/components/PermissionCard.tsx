@@ -12,6 +12,10 @@ export { ARM_MS, NO_FACE_ID } from "../approvals";
 export const FILES_SHOWN = 5;
 /** Said when the command or the request is not whole on the phone: Allow runs the Mac's. */
 export const SHORTENED = "Shortened — the full command is on the Mac. Check the desk before allowing.";
+/** Said when the request holds characters drawn as `\u{…}` tokens: Allow runs them as they are. */
+export const ALTERED = "Hidden characters, shown as \\u{…}. Allow runs them as they are. Open the full request to allow.";
+/** The full request of an altered request the Mac sent no more of. */
+export const NO_MORE = "The Mac sent nothing more than this.";
 /** The card's border. The notch's middle sits on its inside edge. */
 const BORDER = 1;
 /** Between the notch's last line and what the card holds. */
@@ -101,22 +105,39 @@ export const PermissionCard = memo(function PermissionCard({ permission }: { per
   if (!front) return null;
   // Keyed by what it asks: each request, and the same one once its content is filled in (the
   // journal record after the state frame), starts with its full request closed.
-  return <Card key={permission.look} approval={front} more={permission.more} answer={permission.answer} />;
+  return (
+    <Card
+      key={permission.look}
+      approval={front}
+      more={permission.more}
+      answer={permission.answer}
+      held={permission.held}
+      onOpenedFull={permission.openedFull}
+    />
+  );
 });
 
 interface CardProps {
   approval: PendingApproval;
   more: number;
   answer: ApprovalAnswer;
+  /** An altered request whose full request is not open yet: Allow waits for it. */
+  held: boolean;
+  onOpenedFull: () => void;
 }
 
-function Card({ approval, more, answer }: CardProps) {
+function Card({ approval, more, answer, held, onOpenedFull }: CardProps) {
   const s = useStyles();
   const [full, setFull] = useState(false);
   const { allow: allowNow, deny: denyNow, busy, canAnswer } = answer;
   const allow = useCallback(() => void allowNow(), [allowNow]);
   const deny = useCallback(() => void denyNow(), [denyNow]);
-  const toggle = useCallback(() => setFull((open) => !open), []);
+  const toggle = useCallback(() => {
+    if (!full) onOpenedFull();
+    setFull(!full);
+  }, [full, onOpenedFull]);
+  const canAllow = canAnswer && !held;
+  const altered = approval.altered === true;
 
   // Half the notch's line, as the system's text size scales it.
   const scale = useFontScale();
@@ -143,6 +164,7 @@ function Card({ approval, more, answer }: CardProps) {
       </Text>
       <View testID="permission-card" style={[s.card, { paddingTop: half + NOTCH_GAP }]}>
         {approval.cut ? <Text style={s.shortened}>{SHORTENED}</Text> : null}
+        {altered ? <Text style={s.shortened}>{ALTERED}</Text> : null}
         {/* Out of the scrolled body: however far a long command scrolls, its size stays in sight. */}
         {command && command.lines > COUNT_PAST ? <Text style={s.muted}>{`${command.lines} lines`}</Text> : null}
         {/* Inside the card's own scroll: Android scrolls it only when it asks to. */}
@@ -169,9 +191,9 @@ function Card({ approval, more, answer }: CardProps) {
             <Text style={s.text}>{summary.scope}</Text>
             {summary.cwd ? <Text style={s.muted}>{`in ${summary.cwd}`}</Text> : null}
           </Row>
-          {full ? <Text style={s.muted}>{detail}</Text> : null}
+          {full ? <Text style={s.muted}>{detail !== "" ? detail : NO_MORE}</Text> : null}
         </ScrollView>
-        {detail !== "" ? (
+        {detail !== "" || altered ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={full ? "Hide full request" : "Show full request"}
@@ -189,10 +211,10 @@ function Card({ approval, more, answer }: CardProps) {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Allow"
-            accessibilityState={{ disabled: !canAnswer, busy }}
-            disabled={!canAnswer}
+            accessibilityState={{ disabled: !canAllow, busy }}
+            disabled={!canAllow}
             onPress={allow}
-            style={[s.button, s.allow, large && s.whole, !canAnswer && s.off]}
+            style={[s.button, s.allow, large && s.whole, !canAllow && s.off]}
           >
             <Text style={s.allowLabel}>Allow</Text>
           </Pressable>

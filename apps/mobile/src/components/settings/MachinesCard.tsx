@@ -5,7 +5,7 @@ import { Text, TextInput, View } from "react-native";
 import { useAlive } from "../../hooks/useAlive";
 import { useOneAtATime } from "../../hooks/useSingleFlight";
 import { useFleet, type MacInfo } from "../../fleet";
-import { MAC_NAME_CHARS, MAX_MACS, cleanMacName, isolateName, machineWords } from "../../macs";
+import { MAC_NAME_CHARS, MAX_MACS, cleanMacName, isolateName, macLabel, machineWords } from "../../macs";
 import { NOT_SAVED } from "../../persist";
 import { useLinkState, useTried } from "../../store";
 import { type, useTheme } from "../../theme";
@@ -33,7 +33,7 @@ export const MachinesCard = memo(function MachinesCard({ macs, phone }: Machines
   const rename = useCallback((mac: string, name: string) => fleet.rename(mac, name), [fleet]);
   // Only that Mac goes: its sessions, views, drafts and toasts leave the phone, and the screens
   // showing them go back to the Inbox. The last one going shows Pair.
-  const unpair = useCallback((mac: MacInfo) => confirmUnpair(mac.macName, () => void fleet.unpair(mac.id)), [fleet]);
+  const unpair = useCallback((mac: MacInfo) => confirmUnpair(macLabel(mac, macs), () => void fleet.unpair(mac.id)), [fleet, macs]);
   const full = macs.length >= MAX_MACS;
   const addMac = useCallback(() => {
     if (!full) router.push({ pathname: "/pair", params: { add: "1" } });
@@ -43,7 +43,7 @@ export const MachinesCard = memo(function MachinesCard({ macs, phone }: Machines
     <Card title="Machines">
       {macs.length === 0 ? <Text style={[type.body, styles.row, { color: theme.muted }]}>Not paired</Text> : null}
       {macs.map((m, i) => (
-        <MachineRow key={m.id} mac={m} first={i === 0} onRename={rename} onUnpair={unpair} />
+        <MachineRow key={m.id} mac={m} label={macLabel(m, macs)} first={i === 0} onRename={rename} onUnpair={unpair} />
       ))}
       <View style={[styles.row, styles.rule, { borderTopColor: theme.edge }]}>
         <Text style={[type.body, { color: theme.muted }]}>This phone</Text>
@@ -68,6 +68,8 @@ export const MachinesCard = memo(function MachinesCard({ macs, phone }: Machines
 
 interface MachineRowProps {
   mac: MacInfo;
+  /** Its name as shown (`macLabel`): with its relay while another paired Mac has the same name. */
+  label: string;
   /** The first row of its card: no rule above it. */
   first: boolean;
   /** Renames Mac `id`; false when the name was not kept. Stable. */
@@ -78,7 +80,7 @@ interface MachineRowProps {
 
 /** One paired Mac: its name and its own link's state, its relay (muted) under it, and Rename and
  * Unpair. Rename opens a field in place: 1 to 40 characters, cleaned as the Fleet keeps them. */
-const MachineRow = memo(function MachineRow({ mac, first, onRename, onUnpair }: MachineRowProps) {
+const MachineRow = memo(function MachineRow({ mac, label, first, onRename, onUnpair }: MachineRowProps) {
   const theme = useTheme();
   const alive = useAlive();
   const [draft, setDraft] = useState<string | null>(null);
@@ -108,7 +110,7 @@ const MachineRow = memo(function MachineRow({ mac, first, onRename, onUnpair }: 
       <View style={styles.row}>
         <Text numberOfLines={1} style={[type.body, styles.grow, { color: online ? theme.fg : theme.muted }]}>
           <Text style={{ color: online ? theme.accent : theme.muted }}>{online ? "●" : "○"}</Text>
-          {` ${isolateName(mac.macName)}`}
+          {` ${isolateName(label)}`}
         </Text>
         <Text style={[type.body, { color: theme.muted }]}>{machineWords(hub, tried)}</Text>
       </View>
@@ -117,8 +119,8 @@ const MachineRow = memo(function MachineRow({ mac, first, onRename, onUnpair }: 
       </Text>
       {draft === null ? (
         <View style={styles.actions}>
-          <Button label="Rename" accessibilityLabel={`Rename ${mac.macName}`} onPress={startRename} />
-          <Button label="Unpair" accessibilityLabel={`Unpair ${mac.macName}`} onPress={unpair} />
+          <Button label="Rename" accessibilityLabel={`Rename ${label}`} onPress={startRename} />
+          <Button label="Unpair" accessibilityLabel={`Unpair ${label}`} onPress={unpair} />
         </View>
       ) : (
         <View style={styles.rename}>

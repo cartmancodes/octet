@@ -146,9 +146,19 @@ run:android`. The same rule applies: never pair that build with your everyday Ma
 2. Open the app. Until it is paired it shows **Scan the code from octet pair**: point the
    camera at the code, inside the four corner brackets. Or tap **Enter code instead** and paste the
    link (`octet://pair/…`) into **Paste link** (with the camera off, those fields show at once).
-   Once the link is valid the app says `Pair with this Mac?` and the **Pair** button turns on (it is
-   dimmed until then). Give the phone a name under **Device name** (the Mac lists it in `octet hub
+   Once the link is valid the app asks `Pair with a new Mac?`, says `This adds a new Mac to this
+   phone, reached through the relay <host>`, and the **Pair** button turns on (it is dimmed until
+   then). It warns, in amber, when no paired Mac uses that relay (with none paired, when it is not
+   Octet's default relay), when it is an IP address, and when it is a private or local name
+   (`localhost`, `.local`, `.localdomain`, `.lan`, `.internal`, the reserved `.test` and `.example`, one
+   word alone): **pair only if you just ran `octet
+   pair` on your own Mac.** A link can come from anywhere, and the hub it names answers its own code
+   check, so a stranger's link pairs the phone with a stranger's "Mac". Give the phone a name under **Device name** (the Mac lists it in `octet hub
    devices`; pairing again under a name the Mac already has replaces that phone) and tap **Pair**.
+   Pairing a Mac this phone is paired with already first closes the phone's own link to it (the Mac
+   shows offline meanwhile: its hub refuses a pairing under the name of a phone connected to it) and
+   sends the pairing once that close is over, or after 3 seconds at most; if the pairing fails or is
+   cancelled, that link connects again.
 3. The app shows a six-digit code under **Check this code on your Mac**, and the Mac asks `Phone
    shows 482 913? Pair "<name>" (<platform>)? [y/N]`. If the digits match, answer `y` at the Mac. A
    toast then says `Paired with <the Mac>`. The link works once and expires after 10 minutes.
@@ -173,6 +183,11 @@ only its own sessions. New session keeps the Mac you chose: if it drops while yo
 says so and Start waits for it. In **Machines**, **Rename** gives a Mac a
 name of 1 to 40 characters on this phone, and **Unpair** asks `Unpair <name>? Its sessions leave
 this phone.` and drops only that Mac (a screen showing one of its sessions goes back to the Inbox).
+A new Mac can carry any name, your own Mac's included: when one you pair has the name of a Mac
+paired already, the app says `Two Macs are named <name>`, that the new one is a different Mac, and
+which relay each is reached through, and offers **Remove the new Mac**. While two Macs share a name,
+every place that names a Mac shows its relay with it (`Desk (relay.example.com)`); an Inbox card
+short of room cuts such a label in the middle, so the relay stays in sight.
 
 A push names the Mac it came from (`data.mac`, the hub's channel id: 64 lowercase hex digits), and a
 tap opens that Mac's session. A channel id none of your pairings has, none at all, or a session that
@@ -205,7 +220,15 @@ that was cut stays cut until the app is reopened.
   only fills the field; you confirm the Mac it names and tap **Pair**. After pairing, one offer to
   turn on notifications.
 - **Inbox.** The live sessions in three tabs (Needs you, Running, Done). An approval is answered
-  right on its card; **Allow all N once** answers the ones still open and fully shown.
+  right on its card. **Allow all N once** first lists, in a sheet that scrolls, every request it
+  will allow (its session and its command's first line that is not blank, or an edit's first file
+  and how many more); **Allow N once** there (behind Face ID when
+  that is on) answers the ones still open and still as listed. The sheet keeps the list it opened
+  with: a request that arrives or changes while it is up is not added, is never sent by it, and is
+  counted in one line (`1 more arrived or changed since this list opened …`); one that leaves drops
+  out and the count follows. Closing and opening it again lists afresh. A request
+  the Mac shortened, or one holding a hidden character (see the permission card), offers **Review**
+  in place of Allow, and Allow all leaves it out.
 - **New session / Resume.** Tap the chips for the Mac, folder, engine and model, and mode, write
   the prompt and start; or resume a recent session. The folder chip offers the folders of the
   Mac's sessions and recent sessions, and those in its `hub.json` `workspaces`. The model chip
@@ -217,7 +240,12 @@ that was cut stays cut until the app is reopened.
   linked to the Mac: time in the background or offline is not counted, and the Mac's next list
   decides.
 - **Conversation.** The transcript, the model and mode menu, the permission card, the prompt line
-  with its slash menu, and a key bar for the terminal's keys. Words in the prompt that were not
+  with its slash menu, and a key bar for the terminal's keys. The permission card draws every
+  character of what Allow runs: a control character, a line or paragraph separator or a default
+  ignorable one (an escape, a tab, a zero-width space, a bidi mark, a variation selector, a Hangul
+  filler, a tag character) shows as its code, `\u{1b}`, the same list the desk draws so, and a real
+  newline as a line break. Text the hub sends already drawn so passes through as it is. A request holding one says `Hidden characters` and is allowed (by
+  **Allow** or the key bar's **y**) only once **Show full request** has been opened. Words in the prompt that were not
   sent (a draft) are there again after you leave the conversation or close the app, and go when
   they are sent or the session ends. Drafts stay on the phone (app storage, at most 16 sessions),
   are never logged or sent by the app, and go with their Mac when you unpair it; on Android the
@@ -257,9 +285,11 @@ that was cut stays cut until the app is reopened.
   approval newly arrives for a session other than the one you are in (its Conversation, Changes
   or Usage), and you are not on the Inbox, `<name> needs approval` appears with **View**, which
   opens it.
-- **Links.** A pairing link (`octet://pair/…`) opens Pair with the link filled in; the Live
-  Activity's links are under [Live Activity](#live-activity-dynamic-island). Any other `octet://` link the app has
-  no screen for opens the Inbox, or Pair on a phone with no Mac.
+- **Links.** A well-formed pairing link (`octet://pair/…`) opens Pair with the link filled in; the
+  Live Activity's links are under [Live Activity](#live-activity-dynamic-island). Any other link the
+  system opens into the app (a pairing link that is not one, a path, a query, malformed
+  percent-encoding) opens the Inbox, or Pair on a phone with no Mac, before the router reads it: the
+  router's query parser can hang on malformed percent-encoding.
 
 ## Notifications
 
@@ -364,8 +394,8 @@ shows no switch for it.
   away starts one again. Unpairing a Mac stops any background send to it, then
   tells it `clear_activity` as well as "notifications off".
 - **The names and commands** the widget shows come from the phone only: the app writes each waiting
-  approval's session name (at most 80 characters) and command (folded like the Permission card, at
-  most 200) to the App Group `group.dev.octet.mobile`, at most 64 of them, newest first, whenever the
+  approval's session name (at most 80 characters) and command (folded and drawn like the Permission
+  card, hidden characters as their code, at most 200) to the App Group `group.dev.octet.mobile`, at most 64 of them, newest first, whenever the
   approvals change, keyed by the Mac's channel id and the session. Both are marked
   privacy-sensitive, so iOS hides them on a locked phone when set to. Unpairing a Mac removes its
   entries.

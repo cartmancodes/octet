@@ -11,7 +11,7 @@ import { NewChips } from "../src/components/NewChips";
 import { useSend } from "../src/send";
 import { lightTap } from "../src/haptics";
 import { useMacs } from "../src/fleet";
-import { macStatus } from "../src/macs";
+import { macLabel, macStatus } from "../src/macs";
 import { PLAIN_MODES, STARTABLE_ENGINES } from "../src/model/enums";
 import { useGoBack } from "../src/hooks/useGoBack";
 import { isSlash, SLASH_NOTE, TOO_LONG, tooLong } from "../src/prompt";
@@ -65,7 +65,7 @@ export default function NewSession() {
   const target = macs.find((m) => m.id === chosen) ?? online[0] ?? macs[0];
   const targetId = target?.id;
   if (targetId !== undefined && targetId !== chosen && ready.has(targetId)) setChosen(targetId);
-  const targetName = target?.macName ?? "Mac";
+  const targetName = target ? macLabel(target, macs) : "Mac";
   const hub = useLinkState(targetId ?? "");
   // With several Macs the chip says when its Mac is not ready (with one, the banner does).
   const tried = useTried(targetId ?? "");

@@ -1,11 +1,13 @@
 // For the Inbox's tests (src/screens/inbox.*.test.tsx): the routes it opens, its cards, the answers
 // sent from them, and a Face ID prompt held open. Not imported by the app.
-import { act, within } from "@testing-library/react-native";
+import { act, fireEvent, within } from "@testing-library/react-native";
 import * as LocalAuthentication from "expo-local-authentication";
 import { screen } from "expo-router/testing-library";
 import { StyleSheet, Text } from "react-native";
 
+import { ARM_MS } from "../approvals";
 import { k } from "./keys";
+import { flush } from "./ui";
 import { type Rig } from "./screenRig";
 
 export const auth = LocalAuthentication as jest.Mocked<typeof LocalAuthentication>;
@@ -34,3 +36,10 @@ export const deferAuth = () => {
   );
   return (ok = true) => act(async () => settle(ok));
 };
+
+/** Allow all of `n`, as a person does it: the bottom button, then, once armed, its sheet's button. */
+export async function allowAll(n: number): Promise<void> {
+  await fireEvent.press(screen.getByRole("button", { name: `Allow all ${n} once` }));
+  await flush(ARM_MS);
+  await fireEvent.press(screen.getByRole("button", { name: `Allow these ${n} once` }));
+}

@@ -124,8 +124,10 @@ describe("approvals", () => {
       }),
     ]);
     const a = v.approvals[0];
-    expect(a?.summary.action).toBe("Run it");
-    expect(a?.summary.cwd).toBe("/tmp");
+    // What is consented to is drawn whole: a hidden character is its token, never dropped.
+    expect(a?.summary.action).toBe("Run\\u{1b}[1m it");
+    expect(a?.summary.cwd).toBe("/tmp\\u{7}");
+    expect(a?.altered).toBe(true);
     expect((a?.summary.command ?? "").length).toBeLessThan(20_000);
     expect(a?.summary.files.length).toBeLessThanOrEqual(200);
     expect((a?.detail ?? "").length).toBeLessThan(20_000);

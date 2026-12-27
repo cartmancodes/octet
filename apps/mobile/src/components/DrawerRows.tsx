@@ -3,7 +3,7 @@
 import { memo, useCallback } from "react";
 import { Pressable, StyleSheet, Text } from "react-native";
 
-import { useMac } from "../fleet";
+import { useMac, useMacLabel } from "../fleet";
 import { drawerRowLabel, type DrawerRow } from "../inbox";
 import { isolateName, macStatus } from "../macs";
 import { useLinkState, useTried } from "../store";
@@ -104,6 +104,7 @@ export const MacRow = memo(
 export const MacHeader = memo(function MacHeader({ mac }: { mac: string }) {
   const s = useRowStyles();
   const info = useMac(mac);
+  const label = useMacLabel(mac) ?? info?.macName ?? "";
   const hub = useLinkState(mac);
   const tried = useTried(mac);
   if (!info) return null;
@@ -112,7 +113,7 @@ export const MacHeader = memo(function MacHeader({ mac }: { mac: string }) {
   return (
     <Text testID={`drawer-mac-${mac}`} accessibilityRole="header" style={s.macHead}>
       <Text style={online ? s.accent : s.muted}>{online ? "●" : "○"}</Text>
-      {word === null ? ` ${isolateName(info.macName)}` : ` ${isolateName(info.macName)} · ${word}`}
+      {word === null ? ` ${isolateName(label)}` : ` ${isolateName(label)} · ${word}`}
     </Text>
   );
 });

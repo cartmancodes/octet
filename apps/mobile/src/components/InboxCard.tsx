@@ -95,7 +95,7 @@ export const InboxCard = memo(function InboxCard({ item, offline, covered, send,
               {item.name}
             </Text>
             <View style={s.macLine}>
-              <Text numberOfLines={1} style={s.macNameLine}>
+              <Text numberOfLines={1} ellipsizeMode="middle" style={s.macNameLine}>
                 {item.macName}
               </Text>
               <Text style={s.agoFixed}>{item.ago}</Text>
@@ -106,10 +106,11 @@ export const InboxCard = memo(function InboxCard({ item, offline, covered, send,
             <Text numberOfLines={1} style={s.name}>
               {item.name}
             </Text>
-            {/* With several Macs, the card names its own, muted, before how long ago. */}
+            {/* With several Macs, the card names its own, muted, before how long ago. Cut in the middle:
+                a name two Macs share ends with the relay that tells them apart. */}
             {item.macName ? (
               <>
-                <Text numberOfLines={1} style={s.macName}>
+                <Text numberOfLines={1} ellipsizeMode="middle" style={s.macName}>
                   {item.macName}
                 </Text>
                 <Text style={s.agoFixed}>{item.ago}</Text>

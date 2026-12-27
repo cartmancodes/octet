@@ -1,7 +1,7 @@
 // What the Inbox derives from the hub's sessions list: which tab each session is on, in what
 // order, and the words on its card. Pure; the screen only draws it.
 import { foldCommand } from "./model/command";
-import { isHubClipped, isMoreFiles } from "./model/text";
+import { isAltered, isHubClipped, isMoreFiles } from "./model/text";
 import type { ApprovalInfo, SessionInfo } from "./protocol";
 import { clipLabel, phaseWords, sessionName, sessionPose } from "./sessionWords";
 
@@ -34,7 +34,8 @@ export interface InboxItem {
   /** The hub cut the approval's gist: its command (the first line, at most 200 characters) or
    * its files (three, then "+N more"); or the gist has neither command nor files, as when the
    * bridge reduced it to fit. What Allow would run is not all on the card, so the card offers
-   * Review in place of Allow once, and Allow all leaves it out. */
+   * Review in place of Allow once, and Allow all leaves it out. So too for an altered request: one
+   * that holds a character drawn as a `\u{…}` token (a control, bidi or invisible character). */
   shortened: boolean;
   /** No approval waits, but the last turn ended on a question (the hub's heuristic): the card
    * offers Reply. */
@@ -120,7 +121,8 @@ function needsItem(s: SessionInfo, approval: ApprovalInfo | null, base: Base): I
     shortened:
       (!command && files.length === 0) ||
       (!!command && isHubClipped(command)) ||
-      files.some((f) => isMoreFiles(f) || isHubClipped(f)),
+      files.some((f) => isMoreFiles(f) || isHubClipped(f)) ||
+      isAltered(approval.summary),
     question: false,
   };
 }
