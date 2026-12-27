@@ -933,6 +933,7 @@ dependencies = [
 name = "octet-fleet"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "octet-core",
  "octet-proc",
  "octet-store",

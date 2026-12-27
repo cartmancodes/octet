@@ -645,3 +645,60 @@ fn a_data_directory_in_the_tree_must_be_ignored() {
         .expect_code(0);
     assert_eq!(runs_in(&inside).len(), 1);
 }
+
+// ---- prompt files and symlinks ------------------------------------------
+
+/// A symlink committed under the name of a prompt file (a document's, with a
+/// relative target, and the patch's, with an absolute one) never redirects
+/// Octet's write: the reviewer's clone gets a new file of its own under that
+/// name, the files the links name are unchanged, and the run completes.
+#[test]
+fn a_symlink_under_a_prompt_file_name_is_never_followed() {
+    let bench = Bench::new("octet-fleet-prompt-file-symlink");
+    let document_target = bench.side("document-target.txt");
+    let patch_target = bench.side("patch-target.txt");
+    std::fs::write(&document_target, "UNTOUCHED DOCUMENT TARGET\n").unwrap();
+    std::fs::write(&patch_target, "UNTOUCHED PATCH TARGET\n").unwrap();
+    // The clone is `<data>/fleet/<run>/attempts/<n>/tree`: six levels up
+    // from a file in it is the bench's directory.
+    std::os::unix::fs::symlink(
+        "../../../../../../document-target.txt",
+        bench.work.join("octet-fleet-document-research.md"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&patch_target, bench.work.join("octet-fleet.patch")).unwrap();
+    git(&bench.work, &["add", "-A"]);
+    git(&bench.work, &["commit", "--quiet", "-m", "links"]);
+    let workflow = bench.workflow(&small(&["test -f feature.txt"], 1));
+    let research = format!("RESEARCH {}", "r\n".repeat(40 * 1024));
+    let feature = "f\n".repeat(40 * 1024);
+    let mut turns = small_turns();
+    turns["research#1"] = json!({"reply": research});
+    turns["implement#1"] = json!({"write": {"feature.txt": feature}, "reply": "Added it."});
+    bench.script(&turns);
+    bench.run(&workflow, &[]).finish().expect_code(0);
+    let records = bench.records();
+    assert!(matches!(records.last(), Some(Record::Completed { .. })));
+    assert_eq!(
+        std::fs::read_to_string(&document_target).unwrap(),
+        "UNTOUCHED DOCUMENT TARGET\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&patch_target).unwrap(),
+        "UNTOUCHED PATCH TARGET\n"
+    );
+    let review = bench.plays_of("review_research#1");
+    let prompt = review[0]["prompt"].as_str().unwrap();
+    assert!(
+        prompt.contains("octet-fleet-document-research.md"),
+        "the document went to a file: {}",
+        &prompt[..prompt.len().min(2000)]
+    );
+    let review = bench.plays_of("review_change#1");
+    let prompt = review[0]["prompt"].as_str().unwrap();
+    assert!(
+        prompt.contains("octet-fleet.patch"),
+        "the patch went to a file: {}",
+        &prompt[..prompt.len().min(2000)]
+    );
+}

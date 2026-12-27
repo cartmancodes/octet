@@ -169,7 +169,10 @@ step. If the prompt is still too large, the documents further up the chain go to
 it (`octet-fleet-document-<step>.md`), largest first, then the command output tails and failing
 evidence (`octet-fleet-output-<n>.txt`, `octet-fleet-feedback-<n>.md`), and last the step's own
 inputs. Each file is named in the prompt with the instruction to read it in full; nothing is
-cut. Only a prompt still too large with all of these in files (a task over 64 KiB, say) pauses
+cut. Octet writes each of these files new: whatever the checkout holds at that name (a committed
+symlink, say) is removed without being followed, and a file whose folder is really outside the
+clone or attempt folder (a symlinked folder) is not written, which fails the step as a
+`local_failure`. Only a prompt still too large with all of these in files (a task over 64 KiB, say) pauses
 `local_failure`, naming the section that is too large.
 
 ### Steps
