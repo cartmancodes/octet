@@ -384,7 +384,8 @@ pub(crate) struct Guard {
     /// The dialog's first draw since it was hidden, or the last key that reached it since,
     /// whichever is later; `None` while unseen.
     quiet_from: Option<std::time::Instant>,
-    /// A key other than an answer, scroll or Ctrl+C reached the dialog.
+    /// Typing reached the dialog: a key other than an answer, scroll or Ctrl+C, or an answer
+    /// key refused as too soon.
     stray: bool,
     /// The last key was an `A` that counted after stray typing.
     primed: bool,
@@ -422,7 +423,11 @@ impl Guard {
                 Guarded::Nothing
             }
             Press::Neutral => Guarded::Nothing,
-            Press::Allow | Press::Deny if !armed => Guarded::TooSoon,
+            // An answer key while the keyboard was busy is typing, as any other key is.
+            Press::Allow | Press::Deny if !armed => {
+                self.stray = true;
+                Guarded::TooSoon
+            }
             Press::Deny => Guarded::Deny,
             Press::Allow if !self.stray || primed => Guarded::Allow,
             Press::Allow => {

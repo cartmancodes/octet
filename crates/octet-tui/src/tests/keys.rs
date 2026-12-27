@@ -1845,12 +1845,28 @@ async fn every_key_at_the_dialog_restarts_its_quiet_period() {
         vendor.sent.borrow().is_empty(),
         "allowed straight after a key"
     );
-    // So does a refused answer key; after a quiet moment, with no stray typing, one A allows.
+    // So does the refused answer key, which counts as typing: after a quiet moment Allow needs
+    // A twice. With no typing, one A after a quiet moment allows (the scroll key was not typing).
+    crate::clock::advance(quiet);
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(vendor.sent.borrow().is_empty(), "one A after a refused A");
     crate::clock::advance(quiet);
     key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
     assert!(matches!(
         vendor.sent.borrow().as_slice(),
         [Command::Answer { id: 7, allow: true }]
+    ));
+    // A scroll key alone is not typing: one A after a quiet moment allows.
+    let mut fresh = super::app();
+    let vendor = RecordingVendor::default();
+    fresh.event(crate::test_support::approval(8, "rm -rf build"));
+    drawn(&mut fresh);
+    key_action(&mut fresh, &vendor, key(KeyCode::PageDown)).await;
+    crate::clock::advance(quiet);
+    key_action(&mut fresh, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(matches!(
+        vendor.sent.borrow().as_slice(),
+        [Command::Answer { id: 8, allow: true }]
     ));
 }
 #[tokio::test]
@@ -1883,4 +1899,26 @@ async fn after_stray_typing_deny_is_one_key_and_allow_two_in_a_row() {
             allow: false
         }]
     ));
+}
+#[tokio::test]
+async fn an_answer_key_refused_as_too_soon_counts_as_typing() {
+    let quiet = crate::app::APPROVAL_ARM + Duration::from_millis(50);
+    for early in ["a", "d", "ad", "Dad"] {
+        let mut app = app();
+        let vendor = RecordingVendor::default();
+        app.event(crate::test_support::approval(7, "rm -rf build"));
+        drawn(&mut app);
+        // Typed as the dialog appeared: every key is an answer key, each refused as too soon.
+        for c in early.chars() {
+            key_action(&mut app, &vendor, key(KeyCode::Char(c))).await;
+        }
+        assert!(vendor.sent.borrow().is_empty(), "{early}");
+        // After a pause, one A only primes: those keys were typing.
+        crate::clock::advance(quiet);
+        key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+        assert!(vendor.sent.borrow().is_empty(), "{early}: one A allowed");
+        crate::clock::advance(quiet);
+        key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+        assert_eq!(vendor.sent.borrow().len(), 1, "{early}");
+    }
 }

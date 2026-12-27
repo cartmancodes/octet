@@ -530,6 +530,25 @@ mod remote_control {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn an_answer_key_refused_as_too_soon_counts_as_typing_at_the_question() {
+        let quiet = crate::app::APPROVAL_ARM + std::time::Duration::from_millis(50);
+        let hub = Hub::new(vec![question(HELD, false)]);
+        let mut app = app();
+        open(&mut app, &hub).await;
+        told(&mut app).await;
+        screen(&mut app);
+        // "yn" typed as the question appears: both refused as too soon.
+        press(&mut app, KeyCode::Char('y')).await;
+        press(&mut app, KeyCode::Char('n')).await;
+        crate::clock::advance(quiet);
+        press(&mut app, KeyCode::Char('y')).await;
+        assert_eq!(asking(&app).as_deref(), Some(ASKS), "one Y said yes");
+        crate::clock::advance(quiet);
+        press(&mut app, KeyCode::Char('y')).await;
+        assert_eq!(asking(&app), None);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_pairing_that_replaces_asks_replace() {
         let hub = Hub::new(vec![question(HELD, true)]);
         let mut app = app();
