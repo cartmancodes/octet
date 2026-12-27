@@ -172,7 +172,8 @@ answer keys count only once the keyboard has been quiet for 0.4 seconds with the
 dialog on screen: the wait starts when it appears (again, after help, the palette
 or Ctrl+G's editor covered it), and every key that reaches it, a refused answer key
 or a scroll key too, starts the wait again, so a sentence you were typing for the
-prompt cannot answer it. Once any key other than an answer key, PgUp/PgDn or Ctrl+C,
+prompt cannot answer it. An answer key carries no Control or Alt (Ctrl+A, Alt+A or
+Ctrl+Y is typing). Once any key other than an answer key, PgUp/PgDn or Ctrl+C,
 or an answer key refused because the keyboard was not quiet, has reached the dialog, it says "Keys were typed here: Allow needs A twice in a
 row", and Allow then takes `A` twice with no other key between, each after the
 quiet wait. A key of any kind in the two seconds before a dialog is first drawn

@@ -586,6 +586,28 @@ mod remote_control {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn ctrl_y_or_alt_y_at_the_pairing_question_is_typing_not_yes() {
+        for modifiers in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+            let hub = Hub::new(vec![question(HELD, false)]);
+            let mut app = app();
+            open(&mut app, &hub).await;
+            told(&mut app).await;
+            screen(&mut app);
+            crate::clock::advance(std::time::Duration::from_secs(3));
+            let typed = KeyEvent::new(KeyCode::Char('y'), modifiers);
+            key_action(&mut app, &RecordingVendor::default(), typed).await;
+            assert_eq!(asking(&app).as_deref(), Some(ASKS), "{modifiers:?}");
+            crate::clock::advance(std::time::Duration::from_secs(1));
+            press(&mut app, KeyCode::Char('y')).await;
+            assert_eq!(
+                asking(&app).as_deref(),
+                Some(ASKS),
+                "{modifiers:?}: not typing"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_pairing_that_replaces_asks_replace() {
         let hub = Hub::new(vec![question(HELD, true)]);
         let mut app = app();

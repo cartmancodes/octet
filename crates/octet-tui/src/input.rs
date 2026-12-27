@@ -527,8 +527,13 @@ pub(crate) fn answer_approval(
 async fn approval_key(app: &mut App, vendor: &dyn Vendor, key: KeyEvent, id: u64) {
     use crate::app::{Guarded, Press};
     let ctrl_c = ctrl(key, 'c');
+    // An answer key carries no Control or Alt: Ctrl+A or Alt+A is typing, not an answer.
+    let plain = !key
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
     let press = match key.code {
         _ if ctrl_c => Press::Neutral,
+        _ if !plain => Press::Stray,
         KeyCode::Char('a' | 'A') if app.overlay.approval_read => Press::Allow,
         // What Allow runs must have been on screen, to its last line: until then `A` only
         // restarts the quiet period.

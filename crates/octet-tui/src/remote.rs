@@ -276,8 +276,13 @@ pub(crate) fn apply(app: &mut App, told: Option<Told>) {
 pub(crate) fn key(app: &mut App, key: crossterm::event::KeyEvent) {
     use crossterm::event::{KeyCode, KeyModifiers};
     let ctrl_c = key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c');
+    // An answer key carries no Control or Alt: Ctrl+Y or Alt+Y is typing, not yes.
+    let plain = !key
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
     let press = match key.code {
         _ if ctrl_c => Press::Deny,
+        _ if !plain => Press::Stray,
         KeyCode::Char('y' | 'Y') => Press::Allow,
         KeyCode::Char('n' | 'N') | KeyCode::Enter | KeyCode::Esc => Press::Deny,
         _ => Press::Stray,

@@ -2035,3 +2035,36 @@ async fn a_paste_at_an_approval_counts_as_typing() {
         "one A after a paste allowed"
     );
 }
+#[tokio::test]
+async fn an_answer_letter_with_control_or_alt_is_typing_not_an_answer() {
+    use crossterm::event::{KeyEvent, KeyModifiers};
+    let quiet = crate::app::APPROVAL_ARM + Duration::from_millis(50);
+    for (c, modifiers) in [
+        ('a', KeyModifiers::CONTROL),
+        ('a', KeyModifiers::ALT),
+        ('A', KeyModifiers::ALT | KeyModifiers::SHIFT),
+        ('d', KeyModifiers::CONTROL),
+    ] {
+        let mut app = app();
+        let vendor = RecordingVendor::default();
+        app.event(crate::test_support::approval(7, "rm -rf build"));
+        drawn(&mut app);
+        crate::clock::advance(Duration::from_secs(3));
+        key_action(
+            &mut app,
+            &vendor,
+            KeyEvent::new(KeyCode::Char(c), modifiers),
+        )
+        .await;
+        assert!(
+            vendor.sent.borrow().is_empty(),
+            "{c} {modifiers:?} answered"
+        );
+        crate::clock::advance(quiet);
+        key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+        assert!(
+            vendor.sent.borrow().is_empty(),
+            "{c} {modifiers:?}: not typing"
+        );
+    }
+}
