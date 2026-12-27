@@ -802,27 +802,37 @@ impl Approver for Terminal {
                 ));
                 return false;
             }
-            let mut text = format!("\napproval: {}\n", plain(&summary.action));
-            if let Some(command) = &summary.command {
-                let _ = writeln!(text, "  command: {}", block(command, "           "));
-            }
-            for file in &summary.files {
-                let _ = writeln!(text, "  file: {}", plain(file));
-            }
-            if let Some(cwd) = &summary.cwd {
-                let _ = writeln!(text, "  in: {}", plain(cwd));
-            }
-            let _ = write!(
-                text,
-                "  allowing grants: {}\nAllow? [y/N] ",
-                plain(&summary.scope)
-            );
             self.prompter
-                .ask(&text)
+                .ask(&question(summary))
                 .await
                 .is_some_and(|answer| yes(&answer))
         })
     }
+}
+
+/// The y/n question for `summary`, by the consent rule of every approval:
+/// no character is dropped, each hidden one (line breaks included) shows as
+/// its token (`\u{9}`), and only a command's line breaks stay line breaks,
+/// indented under it.
+fn question(summary: &ApprovalSummary) -> String {
+    use octet_core::text::{visible, visible_lines};
+    let mut text = format!("\napproval: {}\n", visible(&summary.action));
+    if let Some(command) = &summary.command {
+        let command = visible_lines(command).replace('\n', "\n           ");
+        let _ = writeln!(text, "  command: {command}");
+    }
+    for file in &summary.files {
+        let _ = writeln!(text, "  file: {}", visible(file));
+    }
+    if let Some(cwd) = &summary.cwd {
+        let _ = writeln!(text, "  in: {}", visible(cwd));
+    }
+    let _ = write!(
+        text,
+        "  allowing grants: {}\nAllow? [y/N] ",
+        visible(&summary.scope)
+    );
+    text
 }
 
 // ---- showing events ----------------------------------------------------
@@ -2253,6 +2263,38 @@ mod tests {
             assert!(lines[line].contains("\\u009b"), "{field}: {}", lines[line]);
             assert!(lines[line].contains("\\u202e"), "{field}: {}", lines[line]);
         }
+    }
+
+    /// The approval question shows every character of what it asks to
+    /// allow: nothing is dropped, each hidden one is its token, and only a
+    /// command's line breaks stay line breaks (indented under it).
+    #[test]
+    fn the_approval_question_shows_every_character() {
+        let odd = "a\tb\rc\u{200b}d\u{fe0f}e\u{2028}f\u{202e}g\nsecond";
+        let shown = "a\\u{9}b\\u{d}c\\u{200b}d\\u{fe0f}e\\u{2028}f\\u{202e}g";
+        let mut summary = ApprovalSummary::new(odd);
+        summary.command = Some(odd.into());
+        summary.files = vec![odd.into(), "plain.txt".into()];
+        summary.cwd = Some(odd.into());
+        summary.scope = odd.into();
+        let want = format!(
+            "\napproval: {shown}\\u{{a}}second\n\
+             \x20 command: {shown}\n           second\n\
+             \x20 file: {shown}\\u{{a}}second\n\
+             \x20 file: plain.txt\n\
+             \x20 in: {shown}\\u{{a}}second\n\
+             \x20 allowing grants: {shown}\\u{{a}}second\nAllow? [y/N] "
+        );
+        assert_eq!(question(&summary), want);
+        let mut plain_summary = ApprovalSummary::new("Run a shell command");
+        plain_summary.command = Some("make test".into());
+        assert_eq!(
+            question(&plain_summary),
+            format!(
+                "\napproval: Run a shell command\n  command: make test\n  allowing grants: {}\nAllow? [y/N] ",
+                plain_summary.scope
+            )
+        );
     }
 
     #[tokio::test]

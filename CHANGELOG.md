@@ -815,6 +815,10 @@ Claude Code and Codex CLIs.
   answer the pairing question.
 - The headless denial warning names the whole command on one line, with
   tokens, not only its first line.
+- `octet fleet`'s y/n approval question shows its action, command, files,
+  folder and scope with every character: each hidden one shows as its
+  token, and only the command's line breaks stay line breaks; no character
+  is dropped and no field is cut to its first line.
 - `--print` text output strips escape sequences and control and invisible
   characters from the reply and from every notice and error, on a terminal
   or not; a script that needs the raw bytes uses `--output json`. Replies

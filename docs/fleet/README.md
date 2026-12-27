@@ -427,8 +427,10 @@ has no control for it to act on; a JSON parser reads the same string.
 
 **Approvals.** Read-only steps never ask you: every approval they raise is denied. Write steps
 use their profile's mode. On a terminal, `octet fleet` asks y/n on stderr, showing the action,
-the command or files, and what allowing grants. With no terminal, they are denied with a warning,
-as `octet --print` does. For unattended runs, set `mode: auto` or `full-access` in the profile;
+the command or files, the folder, and what allowing grants, with every character: each hidden
+one (a control, zero-width or bidirectional character, a line break outside the command) shows as
+its token, such as `\u{9}`. With no terminal, they are denied with a warning, as `octet --print`
+does. For unattended runs, set `mode: auto` or `full-access` in the profile;
 the trust prompt shows it.
 
 ## Pauses and decisions
