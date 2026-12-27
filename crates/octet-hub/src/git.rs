@@ -29,9 +29,11 @@
 //!   (`gc.recentObjectsHook`): the phone is told to commit at the desk. The phone's `add` and
 //!   `commit` take `-c maintenance.auto=false -c gc.auto=0`, so whatever the repository's config
 //!   asks, a commit starts no automatic maintenance or gc, which would run programs and hooks of
-//!   its own and, detached, outlive the call. Hooks in `.git/hooks` still run on a commit, as at
-//!   the desk (a file edit alone cannot make one executable). A submodule has a config of its
-//!   own (`.git/modules/<name>/config`, or wherever its `.git` file points), which is just as
+//!   its own and, detached, outlive the call. Hooks already in `.git/hooks` run on a commit as
+//!   they do at the desk. A file edit alone cannot make a new hook executable, but an agent that
+//!   may edit files can rewrite an existing hook in place, which keeps its mode: an existing
+//!   hook runs whoever last wrote it. A submodule has a config of its own
+//!   (`.git/modules/<name>/config`, or wherever its `.git` file points), which is just as
 //!   writable, so git never runs inside a submodule for the phone: every read call takes
 //!   `--ignore-submodules=dirty` (diffs also `--submodule=short`), so a submodule whose HEAD
 //!   moved is still listed and one with changes only inside it is not; and a commit is refused,
