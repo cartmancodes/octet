@@ -791,8 +791,19 @@ It then creates no socket and no file, and the hub and the phone never see it.
   listing for that phone (any other is refused with `Ask for the changes
   first`), or a commit message, which goes on standard input. The hub removes
   every `GIT_*` variable from git's environment, turns off fsmonitor, and runs
-  diffs with no external diff or textconv program. A clean filter that the
-  repository's `.gitattributes` names still runs, as it does at the desk.
+  diffs with no external diff or textconv program. The repository's own config
+  (`.git/config`, its worktree config and the files they include) is something
+  an agent can write, so it is not treated as yours: listing changes and
+  reading a diff switch off, for that call, every filter driver it defines
+  (they need git 2.26 or later, for `git config --show-scope`; a config the hub
+  can't read refuses the call). Filter drivers in your global or system git
+  config, such as git-lfs installed for you, still run. A commit from the phone
+  is refused, with `commit at the desk`, when the repository's own config names
+  a filter driver, a hooks folder (`core.hooksPath`) or a signing program
+  (`gpg.program`, `gpg.ssh.program`, `gpg.x509.program`,
+  `gpg.ssh.defaultKeyCommand`); hooks in `.git/hooks` still run on a commit,
+  as at the desk. Not covered yet: a filter in a submodule's own config still
+  runs when the submodule has changed files.
 - The phone can't run any other slash command, `!` shell commands or `/goal`,
   edit files outside a session, push or open a pull request, or see sessions
   started with `--no-remote`.
