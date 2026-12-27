@@ -901,7 +901,8 @@ async fn connection(
         Err(Unseated::Full) => return respond(stream, 503, false).await,
         // Refused like the other per-address limits, after the upgrade, holding no seat.
         Err(Unseated::Crowded) => {
-            if let Some(socket) = upgrade(stream, &key, &shared.limits).await {
+            let config = socket_config(&shared.limits);
+            if let Some(socket) = upgrade(stream, &key, config).await {
                 close(socket, LIMIT, "too many sockets from one address").await;
             }
             return;
@@ -915,7 +916,11 @@ async fn connection(
             None => return respond(stream, 404, false).await,
         },
     };
-    let Some(socket) = upgrade(stream, &key, &shared.limits).await else {
+    let config = match upgrading {
+        Upgrading::Hub(_) => control_config(),
+        Upgrading::Phone(_) | Upgrading::Data(_) => socket_config(&shared.limits),
+    };
+    let Some(socket) = upgrade(stream, &key, config).await else {
         return;
     };
     match upgrading {
@@ -1131,7 +1136,7 @@ async fn respond(mut stream: TcpStream, status: u16, head_only: bool) {
 }
 
 /// Accepts the WebSocket upgrade whose key is `key`.
-async fn upgrade(mut stream: TcpStream, key: &str, limits: &Limits) -> Option<Socket> {
+async fn upgrade(mut stream: TcpStream, key: &str, config: WebSocketConfig) -> Option<Socket> {
     let response = format!(
         "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
          Sec-WebSocket-Accept: {}\r\n\r\n",
@@ -1141,7 +1146,6 @@ async fn upgrade(mut stream: TcpStream, key: &str, limits: &Limits) -> Option<So
         .await
         .ok()?
         .ok()?;
-    let config = socket_config(limits);
     Some(WebSocketStream::from_raw_socket(stream, Role::Server, Some(config)).await)
 }
 
@@ -1153,6 +1157,15 @@ fn socket_config(limits: &Limits) -> WebSocketConfig {
         .read_buffer_size(READ_BUFFER)
         .max_message_size(Some(limits.message_bytes))
         .max_frame_size(Some(limits.message_bytes))
+}
+
+/// How a hub's control connection is set up: as [`socket_config`], with messages and frames
+/// capped at [`CONTROL_BYTES`], so a longer one is refused from its frame head, before it is read.
+fn control_config() -> WebSocketConfig {
+    WebSocketConfig::default()
+        .read_buffer_size(READ_BUFFER)
+        .max_message_size(Some(CONTROL_BYTES))
+        .max_frame_size(Some(CONTROL_BYTES))
 }
 
 /// A close frame with `code` and `reason`.
@@ -1573,5 +1586,9 @@ mod tests {
         assert_eq!(config.read_buffer_size, 8 * 1024);
         assert_eq!(config.max_message_size, Some(limits.message_bytes));
         assert_eq!(config.max_frame_size, Some(limits.message_bytes));
+        let control = control_config();
+        assert_eq!(control.read_buffer_size, 8 * 1024);
+        assert_eq!(control.max_message_size, Some(1024));
+        assert_eq!(control.max_frame_size, Some(1024));
     }
 }

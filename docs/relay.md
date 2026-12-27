@@ -139,7 +139,9 @@ paired through: phones paired before the change must pair again, and `octet pair
 
 ## Limits
 
-The defaults (`crates/octet-relay/src/limits.rs`): messages up to 66,560 bytes; 16 phone sockets
+The defaults (`crates/octet-relay/src/limits.rs`): messages up to 66,560 bytes, and up to
+1 KiB on a hub's control connection (a longer one is refused from its frame's head, before it
+is read); 16 phone sockets
 per channel, waiting and spliced alike; 5,000 channels and 20,000 sockets across the relay; 2,000
 connections still sending their request (one more is closed as it is accepted, unread), and,
 when no client-address header is set, 32 of them from one peer address (an IPv6 address counts

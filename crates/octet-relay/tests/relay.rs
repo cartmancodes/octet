@@ -1722,3 +1722,32 @@ async fn behind_a_proxy_the_peer_has_no_handshake_cap() {
         "the proxy's third was refused"
     );
 }
+
+/// Writes the head of a masked client frame of `opcode` that says `length` bytes follow, and
+/// none of them.
+async fn announce_frame(ws: &mut Ws, opcode: u8, length: u16) {
+    let MaybeTlsStream::Plain(stream) = ws.get_mut() else {
+        panic!("a plain stream");
+    };
+    // FIN and the opcode; the mask bit and 0x7e, which says a 16-bit length follows.
+    let mut head = vec![0x80 | opcode, 0x80 | 0x7e];
+    head.extend_from_slice(&length.to_be_bytes());
+    head.extend_from_slice(&[1, 2, 3, 4]);
+    stream.write_all(&head).await.expect("write");
+}
+
+#[tokio::test]
+async fn a_control_message_over_1_kib_is_refused_from_its_head_before_it_is_read() {
+    let relay = start(roomy()).await;
+    // Before registering: a text frame that says 60,000 bytes follow is closed at once, though
+    // none of them came.
+    let mut control = open(relay.addr, &hub_path(&channel_of(&new_key()))).await;
+    challenge_of(&mut control).await;
+    announce_frame(&mut control, 0x1, 60_000).await;
+    assert_eq!(closed_with(&mut control).await, Some(1009));
+    // Registered: a binary frame of 2,000 bytes is too big before it is the wrong type.
+    let key = new_key();
+    let mut control = register(relay.addr, &key).await;
+    announce_frame(&mut control, 0x2, 2_000).await;
+    assert_eq!(closed_with(&mut control).await, Some(1009));
+}
