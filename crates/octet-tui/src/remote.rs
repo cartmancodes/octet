@@ -84,8 +84,8 @@ pub(crate) enum Opened {
     Link {
         /// The pairing link, which carries the secret: it goes only into the transcript.
         link: String,
-        /// The wait for a phone to use it.
-        wait: PairWait,
+        /// The wait for a phone to use it. Boxed: it is far larger than the other variants.
+        wait: Box<PairWait>,
     },
 }
 
@@ -107,7 +107,7 @@ where
     };
     Opened::Link {
         link: link.to_owned(),
-        wait: PairWait::spawn(control, attempt.to_owned()),
+        wait: Box::new(PairWait::spawn(control, attempt.to_owned())),
     }
 }
 
@@ -237,7 +237,7 @@ pub(crate) fn show(app: &mut App, opened: Opened) {
             let room = crate::view::transcript_room(app.last_width, app.sidebar);
             app.note_apart(pairing::pair_lines(&link, room.map(usize::from)).join("\n"));
             app.hint("Waiting for a phone…");
-            app.pairing = Some(wait);
+            app.pairing = Some(*wait);
         }
     }
 }
