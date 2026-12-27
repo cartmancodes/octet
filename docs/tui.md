@@ -153,15 +153,22 @@ respected. The minimum usable size is 38 columns by 12 rows.
 | F1 | Help |
 | Ctrl+C twice | Quit, as in Claude Code: on an idle, empty prompt the first press shows "Press Ctrl+C again to quit", and a second within 1.5 seconds stops vendor children, finishes journal writes and exits |
 | Ctrl+Z | Restore terminal and suspend; use the shell's `fg` to return |
-| A / D / Esc in an approval | Allow once / deny / deny, from 0.4 s after the dialog appears (PgUp/PgDn read the full request; `A` waits until its last line has been shown) |
+| A / D / Esc in an approval | Allow once / deny / deny, once the keyboard has been quiet for 0.4 s with the dialog on screen; after other keys reached the dialog, Allow is `A` twice in a row (PgUp/PgDn read the full request; `A` waits until its last line has been shown) |
 
 Bracketed paste preserves newlines and tabs without submitting them (a tab
 shows as spaces to the next stop of four, and is sent as a tab). A rejected
 oversized paste leaves the draft intact; a paste while a dialog is open is
 dropped, with a hint. Approval requests are never answered by pasted text, and
-answer keys wait 0.4 seconds after the dialog appears on screen (again, after
-help, the palette or Ctrl+G's editor covered it), so a letter typed as it appears
-cannot answer it. Approval expiration (120 seconds by default; `--approval-timeout SECONDS`
+answer keys count only once the keyboard has been quiet for 0.4 seconds with the
+dialog on screen: the wait starts when it appears (again, after help, the palette
+or Ctrl+G's editor covered it), and every key that reaches it, a refused answer key
+or a scroll key too, starts the wait again, so a sentence you were typing for the
+prompt cannot answer it. Once any key other than an answer key, PgUp/PgDn or Ctrl+C
+has reached the dialog, it says "Keys were typed here: Allow needs A twice in a
+row", and Allow then takes `A` twice with no other key between, each after the
+quiet wait; `D` and Esc still deny with one key. The pairing question asks the
+same way: `Y` twice after typing, `N`, Enter or Esc once. Answers from the phone
+keep their own guard. Approval expiration (120 seconds by default; `--approval-timeout SECONDS`
 sets 10–3600), cancellation and unknown request types fail closed; requests too large to display completely are denied explicitly.
 At most eight approvals wait at once; a ninth is denied with a notice. Claude
 receives the reason with each denial (your refusal, the timeout, the cap), so it
@@ -239,7 +246,8 @@ asks a running `octet hub` for a pairing link and shows it as a QR code and a
 link for the phone app (it works once and expires after 10 minutes). When a
 phone uses it, the screen asks `Phone shows 482 913? Pair "NAME" (ios)? [y/N]`:
 check the code matches the one on the phone, then press `Y` (`N`, Enter or Esc
-refuse). It never starts or installs the hub; with no hub running it says to run
+refuse). Its keys wait for a quiet keyboard as an approval's do, and after typing
+at it, yes is `Y` twice in a row. It never starts or installs the hub; with no hub running it says to run
 `octet pair` in a terminal, which does both. See
 [Use Octet from your phone](remote-control.md).
 The preview also supports persistent multi-turn goals through `/goal`.

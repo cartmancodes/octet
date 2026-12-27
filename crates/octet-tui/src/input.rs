@@ -516,34 +516,48 @@ pub(crate) fn answer_approval(
     Ok(())
 }
 async fn approval_key(app: &mut App, vendor: &dyn Vendor, key: KeyEvent, id: u64) {
+    use crate::app::{Guarded, Press};
     let ctrl_c = ctrl(key, 'c');
-    let answer = match key.code {
-        KeyCode::Char('a' | 'A') => Some(true),
-        KeyCode::Char('d' | 'D') | KeyCode::Esc => Some(false),
-        _ => None,
+    let press = match key.code {
+        _ if ctrl_c => Press::Neutral,
+        KeyCode::Char('a' | 'A') if app.overlay.approval_read => Press::Allow,
+        // What Allow runs must have been on screen, to its last line: until then `A` only
+        // restarts the quiet period.
+        KeyCode::Char('a' | 'A') => {
+            app.hint(
+                "Read the whole request first: PgDn to its end (a larger window shows more), then A",
+            );
+            Press::Neutral
+        }
+        KeyCode::Char('d' | 'D') | KeyCode::Esc => Press::Deny,
+        KeyCode::PageDown | KeyCode::PageUp => Press::Neutral,
+        _ => Press::Stray,
     };
     let page = app
         .overlay
         .approval_page
         .clamp(1, crate::app::APPROVAL_PAGE);
-    if answer.is_some() && !app.overlay.approval_armed() {
-        // Typed as the dialog opened: never an answer.
-        app.hint("The approval just opened; press A or D again to answer");
-    } else if answer == Some(true) && !app.overlay.approval_read {
-        // What Allow runs must have been on screen, to its last line.
-        app.hint(
-            "Read the whole request first: PgDn to its end (a larger window shows more), then A",
-        );
-    } else if let Some(allow) = answer {
-        if let Err(error) = answer_approval(app, vendor, id, allow) {
-            app.error(error);
+    match app.overlay.approval_guard.press(press) {
+        Guarded::Allow | Guarded::Deny => {
+            if let Err(error) = answer_approval(app, vendor, id, press == Press::Allow) {
+                app.error(error);
+            }
         }
-    } else if key.code == KeyCode::PageDown {
-        app.overlay.approval_scroll = app.overlay.approval_scroll.saturating_add(page);
-    } else if key.code == KeyCode::PageUp {
-        app.overlay.approval_scroll = app.overlay.approval_scroll.saturating_sub(page);
-    } else if ctrl_c {
-        cancel_turn(app, vendor).await;
+        // Typed as the dialog opened, or while typing: never an answer.
+        Guarded::TooSoon => {
+            app.hint("Keys count once you stop typing: pause, then press A or D to answer");
+        }
+        Guarded::AgainToAllow => {
+            app.hint("Keys were typed into this approval: press A again to allow");
+        }
+        Guarded::Nothing if key.code == KeyCode::PageDown => {
+            app.overlay.approval_scroll = app.overlay.approval_scroll.saturating_add(page);
+        }
+        Guarded::Nothing if key.code == KeyCode::PageUp => {
+            app.overlay.approval_scroll = app.overlay.approval_scroll.saturating_sub(page);
+        }
+        Guarded::Nothing if ctrl_c => cancel_turn(app, vendor).await,
+        Guarded::Nothing => {}
     }
 }
 async fn palette_press(app: &mut App, vendor: &dyn Vendor, key: KeyEvent) -> Action {

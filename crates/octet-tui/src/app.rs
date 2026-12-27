@@ -329,11 +329,9 @@ pub(crate) struct Asked {
 pub(crate) struct Overlays {
     pub(crate) approvals: VecDeque<Asked>,
     pub(crate) approval_scroll: u16,
-    /// When the front approval was last drawn after being hidden (it
-    /// arrived, or help, the palette or the editor covered it); `None` while
-    /// unseen. Answer keys wait `APPROVAL_ARM` after that, so a key typed as
-    /// the dialog appears cannot answer it.
-    pub(crate) approval_shown: Option<std::time::Instant>,
+    /// The front approval's answer keys: they count once the keyboard has been quiet for
+    /// `APPROVAL_ARM` since the dialog was drawn (again, after help or the editor covered it).
+    pub(crate) approval_guard: Guard,
     /// The end of the front approval's full request has been on screen: until then `A` does
     /// not allow it.
     pub(crate) approval_read: bool,
@@ -351,31 +349,115 @@ pub(crate) struct Overlays {
 /// The most rows PgUp/PgDn move the approval's full request, and the fewest it shows when the
 /// request has that many and the screen has room.
 pub(crate) const APPROVAL_PAGE: u16 = 8;
-/// How long answer keys wait after an approval is shown.
+/// How long the keyboard must be quiet, with a dialog on screen, before its answer keys count.
 pub(crate) const APPROVAL_ARM: std::time::Duration = std::time::Duration::from_millis(400);
+/// What a key is to a dialog's answer guard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Press {
+    /// Allow (an approval's `A`, the pairing question's `Y`).
+    Allow,
+    /// Deny (`D`, Esc; the pairing question's `N`, Enter, Esc, Ctrl+C).
+    Deny,
+    /// A key the dialog uses that is not typing: a scroll key, Ctrl+C.
+    Neutral,
+    /// Any other key: typing that reached the dialog.
+    Stray,
+}
+/// What a dialog's answer guard makes of a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Guarded {
+    Allow,
+    Deny,
+    /// An answer key while the keyboard was not quiet, or before the dialog was seen.
+    TooSoon,
+    /// The first `A` after typing reached the dialog: a second, straight after, allows.
+    AgainToAllow,
+    /// Not an answer.
+    Nothing,
+}
+/// Guards a dialog's answer keys (an approval, the pairing question) against typing that was
+/// meant for the prompt: an answer key counts only once the keyboard has been quiet for
+/// [`APPROVAL_ARM`] since the dialog was first drawn and since the last key that reached it,
+/// and once typing has reached the dialog, Allow needs its key twice in a row.
+#[derive(Debug, Default)]
+pub(crate) struct Guard {
+    /// The dialog's first draw since it was hidden, or the last key that reached it since,
+    /// whichever is later; `None` while unseen.
+    quiet_from: Option<std::time::Instant>,
+    /// A key other than an answer, scroll or Ctrl+C reached the dialog.
+    stray: bool,
+    /// The last key was an `A` that counted after stray typing.
+    primed: bool,
+}
+impl Guard {
+    /// The dialog was drawn: the quiet period runs from now, unless it was already on screen.
+    pub(crate) fn drawn(&mut self) {
+        self.quiet_from.get_or_insert_with(std::time::Instant::now);
+    }
+    /// Something covers the dialog: it must be seen again before a key answers it.
+    pub(crate) fn hidden(&mut self) {
+        self.quiet_from = None;
+        self.primed = false;
+    }
+    /// The dialog is on screen and the keyboard has been quiet for [`APPROVAL_ARM`].
+    pub(crate) fn armed(&self) -> bool {
+        self.quiet_from
+            .is_some_and(|quiet| quiet.elapsed() >= APPROVAL_ARM)
+    }
+    /// Typing reached the dialog: Allow needs its key twice.
+    pub(crate) fn typed_into(&self) -> bool {
+        self.stray
+    }
+    /// A key reached the dialog: what it does. Every key restarts the quiet period.
+    pub(crate) fn press(&mut self, press: Press) -> Guarded {
+        let armed = self.armed();
+        let primed = std::mem::take(&mut self.primed);
+        if self.quiet_from.is_some() {
+            self.quiet_from = Some(std::time::Instant::now());
+        }
+        match press {
+            Press::Stray => {
+                self.stray = true;
+                Guarded::Nothing
+            }
+            Press::Neutral => Guarded::Nothing,
+            Press::Allow | Press::Deny if !armed => Guarded::TooSoon,
+            Press::Deny => Guarded::Deny,
+            Press::Allow if !self.stray || primed => Guarded::Allow,
+            Press::Allow => {
+                self.primed = true;
+                Guarded::AgainToAllow
+            }
+        }
+    }
+    /// Ages the quiet period past [`APPROVAL_ARM`], as if the dialog had been on screen that
+    /// long with no key.
+    #[cfg(test)]
+    pub(crate) fn age(&mut self) {
+        self.quiet_from = std::time::Instant::now().checked_sub(APPROVAL_ARM);
+    }
+}
 impl Overlays {
-    /// A different approval is now in front: it starts unscrolled and
-    /// unseen.
+    /// A different approval is now in front: it starts unscrolled, unseen and untyped into.
     pub(crate) fn front_changed(&mut self) {
         self.approval_scroll = 0;
-        self.approval_shown = None;
+        self.approval_guard = Guard::default();
         self.approval_read = false;
     }
     /// Something covers the dialog (help, the palette, the editor): it must
     /// be seen again before a key answers it.
     pub(crate) fn approval_hidden(&mut self) {
-        self.approval_shown = None;
+        self.approval_guard.hidden();
     }
     /// The dialog was drawn: its answer keys wait from now, unless it was
     /// already on screen.
     pub(crate) fn approval_drawn(&mut self) {
-        self.approval_shown
-            .get_or_insert_with(std::time::Instant::now);
+        self.approval_guard.drawn();
     }
-    /// The front approval has been on screen for `APPROVAL_ARM`.
+    /// The front approval is on screen and the keyboard has been quiet for `APPROVAL_ARM`.
+    #[cfg(test)]
     pub(crate) fn approval_armed(&self) -> bool {
-        self.approval_shown
-            .is_some_and(|shown| shown.elapsed() >= APPROVAL_ARM)
+        self.approval_guard.armed()
     }
 }
 pub(crate) struct App {
@@ -472,7 +554,7 @@ impl App {
             overlay: Overlays {
                 approvals: VecDeque::new(),
                 approval_scroll: 0,
-                approval_shown: None,
+                approval_guard: Guard::default(),
                 approval_read: false,
                 approval_page: APPROVAL_PAGE,
                 help: false,

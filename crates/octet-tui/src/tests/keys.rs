@@ -499,7 +499,7 @@ async fn an_answer_key_right_after_an_approval_is_ignored() {
     assert_eq!(app.overlay.approvals.len(), 1);
     // Once the dialog has been up a moment, the same key answers.
     // Shown on screen a moment ago, its one-line request whole.
-    app.overlay.approval_shown = std::time::Instant::now().checked_sub(Duration::from_secs(1));
+    app.overlay.approval_guard.age();
     app.overlay.approval_read = true;
     key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
     assert!(matches!(
@@ -1729,7 +1729,7 @@ async fn allow_waits_until_the_end_of_a_long_request_was_on_screen() {
         .join("\n");
     app.event(crate::test_support::approval(7, &detail));
     draw(&mut app);
-    app.overlay.approval_shown = std::time::Instant::now().checked_sub(Duration::from_secs(1));
+    app.overlay.approval_guard.age();
     key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
     assert!(vendor.sent.borrow().is_empty(), "allowed unread");
     assert!(app.status_line.contains("PgDn"), "{}", app.status_line);
@@ -1739,7 +1739,7 @@ async fn allow_waits_until_the_end_of_a_long_request_was_on_screen() {
         draw(&mut app);
     }
     assert!(app.overlay.approval_read);
-    app.overlay.approval_shown = std::time::Instant::now().checked_sub(Duration::from_secs(1));
+    app.overlay.approval_guard.age();
     key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
     assert!(matches!(
         vendor.sent.borrow().as_slice(),
@@ -1748,8 +1748,139 @@ async fn allow_waits_until_the_end_of_a_long_request_was_on_screen() {
     // Deny never needs reading.
     app.event(crate::test_support::approval(8, &detail));
     draw(&mut app);
-    app.overlay.approval_shown = std::time::Instant::now().checked_sub(Duration::from_secs(1));
+    app.overlay.approval_guard.age();
     key_action(&mut app, &vendor, key(KeyCode::Char('d'))).await;
     assert_eq!(vendor.sent.borrow().len(), 2);
     assert!(app.overlay.approvals.is_empty());
+}
+/// Draws `app` once, as the event loop does after each key.
+fn drawn(app: &mut crate::app::App) {
+    use ratatui::{Terminal, backend::TestBackend};
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    terminal
+        .draw(|frame| crate::view::draw(frame, app))
+        .unwrap();
+}
+/// Types `text` into `app`, one key every `gap`, drawing after each.
+async fn type_slowly(
+    app: &mut crate::app::App,
+    vendor: &RecordingVendor,
+    text: &str,
+    gap: Duration,
+) {
+    for c in text.chars() {
+        key_action(app, vendor, key(KeyCode::Char(c))).await;
+        drawn(app);
+        std::thread::sleep(gap);
+    }
+}
+#[tokio::test]
+async fn typing_at_the_dialog_never_allows_it() {
+    let quiet = crate::app::APPROVAL_ARM + Duration::from_millis(50);
+    let gap = Duration::from_millis(125);
+    // At 8 characters a second, a sentence typed across the request's arrival.
+    let mut app = app();
+    let vendor = RecordingVendor::default();
+    type_slowly(&mut app, &vendor, "please ", gap).await;
+    app.event(crate::test_support::approval(7, "rm -rf build"));
+    drawn(&mut app);
+    type_slowly(&mut app, &vendor, "add a cache and run all", gap).await;
+    assert!(
+        vendor.sent.borrow().is_empty(),
+        "{:?}",
+        vendor.sent.borrow()
+    );
+    // With a pause of a second before a word that starts with "a".
+    std::thread::sleep(Duration::from_secs(1));
+    type_slowly(&mut app, &vendor, "again", gap).await;
+    assert!(
+        vendor.sent.borrow().is_empty(),
+        "{:?}",
+        vendor.sent.borrow()
+    );
+    // Typed into, the dialog says Allow needs A twice; each after a quiet moment, it allows.
+    let text = {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        terminal
+            .draw(|frame| crate::view::draw(frame, &mut app))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..30)
+            .map(|y| {
+                (0..100)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert!(text.contains("Allow needs A twice"), "{text}");
+    std::thread::sleep(quiet);
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(
+        vendor.sent.borrow().is_empty(),
+        "one A after typing allowed"
+    );
+    assert!(app.status_line.contains("A again"), "{}", app.status_line);
+    std::thread::sleep(quiet);
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(matches!(
+        vendor.sent.borrow().as_slice(),
+        [Command::Answer { id: 7, allow: true }]
+    ));
+}
+#[tokio::test]
+async fn every_key_at_the_dialog_restarts_its_quiet_period() {
+    let quiet = crate::app::APPROVAL_ARM + Duration::from_millis(50);
+    let mut app = app();
+    let vendor = RecordingVendor::default();
+    app.event(crate::test_support::approval(7, "rm -rf build"));
+    drawn(&mut app);
+    std::thread::sleep(quiet);
+    // A scroll key is not typing, but the keyboard was not quiet: the answer right after waits.
+    key_action(&mut app, &vendor, key(KeyCode::PageDown)).await;
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(
+        vendor.sent.borrow().is_empty(),
+        "allowed straight after a key"
+    );
+    // So does a refused answer key; after a quiet moment, with no stray typing, one A allows.
+    std::thread::sleep(quiet);
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(matches!(
+        vendor.sent.borrow().as_slice(),
+        [Command::Answer { id: 7, allow: true }]
+    ));
+}
+#[tokio::test]
+async fn after_stray_typing_deny_is_one_key_and_allow_two_in_a_row() {
+    let quiet = crate::app::APPROVAL_ARM + Duration::from_millis(50);
+    let mut app = app();
+    let vendor = RecordingVendor::default();
+    app.event(crate::test_support::approval(7, "rm -rf build"));
+    // A key that reaches the dialog before it is first drawn is typing too.
+    key_action(&mut app, &vendor, key(KeyCode::Char('x'))).await;
+    drawn(&mut app);
+    std::thread::sleep(quiet);
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    std::thread::sleep(quiet);
+    // Another key between the two As starts over.
+    key_action(&mut app, &vendor, key(KeyCode::PageUp)).await;
+    std::thread::sleep(quiet);
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(
+        vendor.sent.borrow().is_empty(),
+        "{:?}",
+        vendor.sent.borrow()
+    );
+    std::thread::sleep(quiet);
+    key_action(&mut app, &vendor, key(KeyCode::Char('d'))).await;
+    assert!(matches!(
+        vendor.sent.borrow().as_slice(),
+        [Command::Answer {
+            id: 7,
+            allow: false
+        }]
+    ));
 }

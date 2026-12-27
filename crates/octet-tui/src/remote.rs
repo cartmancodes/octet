@@ -3,7 +3,7 @@
 //! anything, and nothing changes system settings: with no hub answering, it says to run
 //! `octet pair` in a terminal, which does.
 use crate::{
-    app::{APPROVAL_ARM, App},
+    app::{App, Guard, Guarded, Press},
     pairing::{
         self, Control, HUB_SILENT, Heard, Outcome, Question, REQUEST_WITHIN, STATUS_WITHIN, Waited,
     },
@@ -130,9 +130,9 @@ pub(crate) struct PairWait {
     answer: Option<oneshot::Sender<bool>>,
     /// The question shown, once a phone is held and until it is answered.
     pub(crate) question: Option<Question>,
-    /// When the question was last drawn after being hidden; answer keys wait `APPROVAL_ARM` after
-    /// that, so a key typed as it appears cannot answer it.
-    shown: Option<std::time::Instant>,
+    /// The question's answer keys: they count once the keyboard has been quiet for `APPROVAL_ARM`
+    /// since it was drawn, as an approval's do.
+    pub(crate) guard: Guard,
     /// The wait itself.
     task: JoinHandle<()>,
 }
@@ -153,7 +153,7 @@ impl PairWait {
             told,
             answer: Some(answer),
             question: None,
-            shown: None,
+            guard: Guard::default(),
             task,
         }
     }
@@ -174,24 +174,18 @@ impl PairWait {
 
     /// The question was drawn: its answer keys wait from now, unless it was on screen already.
     pub(crate) fn drawn(&mut self) {
-        self.shown.get_or_insert_with(std::time::Instant::now);
+        self.guard.drawn();
     }
 
     /// Something covers the question: it must be seen again before a key answers it.
     pub(crate) fn hidden(&mut self) {
-        self.shown = None;
+        self.guard.hidden();
     }
 
-    /// The question has been on screen for `APPROVAL_ARM`.
-    fn armed(&self) -> bool {
-        self.shown
-            .is_some_and(|shown| shown.elapsed() >= APPROVAL_ARM)
-    }
-
-    /// Ages the question past the arm delay, as if it had been on screen that long.
+    /// Ages the question past the arm delay, as if it had been on screen that long with no key.
     #[cfg(test)]
     pub(crate) fn arm(&mut self) {
-        self.shown = std::time::Instant::now().checked_sub(APPROVAL_ARM);
+        self.guard.age();
     }
 }
 
@@ -260,7 +254,8 @@ pub(crate) fn apply(app: &mut App, told: Option<Told>) {
             let prompt = question.prompt();
             if let Some(wait) = app.pairing.as_mut() {
                 wait.question = Some(question);
-                wait.hidden();
+                // A new question: unseen and untyped into.
+                wait.guard = Guard::default();
                 // Keys reach the question before the palette, so it must not open under one: the
                 // palette closes, and (taking no keys while the question is open) stays closed.
                 app.overlay.palette = false;
@@ -281,25 +276,33 @@ pub(crate) fn apply(app: &mut App, told: Option<Told>) {
 }
 
 /// A key while the pairing question is open: `Y` says yes; `N`, Enter, Esc or Ctrl+C says no.
-/// Other keys do nothing, and no key answers until the question has been seen.
+/// Other keys do nothing but count as typing. An answer counts only once the question has been
+/// seen and the keyboard quiet for `APPROVAL_ARM`; after typing, yes needs `Y` twice in a row.
 pub(crate) fn key(app: &mut App, key: crossterm::event::KeyEvent) {
     use crossterm::event::{KeyCode, KeyModifiers};
     let ctrl_c = key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c');
-    let yes = match key.code {
-        _ if ctrl_c => false,
-        KeyCode::Char('y' | 'Y') => true,
-        KeyCode::Char('n' | 'N') | KeyCode::Enter | KeyCode::Esc => false,
-        _ => return,
+    let press = match key.code {
+        _ if ctrl_c => Press::Deny,
+        KeyCode::Char('y' | 'Y') => Press::Allow,
+        KeyCode::Char('n' | 'N') | KeyCode::Enter | KeyCode::Esc => Press::Deny,
+        _ => Press::Stray,
     };
     let Some(wait) = app.pairing.as_mut() else {
         return;
     };
-    if wait.armed() {
-        wait.answer(yes);
-        app.hint("Answering the hub…");
-    } else {
-        // Typed as the question appeared: never an answer.
-        app.hint("The question just opened; press Y or N again to answer");
+    match wait.guard.press(press) {
+        guarded @ (Guarded::Allow | Guarded::Deny) => {
+            wait.answer(guarded == Guarded::Allow);
+            app.hint("Answering the hub…");
+        }
+        // Typed as the question appeared, or while typing: never an answer.
+        Guarded::TooSoon => {
+            app.hint("Keys count once you stop typing: pause, then press Y or N to answer");
+        }
+        Guarded::AgainToAllow => {
+            app.hint("Keys were typed into this question: press Y again to pair");
+        }
+        Guarded::Nothing => {}
     }
 }
 

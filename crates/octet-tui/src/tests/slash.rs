@@ -430,6 +430,13 @@ mod remote_control {
             press(&mut app, KeyCode::Char('x')).await;
             assert_eq!(asking(&app).as_deref(), Some(ASKS), "{code:?}");
             assert_eq!(app.composer.editor.text(), "");
+            // That key was typing: no is one key, yes two in a row, each after a quiet moment.
+            app.pairing.as_mut().unwrap().arm();
+            if pairs {
+                press(&mut app, code).await;
+                assert_eq!(asking(&app).as_deref(), Some(ASKS), "{code:?}");
+                app.pairing.as_mut().unwrap().arm();
+            }
             press(&mut app, code).await;
             assert_eq!(asking(&app), None, "{code:?}");
             told(&mut app).await;
@@ -478,6 +485,12 @@ mod remote_control {
             app.pairing.as_mut().unwrap().arm();
             // Drawn again, it stays armed: nothing covers it.
             screen(&mut app);
+            // Ctrl+P was typing at the question: yes needs Y twice in a row.
+            if code == KeyCode::Char('y') {
+                press(&mut app, code).await;
+                assert_eq!(asking(&app).as_deref(), Some(ASKS));
+                app.pairing.as_mut().unwrap().arm();
+            }
             press(&mut app, code).await;
             assert_eq!(asking(&app), None, "{code:?}");
             told(&mut app).await;
@@ -489,6 +502,31 @@ mod remote_control {
                 ]
             );
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn typing_at_the_pairing_question_never_says_yes() {
+        let quiet = crate::app::APPROVAL_ARM + std::time::Duration::from_millis(50);
+        let hub = Hub::new(vec![question(HELD, false)]);
+        let mut app = app();
+        open(&mut app, &hub).await;
+        told(&mut app).await;
+        screen(&mut app);
+        std::thread::sleep(quiet);
+        // A key straight after typing does not answer.
+        press(&mut app, KeyCode::Char('m')).await;
+        press(&mut app, KeyCode::Char('y')).await;
+        assert_eq!(asking(&app).as_deref(), Some(ASKS));
+        // Typed into, Yes needs Y twice in a row, each after a quiet moment.
+        assert!(screen(&mut app).contains("Yes needs Y twice"));
+        std::thread::sleep(quiet);
+        press(&mut app, KeyCode::Char('y')).await;
+        assert_eq!(asking(&app).as_deref(), Some(ASKS));
+        std::thread::sleep(quiet);
+        press(&mut app, KeyCode::Char('y')).await;
+        assert_eq!(asking(&app), None);
+        told(&mut app).await;
+        assert_eq!(last_said(&app), "Paired \"Pixel\"");
     }
 
     #[tokio::test(start_paused = true)]

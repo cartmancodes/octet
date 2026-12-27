@@ -402,32 +402,54 @@ fn overlays(frame: &mut Frame, area: Rect, app: &mut App, cursor: (u16, u16)) {
         );
     } else if let Some(asked) = app.overlay.approvals.front() {
         let count = app.overlay.approvals.len();
-        let shown = approval(frame, area, asked, &mut app.overlay.approval_scroll, count);
+        let typed_into = app.overlay.approval_guard.typed_into();
+        let shown = approval(
+            frame,
+            area,
+            asked,
+            &mut app.overlay.approval_scroll,
+            count,
+            typed_into,
+        );
         app.overlay.approval_page = shown.page;
         app.overlay.approval_read |= shown.end;
         app.overlay.approval_drawn();
     } else if let Some(wait) = app.pairing.as_mut()
         && let Some(question) = &wait.question
     {
-        pair_question(frame, area, &question.prompt());
+        pair_question(frame, area, &question.prompt(), wait.guard.typed_into());
         wait.drawn();
     } else {
         frame.set_cursor_position(cursor);
     }
 }
 /// The pairing question over everything: the prompt `octet pair` asks, and its keys.
-fn pair_question(frame: &mut Frame, area: Rect, prompt: &str) {
-    const KEYS: &str = "Y  Yes     N / Enter / Esc  No";
-    let width = cells(prompt.width().max(KEYS.width())).saturating_add(4);
+fn pair_question(frame: &mut Frame, area: Rect, prompt: &str, typed_into: bool) {
+    // Typed into, the blank row above the keys says Yes needs its key twice.
+    const TYPED: &str = "Keys were typed here: Yes needs Y twice in a row";
+    let keys = if typed_into {
+        "Y Y  Yes     N / Enter / Esc  No"
+    } else {
+        "Y  Yes     N / Enter / Esc  No"
+    };
+    let widest = prompt.width().max(TYPED.width());
+    let width = cells(widest).saturating_add(4);
     let width = width.min(area.width.saturating_sub(4));
     let rows = wrapped(&[prompt], usize::from(width.saturating_sub(4)));
     let area = modal(area, width, cells(rows.len()).saturating_add(5));
     frame.render_widget(Clear, area);
     let mut lines = vec![Line::default()];
     lines.extend(rows.into_iter().map(|row| Line::from(format!(" {row}"))));
-    lines.push(Line::default());
+    lines.push(if typed_into {
+        Line::from(Span::styled(
+            format!(" {TYPED}"),
+            Style::default().fg(AMBER),
+        ))
+    } else {
+        Line::default()
+    });
     lines.push(Line::from(Span::styled(
-        format!(" {KEYS}"),
+        format!(" {keys}"),
         Style::default().fg(AMBER),
     )));
     frame.render_widget(
@@ -935,6 +957,7 @@ fn approval(
     asked: &crate::app::Asked,
     scroll: &mut u16,
     count: usize,
+    typed_into: bool,
 ) -> RequestShown {
     let area = modal(area, 86, 24);
     frame.render_widget(Clear, area);
@@ -1017,9 +1040,14 @@ fn approval(
             request,
         );
     }
+    let keys_text = if typed_into {
+        " Keys were typed here: Allow needs A twice in a row\n \
+         A A  Allow once     D / Esc  Deny     Ctrl+C  Cancel turn"
+    } else {
+        "\n A  Allow once     D / Esc  Deny     Ctrl+C  Cancel turn"
+    };
     frame.render_widget(
-        Paragraph::new("\n A  Allow once     D / Esc  Deny     Ctrl+C  Cancel turn")
-            .style(Style::default().fg(AMBER).bg(PANEL)),
+        Paragraph::new(keys_text).style(Style::default().fg(AMBER).bg(PANEL)),
         keys,
     );
     RequestShown {

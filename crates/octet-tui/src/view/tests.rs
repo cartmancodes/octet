@@ -1179,7 +1179,8 @@ async fn an_approval_hidden_behind_help_is_armed_only_once_seen() {
     // Seen long enough, it arms.
     std::thread::sleep(crate::app::APPROVAL_ARM);
     assert!(app.overlay.approval_armed());
-    // The palette cannot cover it (Ctrl+P goes to the dialog), so it stays armed.
+    // The palette cannot cover it (Ctrl+P goes to the dialog), but a key at the dialog restarts
+    // its quiet period.
     let vendor = crate::vendor::RecordingVendor::default();
     let ctrl_p = crossterm::event::KeyEvent::new(
         crossterm::event::KeyCode::Char('p'),
@@ -1187,6 +1188,9 @@ async fn an_approval_hidden_behind_help_is_armed_only_once_seen() {
     );
     let _ = crate::input::key_action(&mut app, &vendor, ctrl_p).await;
     assert!(!app.overlay.palette);
+    screen(100, 30, &mut app);
+    assert!(!app.overlay.approval_armed(), "armed straight after a key");
+    std::thread::sleep(crate::app::APPROVAL_ARM);
     screen(100, 30, &mut app);
     assert!(app.overlay.approval_armed(), "the dialog was never covered");
     // Covered by help again and shown again, it waits anew.
@@ -1217,9 +1221,13 @@ async fn an_approval_that_arrives_over_the_palette_is_seen_and_answered() {
     let _ = crate::input::key_action(&mut app, &vendor, ctrl_p).await;
     assert!(!app.overlay.palette);
     // Shown a moment ago, and drawn again with nothing over it, it stays armed.
-    app.overlay.approval_shown = std::time::Instant::now().checked_sub(crate::app::APPROVAL_ARM);
+    app.overlay.approval_guard.age();
     screen(100, 30, &mut app);
     assert!(app.overlay.approval_armed());
+    // Ctrl+P was typing at the dialog: Allow needs A twice in a row, each after a quiet moment.
+    let _ = crate::input::key_action(&mut app, &vendor, KeyEvent::from(KeyCode::Char('a'))).await;
+    assert!(vendor.sent.borrow().is_empty());
+    app.overlay.approval_guard.age();
     let _ = crate::input::key_action(&mut app, &vendor, KeyEvent::from(KeyCode::Char('a'))).await;
     assert!(matches!(
         vendor.sent.borrow().as_slice(),
