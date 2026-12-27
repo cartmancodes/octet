@@ -1,7 +1,7 @@
 //! `octet-relay`: serves the relay on `PORT` (8080 unset), on the address `OCTET_RELAY_HOST` names
 //! (every interface unset), until `SIGTERM` or Ctrl-C. `OCTET_RELAY_CLIENT_ADDRESS_HEADER` names
-//! the header the proxy in front writes the client's address to. `octet-relay probe <url>` checks a running relay end to end, and exits 0,
-//! or prints why it failed and exits 1.
+//! the header the proxy in front writes the client's address to. `octet-relay probe <url>` checks
+//! a running relay end to end, and exits 0, or prints why it failed and exits 1.
 #![forbid(unsafe_code)]
 use octet_relay::{Config, probe, serve};
 use std::{
