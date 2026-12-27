@@ -24,8 +24,17 @@ const ACCOUNT: &str = "octet";
 const FILE: &str = "claude.key";
 /// The macOS tool.
 const SECURITY: &str = "/usr/bin/security";
-/// The Linux tool.
+/// The Linux tool's name.
 const SECRET_TOOL: &str = "secret-tool";
+/// Where the Linux tool is looked for, in this order: system folders only,
+/// never `PATH`, so a folder early in `PATH` cannot put a program of its own
+/// where the key is sent (macOS runs the absolute [`SECURITY`] the same way).
+const SYSTEM_BIN: [&str; 4] = [
+    "/usr/bin",
+    "/bin",
+    "/usr/local/bin",
+    "/run/current-system/sw/bin",
+];
 /// What `security` exits with when it finds no such item.
 const MAC_NOT_FOUND: i32 = 44;
 /// What `security` exits with when the keychain wants the user at the Mac.
@@ -149,10 +158,35 @@ pub fn mac_clear() -> ToolCall {
     }
 }
 
+/// The Linux tool's absolute path, found in [`SYSTEM_BIN`] once.
+fn secret_tool() -> &'static str {
+    static FOUND: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    FOUND.get_or_init(|| {
+        installed_in(&SYSTEM_BIN, SECRET_TOOL)
+            .to_string_lossy()
+            .into_owned()
+    })
+}
+
+/// `name` in the first of `folders` that holds it as a file; else in the
+/// first folder, a path that does not run, so the tool counts as missing.
+fn installed_in<P: AsRef<Path>>(folders: &[P], name: &str) -> PathBuf {
+    folders
+        .iter()
+        .map(|folder| folder.as_ref().join(name))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| {
+            folders
+                .first()
+                .map_or(Path::new(SYSTEM_BIN[0]), AsRef::as_ref)
+                .join(name)
+        })
+}
+
 /// The Linux call that stores `key`, which `secret-tool` reads from stdin.
 pub fn linux_write(key: &Secret) -> ToolCall {
     ToolCall {
-        program: SECRET_TOOL,
+        program: secret_tool(),
         args: strings(&[
             "store",
             "--label=Octet Claude key",
@@ -168,7 +202,7 @@ pub fn linux_write(key: &Secret) -> ToolCall {
 /// The Linux call that prints the stored key.
 pub fn linux_read() -> ToolCall {
     ToolCall {
-        program: SECRET_TOOL,
+        program: secret_tool(),
         args: strings(&["lookup", "service", SERVICE, "account", ACCOUNT]),
         stdin: None,
     }
@@ -177,7 +211,7 @@ pub fn linux_read() -> ToolCall {
 /// The Linux call that deletes the stored key.
 pub fn linux_clear() -> ToolCall {
     ToolCall {
-        program: SECRET_TOOL,
+        program: secret_tool(),
         args: strings(&["clear", "service", SERVICE, "account", ACCOUNT]),
         stdin: None,
     }
@@ -531,7 +565,7 @@ pub fn pick(data_dir: &Path) -> Result<Box<dyn KeyStore>, StoreError> {
 #[cfg(any(target_os = "linux", test))]
 fn linux_probe() -> ToolCall {
     ToolCall {
-        program: SECRET_TOOL,
+        program: secret_tool(),
         args: strings(&["lookup", "service", PROBE_SERVICE, "account", ACCOUNT]),
         stdin: None,
     }
@@ -563,7 +597,7 @@ fn probe_outcome(done: &Result<Done, StoreError>) -> Result<Probe, StoreError> {
         {
             Ok(Probe::Available)
         }
-        Ok(done) => match classify(SECRET_TOOL, done.status, &done.stderr) {
+        Ok(done) => match classify(secret_tool(), done.status, &done.stderr) {
             StoreError::Unavailable => Ok(Probe::NoService),
             error => Err(error),
         },
@@ -682,7 +716,6 @@ mod tests {
     #[test]
     fn linux_shapes() {
         let write = linux_write(&dummy());
-        assert_eq!(write.program, "secret-tool");
         assert_eq!(
             args(&write),
             [
@@ -698,8 +731,38 @@ mod tests {
         let attributes = ["service", "dev.octet.claude-key", "account", "octet"];
         assert_eq!(args(&linux_read()), [&["lookup"][..], &attributes].concat());
         assert_eq!(args(&linux_clear()), [&["clear"][..], &attributes].concat());
-        assert_eq!(linux_read().program, "secret-tool");
-        assert_eq!(linux_clear().program, "secret-tool");
+        for call in [write, linux_read(), linux_clear(), linux_probe()] {
+            assert!(
+                Path::new(call.program).is_absolute(),
+                "{call:?} is looked up through PATH"
+            );
+            assert!(call.program.ends_with("/secret-tool"), "{call:?}");
+        }
+    }
+
+    #[test]
+    fn the_linux_tool_comes_from_a_system_folder_never_from_path() {
+        let root = octet_testkit::TempDir::new("octet-store-secret-tool");
+        let (first, second, empty) = (
+            root.path().join("first"),
+            root.path().join("second"),
+            root.path().join("empty"),
+        );
+        for folder in [&first, &second, &empty] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        // A folder holding a directory of that name is passed over.
+        std::fs::create_dir_all(first.join("secret-tool")).unwrap();
+        let tool = octet_testkit::write_script(&second, "secret-tool", "exit 0\n");
+        assert_eq!(installed_in(&[&empty, &first, &second], "secret-tool"), tool);
+        // Not installed in any: the first folder's path, which does not run,
+        // so the keychain is unavailable rather than found through PATH.
+        assert_eq!(
+            installed_in(&[&empty, &first], "secret-tool"),
+            empty.join("secret-tool")
+        );
+        assert!(SYSTEM_BIN.iter().all(|folder| folder.starts_with('/')));
+        assert!(!SYSTEM_BIN.iter().any(|folder| folder.starts_with("/home")));
     }
 
     #[test]
@@ -996,7 +1059,7 @@ mod tests {
     #[test]
     fn the_linux_probe_cannot_read_a_secret() {
         let probe = linux_probe();
-        assert_eq!(probe.program, "secret-tool");
+        assert_eq!(probe.program, secret_tool());
         assert_eq!(
             args(&probe),
             [
