@@ -102,7 +102,9 @@ octet --rpc                                              # JSON-line commands on
   and Antigravity may run it as their own command, Codex reads it as a
   message, and none of them gets the notice. An approval arrives
   as an `approval` event with its `id`; unanswered, it is denied when the
-  approval window ends. A command that cannot be read gets an `error` line.
+  approval window ends. An `id` is never reused within one Octet process,
+  across reconnects too, so an `answer` to an approval that is gone gets the
+  notice `That approval is no longer active` and allows nothing else. A command that cannot be read gets an `error` line.
   Commands sent before the `ready` event, and prompts sent while a turn
   runs, wait their turn in order (up to 64), so a script can be piped in.
   An `answer` is sent at once (once `ready`), ahead of any prompt waiting

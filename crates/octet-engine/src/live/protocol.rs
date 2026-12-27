@@ -132,9 +132,6 @@ pub(crate) struct Core {
     pub(super) mode: Mode,
     /// Connect deadline, then the turn's silence watchdog.
     pub(super) deadline: Instant,
-    /// The last approval ID shown to the user. Vendors number their own
-    /// wire requests.
-    pub(super) approval_id: u64,
     pub(super) pending: HashMap<u64, Pending>,
     /// The running turn is a compaction: its completion is announced, as
     /// vendors compact without a word.
@@ -167,7 +164,6 @@ impl Core {
             phase: Phase::Starting,
             session: String::new(),
             deadline: deadline_after(limits.connect),
-            approval_id: 0,
             pending: HashMap::new(),
             compacting: false,
             answer: P::answer,
@@ -266,15 +262,16 @@ impl Core {
             self.send(self.deny(&wire, reason)).await?;
             return self.emit(Event::Notice(notice));
         }
-        self.approval_id += 1;
+        // Numbered for the whole process, not this connection: vendors
+        // number their own wire requests.
+        let id = super::next_approval_id();
         self.emit(Event::Approval {
-            id: self.approval_id,
+            id,
             detail,
             summary,
         })?;
         let deadline = deadline_after(self.config.approval_timeout);
-        self.pending
-            .insert(self.approval_id, Pending { wire, deadline });
+        self.pending.insert(id, Pending { wire, deadline });
         Ok(())
     }
 

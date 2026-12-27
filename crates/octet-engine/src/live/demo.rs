@@ -251,10 +251,11 @@ impl DemoTurn<'_> {
 
     /// Shows the demo approval and waits for its answer.
     async fn approval(&mut self) -> Result<DemoApproval, DriverError> {
+        let id = super::next_approval_id();
         emit(
             self.tx,
             Event::Approval {
-                id: 1,
+                id,
                 detail: "Demo only — no command will execute.\n\nWrite a greeting to hello.txt?"
                     .into(),
                 summary: ApprovalSummary {
@@ -287,12 +288,17 @@ impl DemoTurn<'_> {
                         self.gate.cancelled(&turn, self.cancel);
                         emit(self.tx, Event::Notice(BUSY.into()))?;
                     }
-                    Some(Command::Answer { id: 1, allow: true }) => break DemoApproval::Allowed,
+                    // An answer to another number is to an approval gone.
+                    Some(Command::Answer { id: answered, .. }) if answered != id => emit(
+                        self.tx,
+                        Event::Notice("That approval is no longer active".into()),
+                    )?,
+                    Some(Command::Answer { allow: true, .. }) => break DemoApproval::Allowed,
                     _ => break DemoApproval::Denied,
                 },
             }
         };
-        emit(self.tx, Event::ApprovalClosed(1))?;
+        emit(self.tx, Event::ApprovalClosed(id))?;
         Ok(answer)
     }
 }

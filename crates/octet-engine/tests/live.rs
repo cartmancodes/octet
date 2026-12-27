@@ -701,14 +701,18 @@ async fn demo_mode_switch_during_approval_keeps_the_dialog_open() {
     handle
         .send(Command::Prompt("/approval-demo".into()))
         .unwrap();
-    wait_for(&mut events, |e| matches!(e, Event::Approval { .. })).await;
+    let Event::Approval { id, .. } =
+        wait_for(&mut events, |e| matches!(e, Event::Approval { .. })).await
+    else {
+        unreachable!()
+    };
     handle.send(Command::SetMode(Mode::Auto)).unwrap();
     let event = wait_for(&mut events, |e| {
         matches!(e, Event::ModeChanged(_) | Event::ApprovalClosed(_))
     })
     .await;
     assert!(matches!(event, Event::ModeChanged(Mode::Auto)), "{event:?}");
-    handle.send(Command::Answer { id: 1, allow: true }).unwrap();
+    handle.send(Command::Answer { id, allow: true }).unwrap();
     assert!(turn_text(&mut events).await.starts_with("Approved."));
     stop(&handle, task).await;
 }
@@ -1901,6 +1905,76 @@ async fn the_demo_also_cancels_a_prompt_that_had_not_started() {
         "{outcome:?}"
     );
     stop(&handle, task).await;
+}
+/// Starts a session with `config`, runs its approval scenario and returns
+/// the session with its approval's number, the approval left waiting.
+async fn waiting_approval(
+    config: Config,
+) -> (
+    octet_engine::live::Handle,
+    mpsc::Receiver<Event>,
+    tokio::task::JoinHandle<()>,
+    u64,
+) {
+    let prompt = if config.engine == Engine::DEMO {
+        "/approval-demo"
+    } else {
+        scenario::APPROVAL
+    };
+    let (handle, mut events, task) = spawn(config);
+    wait_for(&mut events, |e| matches!(e, Event::Ready { .. })).await;
+    handle.send(Command::Prompt(prompt.into())).unwrap();
+    let Event::Approval { id, .. } =
+        wait_for(&mut events, |e| matches!(e, Event::Approval { .. })).await
+    else {
+        unreachable!()
+    };
+    (handle, events, task, id)
+}
+#[tokio::test]
+async fn a_reconnect_never_reuses_an_approval_number() {
+    let mut demo = config();
+    demo.engine = Engine::DEMO;
+    for config in [config(), claude(), opencode(), demo] {
+        let engine = config.engine;
+        // The first connection shows an approval, then goes away unanswered,
+        // as at a reconnect: a phone may still answer its number later.
+        let (handle, _events, task, before) = waiting_approval(config.clone()).await;
+        stop(&handle, task).await;
+        let (handle, mut events, task, after) = waiting_approval(config).await;
+        assert!(
+            after > before,
+            "{engine}: approval {after} after a reconnect reuses or precedes {before}"
+        );
+        // The old number names nothing now: refused, and the waiting
+        // request stays waiting.
+        handle
+            .send(Command::Answer {
+                id: before,
+                allow: true,
+            })
+            .unwrap();
+        let said = wait_for(&mut events, |e| {
+            matches!(e, Event::Notice(_) | Event::ApprovalClosed(_))
+        })
+        .await;
+        assert!(
+            matches!(&said, Event::Notice(text) if text == "That approval is no longer active"),
+            "{engine}: {said:?}"
+        );
+        handle
+            .send(Command::Answer {
+                id: after,
+                allow: false,
+            })
+            .unwrap();
+        let closed = wait_for(&mut events, |e| matches!(e, Event::ApprovalClosed(_))).await;
+        assert!(
+            matches!(closed, Event::ApprovalClosed(id) if id == after),
+            "{engine}: {closed:?}"
+        );
+        stop(&handle, task).await;
+    }
 }
 /// Runs `prompt` until its first approval, answers it, and returns the
 /// turn's text.
