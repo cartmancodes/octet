@@ -161,7 +161,10 @@ mod tests {
         let (names, notices) = enabled_plugins(None, work.path());
         assert!(names.is_empty(), "{names:?}");
         assert_eq!(notices.len(), 1, "{notices:?}");
-        assert!(notices[0].contains("local@m, off@m, stranger@m"), "{notices:?}");
+        assert!(
+            notices[0].contains("local@m, off@m, stranger@m"),
+            "{notices:?}"
+        );
         assert!(
             notices[0].ends_with("enable them in your own Claude settings"),
             "{notices:?}"

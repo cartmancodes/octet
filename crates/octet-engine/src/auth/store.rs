@@ -754,7 +754,10 @@ mod tests {
         // A folder holding a directory of that name is passed over.
         std::fs::create_dir_all(first.join("secret-tool")).unwrap();
         let tool = octet_testkit::write_script(&second, "secret-tool", "exit 0\n");
-        assert_eq!(installed_in(&[&empty, &first, &second], "secret-tool"), tool);
+        assert_eq!(
+            installed_in(&[&empty, &first, &second], "secret-tool"),
+            tool
+        );
         // Not installed in any: the first folder's path, which does not run,
         // so the keychain is unavailable rather than found through PATH.
         assert_eq!(
