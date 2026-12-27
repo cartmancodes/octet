@@ -220,6 +220,21 @@ describe("the Pair screen", () => {
     expect(screen.getByText("Desk keeps the name it knows this phone by.")).toBeTruthy();
   });
 
+  it("a link to one of two Macs sharing a name names it by its label there too", async () => {
+    await SecureStore.setItemAsync(tokenKeyOf("m000000aa"), TOKEN);
+    await SecureStore.setItemAsync(tokenKeyOf("m000000bb"), TOKEN);
+    await saveSettings({
+      pairings: [
+        { id: "m000000aa", relay: "wss://relay.example.test/", channel: channelOf("mac"), hubKey: hubKeyOf("mac"), deviceName: "iPhone", macName: "Desk" },
+        { id: "m000000bb", relay: "wss://other.example.test/", channel: channelOf("other"), hubKey: hubKeyOf("other"), deviceName: "iPhone", macName: "Desk" },
+      ],
+    });
+    await open();
+    await enter();
+    await paste(LINK);
+    expect(screen.getByText("Desk (relay.example.test) keeps the name it knows this phone by.")).toBeTruthy();
+  });
+
   it("toasts nothing when the pairing fails", async () => {
     const rig = await open();
     await paste(LINK);

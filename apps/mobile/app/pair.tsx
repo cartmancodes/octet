@@ -165,7 +165,7 @@ export default function Pair() {
               />
 
               {again ? (
-                <Text style={[type.body, { color: theme.muted }]}>{`${again.macName} keeps the name it knows this phone by.`}</Text>
+                <Text style={[type.body, { color: theme.muted }]}>{`${isolateName(macLabel(again, macs))} keeps the name it knows this phone by.`}</Text>
               ) : (
                 <>
                   <Text style={[type.label, { color: theme.muted }]}>Device name</Text>
