@@ -17,7 +17,7 @@ use octet_fleet::{
     recover, snapshot,
     snapshot::SnapshotError,
     store::{self, StoreError},
-    validate::{CoreHost, Refs, Resolved, Step, ValidationError, validate},
+    validate::{CoreHost, Input, Refs, Resolved, Step, ValidationError, validate},
 };
 use serde_json::{Value, json};
 use std::fmt::Write as _;
@@ -344,11 +344,18 @@ async fn validate_command(
 /// a multi-line command on a line of its own, and each line of instructions
 /// on a line of its own after `| `, so it reads as quoted text.
 fn trust_summary(resolved: &Resolved) -> String {
+    // Every field named, none behind `..`: a field added to the workflow
+    // fails to compile here until the prompt shows it.
+    let Resolved {
+        name,
+        limits,
+        steps,
+    } = resolved;
     let octet_fleet::definition::Limits {
         max_rounds,
         transient_retries,
-    } = resolved.limits;
-    let mut text = format!("Workflow {} would run:\n", visible(&resolved.name));
+    } = *limits;
+    let mut text = format!("Workflow {} would run:\n", visible(name));
     let _ = writeln!(
         text,
         "  limits: max_rounds {max_rounds} (backward jumps per edge), transient_retries \
@@ -361,7 +368,7 @@ fn trust_summary(resolved: &Resolved) -> String {
         profile,
         session,
         refs,
-    } in &resolved.steps
+    } in steps
     {
         let octet_fleet::validate::ResolvedProfile {
             engine,
@@ -412,7 +419,13 @@ fn trust_summary(resolved: &Resolved) -> String {
         );
         let feeds = feeds(resolved, refs);
         let _ = writeln!(text, "      {feeds}");
-        if let Refs::Tests { commands, .. } = refs {
+        if let Refs::Tests {
+            change: _,
+            commands,
+            timeout_secs: _,
+        } = refs
+        {
+            // `change` and `timeout_secs` are shown by `feeds`.
             for command in commands {
                 let lines: Vec<String> = command.split('\n').map(visible).collect();
                 let _ = writeln!(text, "      $ {}", lines.join("\n        "));
@@ -442,12 +455,8 @@ fn feeds(resolved: &Resolved, refs: &Refs) -> String {
         Refs::Document { inputs } | Refs::Change { inputs } => {
             let inputs: Vec<String> = inputs
                 .iter()
-                .map(|input| {
-                    format!(
-                        "{}, approved by {}",
-                        name(input.document),
-                        name(input.approval)
-                    )
+                .map(|Input { document, approval }| {
+                    format!("{}, approved by {}", name(*document), name(*approval))
                 })
                 .collect();
             format!("builds on {}", inputs.join("; "))
@@ -456,7 +465,8 @@ fn feeds(resolved: &Resolved, refs: &Refs) -> String {
         Refs::Tests {
             change,
             timeout_secs,
-            ..
+            // Shown by `trust_summary`, one line per command.
+            commands: _,
         } => format!(
             "tests {}; each command may take {timeout_secs} s",
             name(*change)
