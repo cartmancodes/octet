@@ -205,6 +205,26 @@ mod tests {
         );
     }
 
+    /// Git keeps a subsection's case, so two drivers whose names differ only in case are two
+    /// drivers: one the repository only marks required gets `required=false` alone, the other
+    /// with a program its four overrides, whichever comes first.
+    #[test]
+    fn drivers_whose_names_differ_only_in_case_are_two_drivers() {
+        let required = vec![b"-c".to_vec(), b"filter.G.required=false".to_vec()];
+        let both = listing(&[
+            ("local", b"filter.G.required\ntrue"),
+            ("local", b"filter.g.clean\nevil"),
+        ]);
+        let got = repo_filter_overrides(&both).expect("overrides");
+        assert_eq!(shown(&got), [required.clone(), off(b"g")].concat());
+        let reversed = listing(&[
+            ("worktree", b"filter.g.clean\nevil"),
+            ("local", b"filter.G.required\ntrue"),
+        ]);
+        let got = repo_filter_overrides(&reversed).expect("overrides");
+        assert_eq!(shown(&got), [off(b"g"), required].concat());
+    }
+
     #[test]
     fn each_repository_driver_is_switched_off_once_by_its_exact_bytes() {
         let repo = listing(&[
