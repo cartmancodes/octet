@@ -104,7 +104,8 @@ octet --rpc                                              # JSON-line commands on
   as an `approval` event with its `id`; unanswered, it is denied when the
   approval window ends. An `id` is never reused within one Octet process,
   across reconnects too, so an `answer` to an approval that is gone gets the
-  notice `That approval is no longer active` and allows nothing else. A command that cannot be read gets an `error` line.
+  notice `That approval is no longer active` and allows nothing else. A
+  command that cannot be read gets an `error` line.
   Commands sent before the `ready` event, and prompts sent while a turn
   runs, wait their turn in order (up to 64), so a script can be piped in.
   An `answer` is sent at once (once `ready`), ahead of any prompt waiting
@@ -638,16 +639,19 @@ only once you trust them. Without that, the session does not start and names
 the files. Octet checks the folder it starts in and every folder above it up
 to the repository's top (the nearest folder with a `.git`), or up to the
 filesystem root outside a repository, since Antigravity may load a parent's
-`.agents/` too (not verified with a real `agy`). Outside a repository, a
-folder inside your home folder is checked up to, but not including, the home
-folder, whose own `.agents/` is yours; starting in the home folder itself
-checks it and walks on to the root. A folder above whose configuration
-cannot be read (a folder where a file belongs, no permission) cannot be
-trusted, so Antigravity does not start below it: the refusal names it, and
-you make it readable or start Octet in a folder outside it. Each folder is trusted on
-its own: a refusal for a folder above names it, and you trust it by starting
-Octet in that folder and typing `/trust` there; `--trust-workspace-config`
-covers every checked folder as it was at the start. `/trust` records the workspace (its path and a fingerprint of the
+`.agents/` too (not verified with a real `agy`). A `.git` entry of any kind,
+folder or file, ends the walk, so a submodule's or a linked worktree's top
+is its own top. Outside a repository, a folder inside your home folder is
+checked up to, but not including, the home folder, whose own `.agents/` is
+yours; starting in the home folder itself checks it and walks on to the
+root. A folder above whose configuration cannot be read (a folder where a
+file belongs, no permission) cannot be trusted, so Antigravity does not
+start below it: the refusal names it, and you make it readable or start
+Octet in a folder outside it. Each folder is trusted on its own: a refusal
+for a folder above names it, and you trust it by starting Octet in that
+folder and typing `/trust` there; `--trust-workspace-config` covers every
+checked folder as it was at the start. `/trust` records the workspace (its
+path and a fingerprint of the
 files) as trusted, in `antigravity/trusted-workspaces.json` beside the
 journals, and reconnects; it is refused during a turn and for another
 provider. `--trust-workspace-config` trusts, for one run (`--print` too), the
