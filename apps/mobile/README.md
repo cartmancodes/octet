@@ -181,7 +181,8 @@ this phone.` and drops only that Mac (a screen showing one of its sessions goes 
 A new Mac can carry any name, your own Mac's included: when one you pair has the name of a Mac
 paired already, the app says `Two Macs are named <name>`, that the new one is a different Mac, and
 which relay each is reached through, and offers **Remove the new Mac**. While two Macs share a name,
-every place that names a Mac shows its relay with it (`Desk (relay.example.com)`).
+every place that names a Mac shows its relay with it (`Desk (relay.example.com)`); an Inbox card
+short of room cuts such a label in the middle, so the relay stays in sight.
 
 A push names the Mac it came from (`data.mac`, the hub's channel id: 64 lowercase hex digits), and a
 tap opens that Mac's session. A channel id none of your pairings has, none at all, or a session that
