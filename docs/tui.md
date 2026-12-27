@@ -948,8 +948,12 @@ bring, and runs them.
   `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`),
   `<workspace>/.claude/settings.json` and
   `<workspace>/.claude/settings.local.json`, the later file winning for a
-  name, as Claude reads them. Only that map is read. A file that cannot be
-  read is skipped with a one-line notice at connect.
+  name, as Claude reads them, except that the workspace's files can only turn
+  a plugin off. A plugin's hooks run code, and a repository is not yours to
+  vouch for, so a plugin that only the workspace turns on is not loaded: one
+  notice at connect names those plugins and says to enable them in your own
+  settings file. Only that map is read. A file that cannot be read is skipped
+  with a one-line notice at connect.
 - **What stays off on Claude:** the rest of your Claude settings (permission
   rules, settings hooks, default mode) and your MCP servers. Octet still
   answers the approvals a vendor asks for: in `ask` and `accept-edits` its

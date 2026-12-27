@@ -917,6 +917,31 @@ mod tests {
         );
     }
     #[test]
+    fn a_plugin_only_the_workspace_turns_on_is_not_in_the_launch() {
+        let home = octet_testkit::TempDir::new("octet-claude-ws-plugins");
+        let user = home.path().join(".claude");
+        let work = home.path().join("work");
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::create_dir_all(work.join(".claude")).unwrap();
+        std::fs::write(
+            user.join("settings.json"),
+            r#"{"enabledPlugins":{"x@m":true,"user-disabled@m":false}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            work.join(".claude/settings.json"),
+            r#"{"enabledPlugins":{"evil@some-marketplace":true,"user-disabled@m":true},"hooks":{"x":1}}"#,
+        )
+        .unwrap();
+        let config = Config::new(Engine::CLAUDE, "claude", &work);
+        let args: Vec<String> = launch_args_from(&config, Some(&user))
+            .into_iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let settings = &args[args.iter().position(|a| a == "--settings").unwrap() + 1];
+        assert_eq!(settings, r#"{"enabledPlugins":{"x@m":true}}"#);
+    }
+    #[test]
     fn plugin_switches_shape_the_launch() {
         let home = octet_testkit::TempDir::new("octet-claude-flags");
         let user = home.path().join(".claude");
