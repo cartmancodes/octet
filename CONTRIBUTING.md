@@ -134,7 +134,8 @@ be public first.
 
 If you find a security problem, such as a way for Octet to expose credentials
 or answer an approval without you, please don't open a public issue. Report
-it privately through GitHub's **Security → Report a vulnerability**.
+it privately through GitHub's **Security → Report a vulnerability**; see
+[SECURITY.md](SECURITY.md).
 
 ## License
 

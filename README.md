@@ -280,7 +280,9 @@ Start at the [documentation index](docs/README.md). The main guides:
 
 Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) covers building,
 the `make rust-check` gate, and the rule that Octet never reads vendor
-credentials. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+credentials. Changes are listed in [CHANGELOG.md](CHANGELOG.md). To report a
+security problem, read [SECURITY.md](SECURITY.md); please do not open a public
+issue for it.
 
 ## License
 
