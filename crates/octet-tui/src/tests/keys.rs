@@ -2094,7 +2094,8 @@ async fn a_dialog_seen_again_after_the_window_regains_focus_is_a_fresh_view() {
         vendor.sent.borrow().is_empty(),
         "the first key on return allowed"
     );
-    // A key that soon after regaining focus was typing: Allow needs A twice.
+    // Open across the focus loss (a frame was drawn while away), and a key straight after the
+    // return: typed into, so Allow needs A twice.
     crate::clock::advance(quiet);
     key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
     assert!(vendor.sent.borrow().is_empty(), "one A allowed");
@@ -2103,31 +2104,39 @@ async fn a_dialog_seen_again_after_the_window_regains_focus_is_a_fresh_view() {
     assert_eq!(vendor.sent.borrow().len(), 1);
 }
 #[tokio::test]
-async fn a_dialog_first_drawn_while_the_window_was_away_counts_as_typed_into() {
+async fn a_dialog_open_across_a_focus_loss_counts_as_typed_into() {
     let quiet = crate::app::APPROVAL_ARM + Duration::from_millis(50);
+    // First drawn while the window was away: not seen, and typed into once focus returns.
     let mut app = app();
     let vendor = RecordingVendor::default();
     crate::input::focus(&mut app, false);
     app.event(crate::test_support::approval(7, "rm -rf build"));
     drawn(&mut app);
-    crate::clock::advance(Duration::from_secs(5));
-    // Not seen while away: no key answers it, however long it has been drawn.
-    key_action(&mut app, &vendor, key(KeyCode::PageDown)).await;
-    crate::clock::advance(Duration::from_secs(5));
+    crate::clock::advance(Duration::from_secs(10));
+    assert!(!app.overlay.approval_armed(), "armed while away");
     crate::input::focus(&mut app, true);
     drawn(&mut app);
     crate::clock::advance(quiet);
     key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
     assert!(vendor.sent.borrow().is_empty(), "one A allowed");
-    // Focus lost and regained over a dialog already seen, with no key on return: one A.
+    // Seen, then the window loses focus. The loop draws a frame after the loss (the input marks
+    // the screen dirty), and that frame is drawn away: on return, Allow needs `A` twice.
     let mut seen = super::app();
     let vendor = RecordingVendor::default();
     seen.event(crate::test_support::approval(8, "rm -rf build"));
     drawn(&mut seen);
     crate::clock::advance(Duration::from_secs(3));
     crate::input::focus(&mut seen, false);
+    drawn(&mut seen);
+    crate::clock::advance(Duration::from_secs(3));
     crate::input::focus(&mut seen, true);
     drawn(&mut seen);
+    crate::clock::advance(quiet);
+    key_action(&mut seen, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(
+        vendor.sent.borrow().is_empty(),
+        "one A allowed after a focus loss"
+    );
     crate::clock::advance(quiet);
     key_action(&mut seen, &vendor, key(KeyCode::Char('a'))).await;
     assert_eq!(vendor.sent.borrow().len(), 1);
