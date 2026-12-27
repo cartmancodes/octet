@@ -659,11 +659,14 @@ impl Git {
     /// Stages everything in `ws` (and nothing outside it) and commits it with `message` on
     /// stdin, the repository's hooks running: the new commit's short hash (empty if git would
     /// not say it). It is refused, before anything is staged, when the repository's own config
-    /// names a program ([`COMMIT_AT_THE_DESK`]) or cannot be checked, and while a merge,
-    /// rebase, cherry-pick or revert is under way. `clear` is the hub's latest word on whether
-    /// the session's turn allows a commit; it is looked at again just before `add`. A turn that
-    /// starts after that look is not seen (the window is the time `add` takes to start, and the
-    /// hub only learns of a turn when its bridge says so).
+    /// names a program ([`COMMIT_AT_THE_DESK`]) or cannot be checked, when the workspace holds
+    /// a submodule ([`SUBMODULES_AT_THE_DESK`]), and while a merge, rebase, cherry-pick or
+    /// revert is under way. `clear` is the hub's latest word on whether the session's turn
+    /// allows a commit; it is looked at again just before `add`. A turn that starts after that
+    /// look is not seen (the window is the time `add` takes to start, and the hub only learns of
+    /// a turn when its bridge says so). The config is looked at once, before the status and
+    /// `add`: a change to it after that look, which needs something writing while no turn runs,
+    /// is not seen either.
     pub(crate) async fn commit(
         &self,
         ws: &Path,
@@ -768,7 +771,9 @@ impl Git {
     }
 
     /// [`repo_filter_overrides`] for `ws`'s repository, read afresh: refused when its config
-    /// cannot be read whole, or names a filter they cannot switch off.
+    /// cannot be read whole, or names a filter they cannot switch off. A filter defined after
+    /// this listing and before the read that uses it starts (the time one git process takes to
+    /// start) is not seen; the next read lists the config again.
     async fn filters_off(&self, ws: &Path) -> Result<Vec<OsString>, Refusal> {
         let listing = self.config_listing(ws).await?;
         repo_filter_overrides(&listing).ok_or_else(config_refused)
@@ -2525,7 +2530,8 @@ mod tests {
         std::fs::write(ws.join("tracked.txt"), "changed\n").expect("write");
         let before = git.calls();
         let changes = git.changes(ws).await.expect("changes");
-        // One rev-parse for the top, one status and one numstat: none per file.
+        // One rev-parse for the top, one config listing, one status and one numstat: none per
+        // file.
         assert_eq!(git.calls() - before, 4);
         assert_eq!(changes.info.files.len(), FILES_LIMIT);
         assert_eq!(changes.info.more, 20_001 - FILES_LIMIT as u64);
