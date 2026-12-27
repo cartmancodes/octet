@@ -149,8 +149,9 @@ phone's name too. So:
   before, and the code shows as soon as the old link has closed, within those two seconds,
   not after the full wait. The Mac says `Refused: "NAME" is connected right
   now, so a phone pairing under its name can't replace it; to replace it, revoke it first
-  (octet hub revoke)`, and the new phone is told the same. If you did mean to replace it,
-  run `octet hub revoke NAME`, then `octet pair` again.
+  (octet hub revoke)`, and the new phone is told the same, and that a different phone should
+  pair under another name. If you did mean to replace it, run `octet hub revoke NAME`, then
+  `octet pair` again.
 - **Otherwise the prompt says what goes.** It reads `Phone shows 482 913? This REMOVES the
   paired phone "NAME" (last seen 3 h ago) and pairs the phone showing the code (ios) in its
   place. Replace "NAME"? [y/N]`. Enter means no. If your phone shows no code, or the phone

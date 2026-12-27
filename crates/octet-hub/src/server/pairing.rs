@@ -106,6 +106,11 @@ pub(super) struct Pairings {
     waiter: Option<oneshot::Sender<Value>>,
     /// The id of the last held pairing to end unanswered, and what an answer to it is told.
     ended: Option<(String, &'static str)>,
+    /// The attempt of the last held pairing refused before the Mac was asked (the device it
+    /// would replace stayed connected), and what a `pair_wait` for that attempt is told: the
+    /// Mac never had its id, so an answer cannot name it, and a wait that came after the refusal
+    /// would otherwise hear the link expired.
+    refused_unasked: Option<(String, String)>,
     /// The newest attempt: the id of the last `pair_secret` that made a secret.
     attempt: Option<String>,
     /// Tells the newest attempt's opener, still waiting for the relay, that a newer one replaced
@@ -244,9 +249,11 @@ impl Hub {
             && let Some(held) = self.pairings.held.take()
         {
             self.let_go(held.conn, held.req, &connected_to_the_phone(&name));
+            let at_the_mac = connected_at_the_mac(&name);
             if let Some(waiter) = self.pairings.waiter.take() {
-                let _ = waiter.send(json!({ "error": connected_at_the_mac(&name) }));
+                let _ = waiter.send(json!({ "error": at_the_mac }));
             }
+            self.pairings.refused_unasked = held.attempt.map(|attempt| (attempt, at_the_mac));
         }
     }
 
@@ -289,8 +296,9 @@ impl Hub {
 
     /// `pair_wait` for `attempt`: `expired` for any attempt but the newest, or a phone held
     /// through another; else the held phone's question at once (once any device it would
-    /// replace has gone); `expired` with no pairing open; another waiter's refusal; or else,
-    /// `reply` kept, the question once a phone is held.
+    /// replace has gone); the refusal of this attempt's phone, refused before the Mac was asked
+    /// ([`Pairings::refused_unasked`]); `expired` with no pairing open; another waiter's
+    /// refusal; or else, `reply` kept, the question once a phone is held.
     pub(super) fn wait_for_phone(&mut self, attempt: &str, reply: oneshot::Sender<Value>) {
         let held_elsewhere = self
             .pairings
@@ -306,6 +314,13 @@ impl Hub {
             .filter(|h| h.saving.is_none() && h.until_gone.is_none())
         {
             let _ = reply.send(question(held));
+        } else if let Some((_, refused)) = self
+            .pairings
+            .refused_unasked
+            .as_ref()
+            .filter(|(refused, _)| self.pairings.held.is_none() && refused == attempt)
+        {
+            let _ = reply.send(json!({ "error": refused }));
         } else if self.pairings.held.is_none() && !self.store.pairing_open(SystemTime::now()) {
             let _ = reply.send(expired());
         } else if self
@@ -498,9 +513,13 @@ fn connected_at_the_mac(name: &str) -> String {
 }
 
 /// What the phone is told of its pairing refused because it would replace `name`, a device
-/// connected right now.
+/// connected right now. A second phone given the same default name ("iPhone") is told to pick
+/// another.
 fn connected_to_the_phone(name: &str) -> String {
-    format!("\"{name}\" is connected right now; to replace it, revoke it on the Mac first")
+    format!(
+        "\"{name}\" is connected right now; to replace it, revoke it on the Mac first. A \
+         different phone should pair under another name"
+    )
 }
 
 /// What `pair_wait` hears when its secret is spent, replaced or out of time with no phone held.

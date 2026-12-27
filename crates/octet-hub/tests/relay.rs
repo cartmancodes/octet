@@ -1044,8 +1044,10 @@ fn connected_at_the_mac(name: &str) -> Value {
 
 /// What the phone pairing under the name of `name`, a phone connected right now, is told.
 fn connected_to_the_phone(name: &str) -> Value {
-    let reason =
-        format!("\"{name}\" is connected right now; to replace it, revoke it on the Mac first");
+    let reason = format!(
+        "\"{name}\" is connected right now; to replace it, revoke it on the Mac first. A \
+         different phone should pair under another name"
+    );
     refusal(1, "unpaired", &reason)
 }
 
@@ -1138,6 +1140,36 @@ async fn a_pairing_under_the_name_of_a_connected_phone_is_refused_and_it_stays_p
         .map(|d| (d.name.clone(), d.key.clone()))
         .collect();
     assert_eq!(keys, [("Owner phone".to_owned(), old_key.public_hex())]);
+}
+
+/// The same refusal with no Mac waiting when it comes: a `pair_wait` for that opening made
+/// after it hears the refusal, not that the link expired, and so does the next one.
+#[tokio::test]
+async fn a_pairing_refused_as_connected_with_no_mac_waiting_is_not_heard_as_expired() {
+    let relay = Relay::start().await;
+    let mut env = Env::new();
+    env.start(&relay.url()).await;
+    let (_, _, _old) = connected(&env, "Owner phone").await;
+    let link = pair_link(&env.run).await;
+    let mut copied = Phone::connect(&link, &PhoneKey::new())
+        .await
+        .expect("connects");
+    copied.send(&pair_frame(&link.secret, "Owner phone")).await;
+    assert_eq!(copied.recv().await, connected_to_the_phone("Owner phone"));
+    for _ in 0..2 {
+        assert_eq!(
+            pair_wait(&env.run, &link.attempt).await,
+            connected_at_the_mac("Owner phone")
+        );
+    }
+    // A newer opening is not told of it.
+    let newer = pair_link(&env.run).await;
+    let mac = waiting(&env, &newer.attempt).await;
+    assert_eq!(
+        pair_wait(&env.run, &link.attempt).await,
+        json!({"expired": true})
+    );
+    drop(mac);
 }
 
 #[tokio::test]
