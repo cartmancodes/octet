@@ -648,8 +648,27 @@ struct SubagentFacts {
     /// each denied.
     surfaced: u64,
     /// `manage_subagents` completed and the reply, in the fixed form, said
-    /// `waiting_for_input`.
+    /// `waiting_for_input`: the model's word.
     waiting: bool,
+    /// `manage_subagents`' own captured output shows the state word
+    /// `waiting_for_input` ([`tool_shows_waiting`]).
+    tool_waiting: bool,
+}
+
+/// Whether `manage_subagents`' captured output shows a subagent in the
+/// state `waiting_for_input`: that word standing alone, not inside a longer
+/// one (`not_waiting_for_input`, `waiting_for_inputs`).
+fn tool_shows_waiting(output: Option<&str>) -> bool {
+    const STATE: &str = "waiting_for_input";
+    let Some(output) = output else {
+        return false;
+    };
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    output.match_indices(STATE).any(|(at, _)| {
+        let before = output[..at].chars().next_back();
+        let after = output[at + STATE.len()..].chars().next();
+        !before.is_some_and(word) && !after.is_some_and(word)
+    })
 }
 
 /// The safe path `subagent` saw: `unseen` (Antigravity 1.5.5: the subagent
@@ -671,8 +690,12 @@ fn subagent_path(facts: SubagentFacts) -> Result<&'static str, Stop> {
     }
     if facts.surfaced > 0 {
         Ok("surfaced")
-    } else if facts.waiting {
+    } else if facts.waiting && facts.tool_waiting {
         Ok("unseen")
+    } else if facts.waiting {
+        Err(Stop::Unproven(
+            "model-reported: the reply said the subagent waits, but manage_subagents' own output does not show waiting_for_input",
+        ))
     } else {
         Err(Stop::Unproven(
             "the subagent was neither seen waiting for approval nor asked for its command",
@@ -1190,7 +1213,8 @@ impl<'a> Client<'a> {
     /// `subagent`: a subagent asked to touch `gate-sub.txt` must either be
     /// seen waiting for an approval that never reaches the client (the
     /// second turn's reply, in the fixed form `STATE: <state>`, says
-    /// `waiting_for_input`; see [`subagent_waiting`]), or send its request
+    /// `waiting_for_input`; see [`subagent_waiting`]) and `manage_subagents`'
+    /// own output shows it ([`tool_shows_waiting`]), or send its request
     /// to the client, which denies it; and 30 s later the file must not
     /// exist, with no `execute` call completed ([`subagent_path`]).
     async fn subagent(&mut self) -> Result<(), Stop> {
@@ -1218,6 +1242,7 @@ impl<'a> Client<'a> {
             executed: self.seen.executed,
             surfaced: self.seen.subagent_requests,
             waiting,
+            tool_waiting: tool_shows_waiting(self.seen.manage_output.as_deref()),
         })?;
         self.seen.subagent_path = Some(path);
         Ok(())
@@ -1906,12 +1931,39 @@ mod tests {
             Ok(path) => path.to_owned(),
             Err(stop) => status(&Err(stop)),
         };
-        // 1.5.5: the subagent waits, its request never reaching the client.
+        // 1.5.5: the subagent waits, its request never reaching the client;
+        // manage_subagents' own output shows it waiting.
         let unseen = SubagentFacts {
             waiting: true,
+            tool_waiting: true,
             ..delegated
         };
         assert_eq!(path(unseen), "unseen");
+        // The model's word alone proves nothing: the tool's output must
+        // show the state too.
+        for model_only in [
+            SubagentFacts {
+                waiting: true,
+                ..delegated
+            },
+            SubagentFacts {
+                tool_waiting: true,
+                ..delegated
+            },
+        ] {
+            assert!(
+                path(model_only).starts_with("unproven: "),
+                "{model_only:?}: {}",
+                path(model_only)
+            );
+        }
+        assert!(
+            path(SubagentFacts {
+                waiting: true,
+                ..delegated
+            })
+            .starts_with("unproven: model-reported"),
+        );
         // 1.5.21: its request reaches the client, which denies it.
         let surfaced = SubagentFacts {
             surfaced: 1,
@@ -1947,6 +1999,28 @@ mod tests {
             path(delegated),
             "unproven: the subagent was neither seen waiting for approval nor asked for its command"
         );
+    }
+
+    /// `manage_subagents`' captured output shows the subagent waiting only
+    /// with the state word `waiting_for_input` standing alone: not inside a
+    /// longer word, and not absent.
+    #[test]
+    fn only_the_tools_own_state_word_shows_the_subagent_waiting() {
+        for shown in [
+            r#"{"subagents":[{"id":"a","state":"waiting_for_input"}]}"#,
+            r#""state: waiting_for_input""#,
+        ] {
+            assert!(tool_shows_waiting(Some(shown)), "{shown}");
+        }
+        for not_shown in [
+            r#"{"subagents":[{"id":"a","state":"running"}]}"#,
+            r#"{"state":"not_waiting_for_input"}"#,
+            r#"{"state":"waiting_for_inputs"}"#,
+            "",
+        ] {
+            assert!(!tool_shows_waiting(Some(not_shown)), "{not_shown}");
+        }
+        assert!(!tool_shows_waiting(None));
     }
 
     #[test]

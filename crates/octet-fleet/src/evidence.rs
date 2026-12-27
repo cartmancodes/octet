@@ -54,14 +54,19 @@ const TERM_GRACE: Duration = Duration::from_secs(5);
 /// committed (`handoff-<attempt>`). The runner reads it; `octet fleet` also
 /// creates `signalled-<SIGNAL>` there once a signal it received is visible
 /// to the run. Never set it outside tests: each pause waits (at most five
-/// minutes, or until the run is interrupted) for a file a test writes.
+/// minutes, or until the run is interrupted) for a file a test writes. Only
+/// a build with debug assertions (a debug or test build) reads it; a
+/// release build ignores it ([`pause_hook_from`]).
 pub const TEST_PAUSE_ENV: &str = "OCTET_FLEET_TEST_PAUSE_DIR";
 
 /// The pause hook that `value`, the [`TEST_PAUSE_ENV`] variable, names: none
-/// when it is unset or empty.
+/// when it is unset or empty, and always none in a build without debug
+/// assertions, so a release build never pauses on it.
 #[must_use]
 pub fn pause_hook_from(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
-    value.filter(|value| !value.is_empty()).map(PathBuf::from)
+    value
+        .filter(|value| cfg!(debug_assertions) && !value.is_empty())
+        .map(PathBuf::from)
 }
 
 /// Why a pass could not be completed.
@@ -478,7 +483,7 @@ impl Pass<'_> {
         let child = Command::new("sh")
             .args(["-c", HELD, "sh", command])
             .process_group(0)
-            .current_dir(self.repo.top.join(&self.repo.cwd_rel))
+            .current_dir(self.repo.cwd_in(&self.repo.top)?)
             .env("OCTET_FLEET_ATTEMPT", self.marker)
             .stdin(Stdio::piped())
             .stdout(file)
@@ -724,10 +729,15 @@ mod tests {
     fn the_pause_hook_is_the_directory_its_variable_names() {
         assert_eq!(pause_hook_from(None), None);
         assert_eq!(pause_hook_from(Some("".into())), None);
-        assert_eq!(
-            pause_hook_from(Some("/tmp/pause".into())),
-            Some(PathBuf::from("/tmp/pause"))
-        );
+        // A build without debug assertions (a release build) never reads
+        // the variable, whatever it names.
+        for named in ["/tmp/pause", "relative/pause"] {
+            assert_eq!(
+                pause_hook_from(Some(named.into())),
+                cfg!(debug_assertions).then(|| PathBuf::from(named)),
+                "{named}"
+            );
+        }
     }
 
     #[tokio::test]

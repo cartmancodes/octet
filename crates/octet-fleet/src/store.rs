@@ -146,7 +146,133 @@ pub async fn create(data_dir: &Path, id: &str, run: &RunFile) -> Result<RunDir, 
     file.sync_all().await?;
     sync_directory(&root).await?;
     sync_directory(&fleet).await?;
+    if let Err(error) = bind(data_dir, id, run).await {
+        let _ = tokio::fs::remove_dir_all(&root).await;
+        return Err(error);
+    }
     Ok(RunDir { root })
+}
+
+/// What a run's binding record holds: every `run.json` field but the
+/// workflow, which `hash` covers (and the trust record binds).
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct Binding {
+    hash: String,
+    task: String,
+    top: PathBuf,
+    cwd_rel: PathBuf,
+    base: CandidateId,
+    base_tree: String,
+    octet_version: String,
+}
+
+impl Binding {
+    fn of(run: &RunFile) -> Self {
+        Self {
+            hash: run.hash.clone(),
+            task: run.task.clone(),
+            top: run.top.clone(),
+            cwd_rel: run.cwd_rel.clone(),
+            base: run.base,
+            base_tree: run.base_tree.clone(),
+            octet_version: run.octet_version.clone(),
+        }
+    }
+
+    /// The names of the fields where `self` and `other` differ.
+    fn differences(&self, other: &Self) -> Vec<&'static str> {
+        [
+            ("hash", self.hash == other.hash),
+            ("task", self.task == other.task),
+            ("top", self.top == other.top),
+            ("cwd_rel", self.cwd_rel == other.cwd_rel),
+            ("base", self.base == other.base),
+            ("base_tree", self.base_tree == other.base_tree),
+            ("octet_version", self.octet_version == other.octet_version),
+        ]
+        .into_iter()
+        .filter_map(|(name, same)| (!same).then_some(name))
+        .collect()
+    }
+}
+
+/// Where run `id`'s binding record is: `<data_dir>/fleet/trusted/runs/<id>.json`,
+/// beside the trust records and outside the run's own folder. `None` for an
+/// ID that is not plain.
+#[must_use]
+pub fn binding_record(data_dir: &Path, id: &str) -> Option<PathBuf> {
+    run_root(data_dir, id)?;
+    Some(
+        data_dir
+            .join("fleet")
+            .join("trusted")
+            .join("runs")
+            .join(format!("{id}.json")),
+    )
+}
+
+/// Writes run `id`'s binding record, new and durably.
+async fn bind(data_dir: &Path, id: &str, run: &RunFile) -> Result<(), StoreError> {
+    let path = binding_record(data_dir, id).ok_or_else(|| {
+        io::Error::new(
+            ErrorKind::InvalidInput,
+            format!("{id:?} is not a plain run ID"),
+        )
+    })?;
+    let runs = path.parent().unwrap_or(data_dir);
+    create_private_dir(runs).await?;
+    let mut file = create_private(&path).await?;
+    file.write_all(&serde_json::to_vec_pretty(&Binding::of(run))?)
+        .await?;
+    file.sync_all().await?;
+    // Each folder made on the way down to the record, so the record is
+    // durable on first use: `runs/` in `trusted/`, `trusted/` in `fleet/`.
+    sync_directory(runs).await?;
+    if let Some(trusted) = runs.parent() {
+        sync_directory(trusted).await?;
+        if let Some(fleet) = trusted.parent() {
+            sync_directory(fleet).await?;
+        }
+    }
+    Ok(())
+}
+
+/// How a `run.json` read back compares with its run's binding record.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Bound {
+    /// Every field is what the run started with.
+    Same,
+    /// There is no binding record (or it cannot be parsed): the run was
+    /// started by an Octet that wrote none, or the record was removed.
+    Missing(PathBuf),
+    /// These fields differ from what the run started with.
+    Differs(PathBuf, Vec<&'static str>),
+}
+
+/// Compares `run`, run `id`'s `run.json` as read back, with the binding
+/// record written when it started.
+///
+/// # Errors
+///
+/// [`StoreError::Io`] when the record exists but cannot be read.
+pub async fn check_binding(data_dir: &Path, id: &str, run: &RunFile) -> Result<Bound, StoreError> {
+    let Some(path) = binding_record(data_dir, id) else {
+        return Err(StoreError::NoSuchRun(id.to_string()));
+    };
+    let bytes = match tokio::fs::read(&path).await {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Bound::Missing(path)),
+        Err(e) => return Err(e.into()),
+    };
+    let Ok(recorded) = serde_json::from_slice::<Binding>(&bytes) else {
+        return Ok(Bound::Missing(path));
+    };
+    let differs = recorded.differences(&Binding::of(run));
+    Ok(if differs.is_empty() {
+        Bound::Same
+    } else {
+        Bound::Differs(path, differs)
+    })
 }
 
 /// Opens run `id` and reads its `run.json`.
@@ -453,6 +579,15 @@ pub fn attempt_dir(dir: &RunDir, attempt: AttemptId) -> PathBuf {
     dir.root.join("attempts").join(attempt.0.to_string())
 }
 
+/// Where the record that the workflow with trust hash `hash` was trusted is:
+/// `<data_dir>/fleet/trusted/<hash>`. `None` for a hash that is not
+/// hexadecimal, which names no record.
+#[must_use]
+pub fn trust_record(data_dir: &Path, hash: &str) -> Option<PathBuf> {
+    (!hash.is_empty() && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| data_dir.join("fleet").join("trusted").join(hash))
+}
+
 /// The git hash of `resolved_json`, as `git hash-object --stdin` prints it.
 ///
 /// # Errors
@@ -462,6 +597,60 @@ pub async fn workflow_hash(repo_top: &Path, resolved_json: &[u8]) -> Result<Stri
     let cmd = command(repo_top, ["hash-object", "--stdin"]);
     let out = exec(cmd, resolved_json).await?;
     Ok(String::from_utf8_lossy(&out).trim().to_string())
+}
+
+/// The git hash of the content of the file `binary` names (a symlink is
+/// followed), as `git hash-object --no-filters --stdin` prints it, run in
+/// `dir`.
+///
+/// # Errors
+///
+/// [`StoreError::Io`] when the file cannot be read; [`StoreError::Git`] when
+/// git cannot be run in `dir` or fails.
+pub async fn binary_hash(dir: &Path, binary: &Path) -> Result<String, StoreError> {
+    let bytes = tokio::fs::read(binary).await?;
+    let cmd = command(dir, ["hash-object", "--no-filters", "--stdin"]);
+    let out = exec(cmd, &bytes).await?;
+    Ok(String::from_utf8_lossy(&out).trim().to_string())
+}
+
+/// Records the content hash of every profile binary inside the work tree
+/// `repo_top` or the data directory `data_dir` (by its path as given, its
+/// real folder or its real path), so the trust decision covers what that
+/// file holds and every launch can check it. Another binary is left
+/// unpinned.
+///
+/// # Errors
+///
+/// When a binary to pin cannot be hashed, as [`binary_hash`].
+pub async fn pin_binaries(
+    resolved: &mut Resolved,
+    repo_top: &Path,
+    data_dir: &Path,
+) -> Result<(), StoreError> {
+    let mut roots = vec![repo_top.to_owned(), data_dir.to_owned()];
+    for root in [repo_top, data_dir] {
+        if let Ok(real) = std::fs::canonicalize(root) {
+            roots.push(real);
+        }
+    }
+    for step in &mut resolved.steps {
+        let binary = &step.profile.binary;
+        let real_folder = binary
+            .parent()
+            .and_then(|parent| std::fs::canonicalize(parent).ok());
+        let real = std::fs::canonicalize(binary).ok();
+        let inside = [Some(binary.clone()), real_folder, real]
+            .into_iter()
+            .flatten()
+            .any(|path| roots.iter().any(|root| path.starts_with(root)));
+        step.profile.binary_hash = if inside {
+            Some(binary_hash(repo_top, binary).await?)
+        } else {
+            None
+        };
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -865,6 +1054,55 @@ mod tests {
         assert_eq!(key, sub);
     }
 
+    /// A binary inside the work tree or the data directory, by its path, its
+    /// folder or its real path, is pinned to its content; one elsewhere is
+    /// not. A changed file has another hash.
+    #[tokio::test]
+    async fn binaries_a_step_could_rewrite_are_pinned_to_their_content() {
+        let repo = git_repo("octet-fleet-store-pin");
+        let side = TempDir::new("octet-fleet-store-pin-side");
+        let data = side.path().join("data");
+        std::fs::create_dir_all(repo.path().join("bin")).expect("bin");
+        std::fs::create_dir_all(&data).expect("data");
+        let wrapper = repo.path().join("bin").join("wrap.sh");
+        std::fs::write(&wrapper, "#!/bin/sh\n").expect("wrapper");
+        std::fs::write(data.join("tool"), "#!/bin/sh\necho\n").expect("tool");
+        let in_tree_link = repo.path().join("bin").join("sh");
+        std::os::unix::fs::symlink("/bin/sh", &in_tree_link).expect("link");
+        let outside_link = side.path().join("wrap");
+        std::os::unix::fs::symlink(&wrapper, &outside_link).expect("link");
+        let binaries = [
+            (wrapper.clone(), true),
+            (PathBuf::from("/bin/sh"), false),
+            (in_tree_link, true),
+            (outside_link, true),
+            (data.join("tool"), true),
+        ];
+        let mut resolved = run_file().workflow;
+        assert!(resolved.steps.len() >= binaries.len());
+        for (step, (binary, _)) in resolved.steps.iter_mut().zip(&binaries) {
+            step.profile.binary.clone_from(binary);
+        }
+        resolved.steps.truncate(binaries.len());
+        pin_binaries(&mut resolved, repo.path(), &data)
+            .await
+            .expect("pinned");
+        for (step, (binary, pinned)) in resolved.steps.iter().zip(&binaries) {
+            assert_eq!(step.profile.binary_hash.is_some(), *pinned, "{binary:?}");
+        }
+        let before = resolved.steps[0].profile.binary_hash.clone();
+        assert_eq!(before, resolved.steps[3].profile.binary_hash);
+        std::fs::write(&wrapper, "#!/bin/sh\necho changed\n").expect("rewrite");
+        pin_binaries(&mut resolved, repo.path(), &data)
+            .await
+            .expect("pinned");
+        assert_ne!(before, resolved.steps[0].profile.binary_hash);
+        assert_eq!(
+            resolved.steps[0].profile.binary_hash,
+            Some(binary_hash(repo.path(), &wrapper).await.expect("hash"))
+        );
+    }
+
     #[tokio::test]
     async fn the_workflow_hash_is_gits() {
         let repo = git_repo("octet-fleet-store-git");
@@ -887,5 +1125,60 @@ mod tests {
         let out = child.wait_with_output().expect("git output");
         assert_eq!(ours, String::from_utf8_lossy(&out.stdout).trim());
         assert_eq!(ours.len(), 40);
+    }
+
+    /// `create` writes the run's binding record outside its folder, and a
+    /// `run.json` read back is compared with it field by field.
+    #[tokio::test]
+    async fn a_run_is_bound_to_what_it_started_with() {
+        let data = TempDir::new("octet-fleet-binding");
+        let run = RunFile {
+            workflow: crate::sim::shipped(),
+            hash: "0123456789abcdef".into(),
+            task: "the task".into(),
+            top: PathBuf::from("/work/repo"),
+            cwd_rel: PathBuf::from("sub"),
+            base: CandidateId(0),
+            base_tree: "4b825dc642cb6eb9a060e54bf8d69288fbee4904".into(),
+            octet_version: "0.0.0-test".into(),
+        };
+        let id = "f0000000001-abcd";
+        let dir = create(data.path(), id, &run).await.expect("created");
+        let record = binding_record(data.path(), id).expect("a path");
+        assert!(!record.starts_with(&dir.root));
+        assert_eq!(
+            check_binding(data.path(), id, &run).await.expect("read"),
+            Bound::Same
+        );
+        let mut changed = run.clone();
+        changed.task = "another task".into();
+        changed.top = PathBuf::from("/elsewhere");
+        changed.cwd_rel = PathBuf::from("../x");
+        assert_eq!(
+            check_binding(data.path(), id, &changed)
+                .await
+                .expect("read"),
+            Bound::Differs(record.clone(), vec!["task", "top", "cwd_rel"])
+        );
+        // The workflow is the trust record's to bind, through `hash`.
+        let mut rehashed = run.clone();
+        rehashed.hash = "fedcba9876543210".into();
+        assert_eq!(
+            check_binding(data.path(), id, &rehashed)
+                .await
+                .expect("read"),
+            Bound::Differs(record.clone(), vec!["hash"])
+        );
+        std::fs::remove_file(&record).expect("removed");
+        assert_eq!(
+            check_binding(data.path(), id, &run).await.expect("read"),
+            Bound::Missing(record.clone())
+        );
+        std::fs::write(&record, "{").expect("written");
+        assert_eq!(
+            check_binding(data.path(), id, &run).await.expect("read"),
+            Bound::Missing(record)
+        );
+        assert_eq!(binding_record(data.path(), "../x"), None);
     }
 }

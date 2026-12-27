@@ -37,6 +37,31 @@ struct Scratch {
     index: PathBuf,
 }
 
+/// Where an attempt's prompt files go: a reviewer reads them in its own
+/// clone, a write step in its attempt directory. Each must stay inside
+/// `root`, that clone or directory, both Octet's.
+struct PromptFiles {
+    /// The folder they are written to.
+    dir: PathBuf,
+    /// The folder they must really be inside.
+    root: PathBuf,
+}
+
+impl PromptFiles {
+    fn new(scratch: Option<&Scratch>, attempt_dir: &Path) -> Self {
+        match scratch {
+            Some(scratch) => Self {
+                dir: scratch.cwd.clone(),
+                root: scratch.top.clone(),
+            },
+            None => Self {
+                dir: attempt_dir.to_owned(),
+                root: attempt_dir.to_owned(),
+            },
+        }
+    }
+}
+
 impl Driver {
     /// Starts and carries out one attempt of `dispatch`. A write attempt
     /// claims the work tree first and updates its claim when it ends.
@@ -124,18 +149,14 @@ impl Driver {
         } else {
             None
         };
-        let cwd = scratch.as_ref().map_or_else(
-            || self.repo.top.join(&self.repo.cwd_rel),
-            |scratch| scratch.cwd.clone(),
-        );
-        // A reviewer reads the patch file in its own clone; a write step in
-        // its attempt directory.
-        let patch_dir = scratch
-            .as_ref()
-            .map_or_else(|| attempt_dir.clone(), |scratch| scratch.cwd.clone());
+        let cwd = match self.step_cwd(scratch.as_ref()) {
+            Ok(cwd) => cwd,
+            Err(detail) => return self.fail(attempt, Failure::LocalFailure { detail }).await,
+        };
+        let files = PromptFiles::new(scratch.as_ref(), &attempt_dir);
         let open = open_findings(&view.state, &step.id);
         let prompt = match self
-            .prompt(view, step, dispatch, attempt, kept, &open, &patch_dir)
+            .prompt(view, step, dispatch, attempt, kept, &open, &files)
             .await
         {
             Ok(prompt) => prompt,
@@ -211,6 +232,19 @@ impl Driver {
         }
     }
 
+    /// The vendor's working directory: in the scratch clone for a read-only
+    /// step, else in the work tree ([`snapshot::Repo::cwd_in`]). An error is
+    /// a local failure, as text.
+    fn step_cwd(&self, scratch: Option<&Scratch>) -> Result<PathBuf, String> {
+        match scratch {
+            Some(scratch) => Ok(scratch.cwd.clone()),
+            None => self
+                .repo
+                .cwd_in(&self.repo.top)
+                .map_err(|error| format!("cannot find the step's folder: {error}")),
+        }
+    }
+
     /// A fresh scratch clone of the dispatch's candidate at
     /// `<attempt>/tree`. An error is a local failure, as text.
     async fn scratch(&self, dispatch: &Dispatch, attempt_dir: &Path) -> Result<Scratch, String> {
@@ -257,8 +291,12 @@ impl Driver {
         attempt: AttemptId,
         kept: bool,
         open: &[Finding],
-        patch_dir: &Path,
+        files: &PromptFiles,
     ) -> Result<String, String> {
+        let PromptFiles {
+            dir: patch_dir,
+            root: patch_root,
+        } = files;
         let state = &view.state;
         let tree = machine::tree_of(state, dispatch.input_candidate)
             .ok_or_else(|| format!("candidate {} has no tree", dispatch.input_candidate.0))?;
@@ -322,7 +360,7 @@ impl Driver {
                     .await
                     .map_err(|error| format!("cannot make the patch's stat: {error}"))?;
                 let path = patch_dir.join(PATCH_FILE);
-                write_file(&path, full.as_bytes()).await?;
+                write_file(patch_root, &path, full.as_bytes()).await?;
                 let inputs = PromptInputs {
                     patch: Some(Patch::File {
                         stat: &stat,
@@ -338,7 +376,7 @@ impl Driver {
         // Beside the patch file, and like it written before the read-only
         // step's `before` snapshot, so they are not a change of its clone.
         for file in &fitted.files {
-            write_file(&file.path, file.text.as_bytes()).await?;
+            write_file(patch_root, &file.path, file.text.as_bytes()).await?;
         }
         Ok(fitted.prompt)
     }
@@ -366,18 +404,23 @@ impl Driver {
             let rejector = &self.def.steps[rejector];
             let findings = open_findings(state, &rejector.id);
             let mut text = format!("{} sent the previous version back.", rejector.id);
-            if !findings.is_empty() {
-                text.push_str(" Its open findings:");
-            }
+            let mut lines = Vec::new();
             for finding in findings {
                 let file = finding
                     .file
                     .as_deref()
                     .map_or_else(String::new, |file| format!(" ({file})"));
+                lines.push(format!(
+                    "- {} [{:?}] {}{file}",
+                    finding.id, finding.severity, finding.summary
+                ));
+            }
+            if !lines.is_empty() {
+                // Written by the reviewing agent: fenced, as data.
                 let _ = write!(
                     text,
-                    "\n- {} [{:?}] {}{file}",
-                    finding.id, finding.severity, finding.summary
+                    " Its open findings:\n{}",
+                    contract::fence(&lines.join("\n"))
                 );
             }
             history.push(text);
@@ -795,11 +838,53 @@ impl Driver {
     }
 }
 
-/// Writes a file a prompt names; an error is a local failure, as text.
-async fn write_file(path: &Path, contents: &[u8]) -> Result<(), String> {
-    tokio::fs::write(path, contents)
+/// Writes a file a prompt names, in `root` (the reviewer's clone or the
+/// attempt directory, both Octet's): the folder it goes in must really be
+/// inside `root`, whatever is at its name is removed without following it,
+/// and the file is created new (`create_new`: `O_CREAT | O_EXCL`, which
+/// refuses a symlink at the name), never through a symlink. A name a
+/// repository holds (a committed symlink, a symlinked folder) cannot send
+/// the write elsewhere. An error is a local failure, as text.
+async fn write_file(root: &Path, path: &Path, contents: &[u8]) -> Result<(), String> {
+    let (root, path, contents) = (root.to_owned(), path.to_owned(), contents.to_owned());
+    tokio::task::spawn_blocking(move || write_new(&root, &path, &contents))
         .await
-        .map_err(|error| format!("cannot write {}: {error}", path.display()))
+        .map_err(|error| format!("cannot write a prompt file: {error}"))?
+}
+
+/// [`write_file`], blocking.
+fn write_new(root: &Path, path: &Path, contents: &[u8]) -> Result<(), String> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let cannot =
+        |error: &dyn std::fmt::Display| format!("cannot write {}: {error}", path.display());
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(cannot(&"it names no file"));
+    };
+    let root = std::fs::canonicalize(root).map_err(|error| cannot(&error))?;
+    let folder = std::fs::canonicalize(parent).map_err(|error| cannot(&error))?;
+    if !folder.starts_with(&root) {
+        return Err(cannot(&format_args!(
+            "its folder is really {}, outside {}",
+            folder.display(),
+            root.display()
+        )));
+    }
+    // The checked folder itself, not `path` resolved again.
+    let path = folder.join(name);
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_dir() => return Err(cannot(&"a folder is there")),
+        Ok(_) => std::fs::remove_file(&path).map_err(|error| cannot(&error))?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(cannot(&error)),
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(|error| cannot(&error))?;
+    file.write_all(contents).map_err(|error| cannot(&error))
 }
 
 /// The open findings of step `step_id`, in ID order.
@@ -843,4 +928,84 @@ async fn access_violation(scratch: &Scratch, before: &str) -> Result<Option<Stri
     } else {
         stat
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_file;
+    use octet_testkit::TempDir;
+
+    /// A symlink at the file's name, relative or absolute, dangling or not,
+    /// is replaced by a new file; what it named is unchanged.
+    #[tokio::test]
+    async fn a_symlink_at_the_name_is_replaced_never_followed() {
+        let dir = TempDir::new("octet-fleet-write-link");
+        let root = dir.path().join("tree");
+        std::fs::create_dir_all(&root).unwrap();
+        let outside = dir.path().join("outside.txt");
+        std::fs::write(&outside, "kept\n").unwrap();
+        let links = [
+            ("relative.md", std::path::PathBuf::from("../outside.txt")),
+            ("absolute.md", outside.clone()),
+            ("dangling.md", dir.path().join("missing.txt")),
+        ];
+        for (name, target) in links {
+            let path = root.join(name);
+            std::os::unix::fs::symlink(&target, &path).unwrap();
+            write_file(&root, &path, b"the prompt's file\n")
+                .await
+                .unwrap();
+            let meta = std::fs::symlink_metadata(&path).unwrap();
+            assert!(meta.file_type().is_file(), "{name}");
+            assert_eq!(std::fs::read(&path).unwrap(), b"the prompt's file\n");
+        }
+        assert_eq!(std::fs::read(&outside).unwrap(), b"kept\n");
+        assert!(!dir.path().join("missing.txt").exists());
+    }
+
+    /// A folder inside the root that is really a symlink out of it is
+    /// refused: nothing is written there.
+    #[tokio::test]
+    async fn a_symlinked_folder_out_of_the_root_is_refused() {
+        let dir = TempDir::new("octet-fleet-write-folder");
+        let root = dir.path().join("tree");
+        std::fs::create_dir_all(&root).unwrap();
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, root.join("sub")).unwrap();
+        std::os::unix::fs::symlink("..", root.join("up")).unwrap();
+        for folder in ["sub", "up"] {
+            let path = root.join(folder).join("octet-fleet.patch");
+            let error = write_file(&root, &path, b"patch\n").await.unwrap_err();
+            assert!(error.contains("outside"), "{error}");
+        }
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+        assert!(!dir.path().join("octet-fleet.patch").exists());
+    }
+
+    /// A plain write: a new file, and a file already there replaced whole;
+    /// a folder inside the root that is a symlink within it is fine.
+    #[tokio::test]
+    async fn a_plain_write_creates_or_replaces_the_file() {
+        let dir = TempDir::new("octet-fleet-write-plain");
+        let root = dir.path().join("tree");
+        std::fs::create_dir_all(root.join("real")).unwrap();
+        std::os::unix::fs::symlink("real", root.join("alias")).unwrap();
+        let path = root.join("octet-fleet.patch");
+        write_file(&root, &path, b"a long first version\n")
+            .await
+            .unwrap();
+        write_file(&root, &path, b"second\n").await.unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"second\n");
+        let inner = root.join("alias").join("octet-fleet-document-a.md");
+        write_file(&root, &inner, b"doc\n").await.unwrap();
+        assert_eq!(
+            std::fs::read(root.join("real").join("octet-fleet-document-a.md")).unwrap(),
+            b"doc\n"
+        );
+        let error = write_file(&root, &root.join("real"), b"x")
+            .await
+            .unwrap_err();
+        assert!(error.contains("a folder is there"), "{error}");
+    }
 }

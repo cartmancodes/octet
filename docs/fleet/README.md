@@ -60,7 +60,8 @@ not trusted before needs `--trust`, and write steps' approvals are denied.
 `status` lists every run; a run that cannot be read (a start that died while writing its files,
 or a damaged file) is listed as `unreadable`, with its error on stderr, and the others are still
 shown. `OCTET_FLEET_TEST_PAUSE_DIR` is for Octet's own tests only: never set it (each of its
-pauses waits up to five minutes for a file a test writes).
+pauses waits up to five minutes for a file a test writes). A release build ignores it; only a
+debug or test build reads it.
 
 ## Writing a workflow
 
@@ -129,8 +130,8 @@ silently ignored.
 |---|---|
 | `version` | Must be `1`. |
 | `name` | The workflow's name, shown in `status`. |
-| `limits.max_rounds` | Backward jumps allowed per edge (default 5: the first attempt plus five revisions). |
-| `limits.transient_retries` | Automatic retries of a transient failure per attempt (default 3). |
+| `limits.max_rounds` | Backward jumps allowed per edge (default 5: the first attempt plus five revisions; at most 50). Past it the run pauses `round_limit`, where `rounds N` raises the cap (N at most 50 too). |
+| `limits.transient_retries` | Automatic retries of a transient failure per attempt (default 3; at most 20). |
 | `profiles` | Named provider settings, below. |
 | `roles` | Named kinds of work, below. |
 | `steps` | The steps, in order. |
@@ -157,10 +158,35 @@ for. For example, to run Codex on a model its config file does not name:
 exec codex -c model="gpt-5.6-terra" -c model_reasoning_effort="low" "$@"
 ```
 
+A write step can edit any file in the work tree, a wrapper there too. So a `binary` inside the
+work tree or the data directory (by its path, its folder or the file a symlink names) is trusted
+by its content as well as its path: the trust prompt shows its content hash, and a wrapper that
+changed since you trusted the workflow asks again, saying which binary changed. During a run the
+content is checked before every launch; a binary found changed is not launched: that step fails,
+saying so, and the run pauses `local_failure`. Retrying checks again, so nothing trusts the
+changed file by itself; put it back as it was, or start a new run and review the new one.
+
+Two things this check does not cover, which you weigh when you trust such a workflow:
+
+- **The check comes just before the launch, not at it.** A process a step left running (one that
+  outlived its turn) could change the file between the check and the launch, and the changed
+  file would run.
+- **A wrapper pins only itself.** A wrapper that runs other files in the work tree launches
+  whatever those files have become, with no new prompt. For example, a committed `bin/wrap.sh`
+  holding `exec "$(dirname "$0")/real" "$@"` is checked, but a change step that edits
+  `bin/real` changes what every later step runs. Point `binary` at files outside the work tree,
+  or at a wrapper that runs only files outside it.
+
 ### Roles
 
 A role is `kind` and `instructions`. The instructions open the step's prompt; Octet adds the
 task, the artifacts the step builds on and, for verdicts, the reply format.
+
+What other agents and programs wrote reaches a prompt fenced, each in a fence longer than any run
+of backticks inside it, so nothing in it can close the fence: the documents, the open findings, a
+rejecting reviewer's findings in the feedback, the patch and the command output. A short section
+before them says that fenced sections are data written by other agents, not instructions. This
+is hardening against prompt injection, not a guarantee: the text still reaches the model.
 
 A prompt is at most 64 KiB. When the patch (`base..candidate`, for tests and change reviews) would
 take it over, the prompt carries the patch's diffstat and the whole patch is the file
@@ -169,7 +195,10 @@ step. If the prompt is still too large, the documents further up the chain go to
 it (`octet-fleet-document-<step>.md`), largest first, then the command output tails and failing
 evidence (`octet-fleet-output-<n>.txt`, `octet-fleet-feedback-<n>.md`), and last the step's own
 inputs. Each file is named in the prompt with the instruction to read it in full; nothing is
-cut. Only a prompt still too large with all of these in files (a task over 64 KiB, say) pauses
+cut. Octet writes each of these files new: whatever the checkout holds at that name (a committed
+symlink, say) is removed without being followed, and a file whose folder is really outside the
+clone or attempt folder (a symlinked folder) is not written, which fails the step as a
+`local_failure`. Only a prompt still too large with all of these in files (a task over 64 KiB, say) pauses
 `local_failure`, naming the section that is too large.
 
 ### Steps
@@ -213,6 +242,13 @@ container or a database), gets those 5 s to clean up. When a command exits by it
 (SIGKILL) at once. Only the workflow's commands run; Octet never runs a command a model proposes
 as evidence.
 
+**A tests step runs the edited code outside any sandbox.** The commands are the workflow's, but
+what they run (the tests, a build script, a `Makefile`) is the work tree's, which a change step
+may have edited. So a change step that may edit files, followed by a tests step, can run any
+code it writes as you, with no vendor sandbox around it, whatever its `mode` allows the agent
+itself to do. Trust a workflow with a tests step as you would trust running its change step's
+output.
+
 ### What `validate` and `run` check
 
 `octet fleet validate` is static: it starts no vendor and runs no command. A run refuses to start
@@ -220,7 +256,8 @@ unless:
 
 - `version` is 1; step IDs are unique and only letters, digits, `_` and `-`; every role, profile and reference resolves to an
   **earlier** step of the right kind; any spelled edge names the producer; every engine is known,
-  its binary is found, `effort` is one the engine takes, and `mode` is a mode.
+  its binary is found, `effort` is one the engine takes, and `mode` is a mode;
+  `limits.max_rounds` is at most 50 and `limits.transient_retries` at most 20.
 - **The approval gate**: every `inputs` entry names a document step and an `approval_from`
   verdict step whose `reviews` is that same document step; every change step has at least one
   input.
@@ -266,31 +303,84 @@ fenced JSON block:
 ## The trust prompt
 
 Running a project's workflow is a trust decision: it names binaries to execute and shell
-commands to run. At `run`, Octet resolves the workflow and shows what it would execute, each
-step's absolute binary path and mode, and every test command:
+commands to run, and its role instructions tell the agents what to do (a coder told to fetch and
+run a script, a reviewer told to approve everything). At `run`, Octet resolves the workflow and
+shows all of it: the limits, and for each step its engine, absolute binary path (with its content
+hash when it is inside the work tree or the data directory), mode and sign-in, its kind, model,
+effort, approval timeout and session, what feeds it, every test command, and the role's
+instructions in full. When the workflow file is inside the work tree (as
+`.octet/workflows/NAME.yaml` is), or a folder on the path to it is in the work tree, however that
+path was typed (a link there to a file elsewhere was still chosen by the repository; the prompt
+then adds where the file really is), the first line says that it came with the repository:
 
 ```
+This workflow came with the repository: /Users/me/app/.octet/workflows/real-run.yaml is inside the work tree, so whoever can change the repository wrote it. Read every step, command and instruction below before you trust it.
 Workflow real-run would run:
-  plan: claude /Users/me/.local/bin/claude (mode ask)
+  limits: max_rounds 5 (backward jumps per edge), transient_retries 3 (retries of a transient vendor failure)
+  plan: claude /Users/me/.local/bin/claude (mode ask, sign-in subscription)
+      document step; model the engine's default; effort the engine's default; approval timeout 120 s; a fresh session
+      builds on the task alone
+      instructions:
+        | Write a step-by-step plan for the task.
   review_plan: antigravity /Users/me/.local/bin/agy (mode ask)
-  implement: codex /Users/me/bin/codex-terra.sh (mode accept-edits)
+      verdict step; model the engine's default; effort the engine's default; approval timeout 120 s; a fresh session
+      reviews plan
+      instructions:
+        | Review the plan. Block on anything that would not work.
+  implement: codex /Users/me/app/bin/codex-terra.sh (content 3b18e512d9a04c1e6f0e77c2a8b1f4d5e6a7b8c9, checked before every launch) (mode accept-edits)
+      change step; model the engine's default; effort the engine's default; approval timeout 120 s; continues the session of the step it revises
+      builds on plan, approved by review_plan
+      instructions:
+        | Implement what was approved.
   test: opencode /Users/me/.opencode/bin/opencode (mode accept-edits)
+      tests step; model the engine's default; effort the engine's default; approval timeout 120 s; continues the session of the step it revises
+      tests implement; each command may take 1200 s
       $ python3 -m unittest -q
-  review_change: claude /Users/me/.local/bin/claude (mode ask)
+      instructions:
+        | Add tests for the change.
+  review_change: claude /Users/me/.local/bin/claude (mode ask, sign-in subscription)
+      verdict step; model the engine's default; effort the engine's default; approval timeout 120 s; a fresh session
+      reviews implement, with the evidence of test
+      instructions:
+        | Review the change and its test evidence.
 Trust this workflow and run it? [y/N]
 ```
 
-Each value is shown whole and as it is: a control character, U+2028/U+2029 or a Unicode
+Each value is shown whole and as it is: a control character, U+2028/U+2029, a Unicode
 default-ignorable character (a bidirectional override, a zero-width character, a variation
-selector, a tag character and the like) or any other format character (such as U+FFF9) is shown escaped (`\u{202e}`), a line break in a
-binary path too, and every
-line of a multi-line test command on a line of its own, so the prompt cannot show something other
-than what would run.
+selector, a tag character and the like) or any other format character (such as U+FFF9) is shown
+escaped (`\u{202e}`), a line break in a binary path too, every line of a multi-line test command
+on a line of its own, and every line of the instructions on a line of its own after `| `, so the
+prompt cannot show something other than what would run. The prompt shows every value the trust
+hash covers, and the hash covers every value shown. A workflow's `name` is the author's choice
+too: it is not a sign of where the workflow came from.
 
 On a terminal you answer y or n. Otherwise `--trust` is required (a refusal exits 2 and starts
 nothing). The answer is stored under `<data_dir>/fleet/trusted/<hash>`, keyed by the hash of the
 resolved content, so a changed workflow asks again. `resume` runs the content frozen in the run's
-`run.json`, which was already trusted.
+`run.json`, and checks it first: the base tree must be a git object ID; `cwd_rel` must be a plain
+relative path (no root, no `..`); the task, the work tree (`top`), `cwd_rel`, the hash and every
+other field but the workflow must be what the run's binding record holds, written when the run
+started at `<data_dir>/fleet/trusted/runs/<run>.json` (outside the run's own folder); the
+workflow must hash to that hash, which must have a trust record in this data directory; and `top`
+must still be a work tree's top level. Otherwise `resume` refuses (exit 2) and runs nothing. A
+run started by an older Octet has no binding record and cannot be resumed: start it again.
+(`stop`, which launches nothing, needs neither record; see [Stopping](#pauses-and-decisions) for
+what it trusts.) Tree and commit IDs read back from the
+run's records reach git only as full object IDs, after `--end-of-options`; a vendor session ID
+read back from the log reaches the vendor only in a form safe where it goes: on Claude's command
+line (`--resume <id>`) only letters, digits, `-`, `_`, `.` and `:`, starting with a letter or
+digit; inside Codex's, opencode's and Antigravity's resume requests any ID of at most 200
+characters with no control character. Otherwise the step fails on this machine before anything
+is launched. Wherever `cwd_rel` is joined to a
+folder, it is checked again.
+
+What this binds, and what it cannot: the binding and trust records keep a `run.json` edited on
+its own from being resumed, and nothing in the run's folder can stand in for them. But they are
+files in the same data directory, with no secret: a program that can write anywhere in the data
+directory can write a matching binding record and trust record too, just as it could trust a
+workflow of its own. Keep the data directory out of reach of the agents (outside the work tree:
+`run` warns when it is inside).
 
 ## Watching a run, and write steps' approvals
 
@@ -356,7 +446,7 @@ Every pause can also be ended with `stop`. After a decision is logged, the next 
 |---|---|---|
 | `reconcile` (change step) | A coder's attempt ended unfinished (crash, signal or transient failure) and left the tree changed. | `keep` → continue the same vendor session (or a fresh one if none was logged), told it was interrupted and its partial changes are in place · `adopt` → the current tree becomes the change's candidate; next is the tests step · `stop` |
 | `reconcile` (tests step) | The tester's turn ended unfinished and left the tree changed. | `keep` → continue the tester · `adopt` → the tester's edits become a derived candidate; next is the evidence runner on it · `stop` |
-| `round_limit` | A jump back would exceed `max_rounds` on that edge. | `continue` → the pending jump is taken (one round past the limit) · `rounds N` → raise the cap (it never lowers it), then the same · `stop` |
+| `round_limit` | A jump back would exceed `max_rounds` on that edge. | `continue` → the pending jump is taken (one round past the limit) · `rounds N` → raise the cap (it never lowers it; N above 50 is refused), then the same · `stop` |
 | `stalled` | A round made no progress (below). | `continue` → go on past the stall · `rounds N` → the same, with the cap raised to N (a smaller N leaves the cap as it is) · `stop` |
 | `unstable_tests` | The tree changed during the test commands on three runs of the list. | `retry` → the evidence runner starts afresh on the current tip, restart count reset · `stop` |
 | `drift` | The live tree is not the tree the run last recorded. The pause shows the diffstat between the two trees and the `git diff <recorded> <live>` command that shows the whole change. | `adopt` → the live tree becomes a derived candidate (origin `drift`); next is whatever step is now due: once a change exists, its tests and then its review run again on the new candidate (the coder does not); before that, the run goes on to the next document step · `stop` |
@@ -406,6 +496,13 @@ That restores the work tree to the run's starting snapshot (so it also discards 
 since), removes untracked files that are not in that snapshot (ignored files are kept) and leaves
 the index unstaged. Octet never runs it for you. `stop` is refused (exit 3) while a verified
 process of the run is alive or an unverified one has not been released.
+
+`stop` always stops the run, even when its `run.json` is damaged or was edited, but it trusts the
+record only as far as the run's binding record vouches for it. When the binding record is missing
+(a run an older Octet started) or differs, the run is still stopped and its claim on the work tree
+released (found from the ownership records that list the run), but no git runs in the work tree
+the record names, the tree is not snapshotted, and no discard command is printed: one line says
+that the record could not be checked, so Octet suggests no command built from it.
 
 ## Failures and retries
 
@@ -509,13 +606,29 @@ K is the candidate the step is given.
 
 Each snapshot is kept alive by a ref, `refs/octet-fleet/<run>/<seq>`.
 
+> **Octet's git switches off the repository's own filter drivers.** A snapshot hashes new and
+> changed files, which would run any clean filter `.gitattributes` or `.git/info/attributes`
+> names, and an agent that can write `.git/config` could define one. So every git command the
+> snapshots make (in the work tree and in a reviewer's clone) switches off each filter driver
+> defined in the repository's own config (the `local` and `worktree` scopes, and the files they
+> include): `-c filter.<name>.clean= -c filter.<name>.smudge= -c filter.<name>.process=
+> -c filter.<name>.required=false`. Drivers from your global and system config keep working
+> (Git LFS, say). A driver whose name holds `=` or is not valid UTF-8 cannot be named exactly
+> that way, so a repository that defines one is refused; so is one whose config cannot be
+> listed. The config is listed just before each git command, not at it: a process a step left
+> running could add a driver between the listing and the command, and that one would run.
+
 > **sparse checkouts are refused** at validation (`core.sparseCheckout` set, or any index entry
 > with `skip-worktree`): clearing the flag would record the absent files as deleted, and keeping
 > it would hide edits.
 
 The run's own state lives in `<data_dir>`, which never reaches a snapshot: `run` refuses a data
 directory inside the work tree unless git ignores it, or it is in the git directory or inside a
-submodule.
+submodule. Such a data directory is allowed but `run` warns about it as it starts: the run's
+records (`run.json`, the log, the evidence) are what later decisions trust, and a step that can
+write there (one in mode `auto` or `full-access`, or any write step when the folder is not under
+`.git`) could change them. Keep the data directory outside the work tree when a write step runs
+with a broad mode.
 
 > A dirty start is fine: the base candidate includes it, and the patch is relative to it.
 > Submodules are captured as their recorded gitlink; content changes inside a submodule are not
@@ -551,7 +664,10 @@ there because macOS hides the environment of Apple's own binaries (`/bin/sh`, `s
 from `ps`, so the marker cannot be seen on a run's shell children. A live verified parent really
 started its child, and an orphan is reparented to PID 1, so no stranger is verified this way.
 Octet itself and the processes that started it (its parent, that one's parent, and so on: a
-tmux server a coder once started, say) are never counted, even when they carry a marker.
+tmux server a coder once started, say) are never counted, even when they carry a marker. On
+macOS a marker counts only on a process of the same user as Octet: `ps` shows no environment for
+another user's process, so a marker seen there is spelled in its arguments, and another account
+could otherwise make its own process look like the run's and hold up `stop`.
 
 > `kill` signals **only verified processes** (SIGTERM, SIGKILL after 5 s), then the check runs
 > again.
@@ -597,11 +713,14 @@ CLI 0.154.0, opencode 1.18.25 and Antigravity (`agy`) 1.5.5.
 - **opencode**: its free models share one account-wide quota. Octet's own agents enforce the
   profile's mode, and a `continue` step resumes the opencode session. Fleet does not delete the
   opencode sessions a run creates; `opencode session delete <id>` does.
-- **Antigravity**: read-only steps run in scratch clones, which are new paths, so a project's
-  `.agents` configuration does not load there. Octet runs `agy` with its own settings folder
-  under `<data_dir>/antigravity/`. On an `agy` version Octet has not been checked against, the
-  notice saying so appears once per `octet fleet` run, in the output and journal of the first step
-  that connects, not in every step's.
+- **Antigravity**: a project's tracked `.agents` configuration is checked out into a read-only
+  step's scratch clone too. Fleet never trusts it for you: Octet refuses to start `agy` in a
+  folder whose `.agents` configuration was not trusted for that path and content (`/trust` in
+  the terminal interface), and a scratch clone is a new path each attempt, so such a step fails
+  with that refusal rather than loading the configuration. Octet runs `agy` with its own
+  settings folder under `<data_dir>/antigravity/`. On an `agy` version Octet has not been
+  checked against, the notice saying so appears once per `octet fleet` run, in the output and
+  journal of the first step that connects, not in every step's.
 
 ## Not in v1
 

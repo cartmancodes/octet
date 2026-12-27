@@ -263,7 +263,29 @@ pub async fn resume(
     io: RunnerIo,
 ) -> Result<RunEnd, RunnerError> {
     let (dir, file) = store::open(data_dir, run).await?;
+    // An ended run says so before its record is checked.
+    if let Some(end) = ended_already(&dir, &file).await? {
+        if decision.is_some() {
+            return Err(RunnerError::Refused(format!(
+                "run {run} has ended; it takes no decision"
+            )));
+        }
+        return Ok(end);
+    }
+    let stopping = decision == Some(Decision::Stop);
+    if stopping && store::check_binding(data_dir, run, &file).await? != store::Bound::Same {
+        return stop_unchecked(data_dir, run, dir, file, io).await;
+    }
+    check_trusted(data_dir, run, &file, stopping).await?;
     let mut repo = snapshot::open_repo(&file.top).await?;
+    if !stopping && repo.top != file.top {
+        return Err(RunnerError::Refused(format!(
+            "run {run} cannot be resumed: its work tree {} is not the top level of a work tree \
+             any more (git finds {})",
+            file.top.display(),
+            repo.top.display()
+        )));
+    }
     repo.cwd_rel.clone_from(&file.cwd_rel);
     let hash = ownership::worktree_hash(&file.top).await?;
     let driver = Driver::open(data_dir, run, dir, file, repo, &hash, io).await?;
@@ -282,6 +304,128 @@ pub async fn resume(
         driver.admit().await?;
     }
     Box::pin(driver.drive(decision)).await
+}
+
+/// Refuses to resume run `run` from a `run.json` that is not what was
+/// trusted. Unless stopping (a `stop` launches nothing): its `cwd_rel` must
+/// be a plain relative path, and every field but the workflow must be what
+/// the run's binding record, written when it started, holds (so its task,
+/// work tree and directory are the ones it started with; the record is
+/// outside the run's folder, beside the trust records). Always: its
+/// workflow must hash to the hash it records, and its base tree must be an
+/// object ID; unless stopping, that hash must have a trust record in
+/// `data_dir`. The checks that need no git come first, so no git runs in
+/// a `top` the binding does not hold.
+async fn check_trusted(
+    data_dir: &Path,
+    run: &str,
+    file: &RunFile,
+    stopping: bool,
+) -> Result<(), RunnerError> {
+    if !snapshot::is_object_id(&file.base_tree) {
+        return Err(RunnerError::Refused(format!(
+            "run {run} cannot be resumed: its run.json's base tree {:?} is not a git object ID",
+            file.base_tree
+        )));
+    }
+    if !stopping {
+        check_bound(data_dir, run, file).await?;
+    }
+    let json = serde_json::to_vec(&file.workflow).map_err(StoreError::from)?;
+    let hash = store::workflow_hash(&file.top, &json).await?;
+    if hash != file.hash {
+        return Err(RunnerError::Refused(format!(
+            "run {run} cannot be resumed: the workflow in its run.json hashes to {hash}, not to \
+             the {} it was started and trusted with, so it was changed",
+            file.hash
+        )));
+    }
+    if stopping {
+        return Ok(());
+    }
+    let trusted = match store::trust_record(data_dir, &hash) {
+        Some(path) => tokio::fs::try_exists(path).await.unwrap_or(false),
+        None => false,
+    };
+    if !trusted {
+        return Err(RunnerError::Refused(format!(
+            "run {run} cannot be resumed: its workflow ({hash}) was never trusted in this data \
+             directory; start it with `octet fleet run` to review and trust it"
+        )));
+    }
+    Ok(())
+}
+
+/// The checks of [`check_trusted`] that need no git: `cwd_rel` is a plain
+/// relative path, and the fields the binding record holds are unchanged.
+async fn check_bound(data_dir: &Path, run: &str, file: &RunFile) -> Result<(), RunnerError> {
+    if !snapshot::is_plain_relative(&file.cwd_rel) {
+        return Err(RunnerError::Refused(format!(
+            "run {run} cannot be resumed: its run.json's cwd_rel \"{}\" is not a plain relative \
+             path inside the work tree",
+            file.cwd_rel.display()
+        )));
+    }
+    match store::check_binding(data_dir, run, file).await? {
+        store::Bound::Same => Ok(()),
+        store::Bound::Missing(path) => Err(RunnerError::Refused(format!(
+            "run {run} cannot be resumed: its binding record {}, written when it started, is \
+             missing or unreadable (a run started by an Octet older than this one has none); \
+             start it again with `octet fleet run`",
+            path.display()
+        ))),
+        store::Bound::Differs(path, fields) => Err(RunnerError::Refused(format!(
+            "run {run} cannot be resumed: its run.json's {}, so it was changed (the binding \
+             record is {})",
+            fields
+                .iter()
+                .map(|field| format!("{field} differs from what the run started with"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            path.display()
+        ))),
+    }
+}
+
+/// How run `dir` ended, if its log says it has. Only the run's own log and
+/// artifact metadata are read, and replayed (pure); nothing from the record
+/// runs. A log the record's workflow cannot replay is left to the checks.
+async fn ended_already(dir: &store::RunDir, file: &RunFile) -> Result<Option<RunEnd>, RunnerError> {
+    let records = store::read_log(dir).await?;
+    let metas = store::read_artifact_metas(dir).await?;
+    Ok(replay(&file.workflow, &records, &metas)
+        .ok()
+        .and_then(|state| ended(&state)))
+}
+
+/// Stops run `run`, whose `run.json` its binding record does not vouch for
+/// (there is none, or it differs): the run is stopped and its claim on a
+/// work tree released, but nothing read from the record reaches git. The
+/// claim is found from the ownership records that list the run
+/// ([`ownership::claims_of`]); with none, the lock is a name of the run's
+/// own that no work tree has. The work tree is not observed (a stop needs
+/// only the processes, found from the run's own folder), and no git runs in
+/// the record's `top`.
+async fn stop_unchecked(
+    data_dir: &Path,
+    run: &str,
+    dir: store::RunDir,
+    file: RunFile,
+    io: RunnerIo,
+) -> Result<RunEnd, RunnerError> {
+    let hash = ownership::claims_of(data_dir, run)
+        .await?
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| format!("run-{run}"));
+    // Never given to git: `stop_unobserved` takes no snapshot.
+    let repo = snapshot::Repo {
+        top: file.top.clone(),
+        cwd_rel: PathBuf::new(),
+        git_dir: PathBuf::new(),
+    };
+    let driver = Driver::open(data_dir, run, dir, file, repo, &hash, io).await?;
+    Box::pin(driver.stop_unobserved()).await
 }
 
 /// Stops run `run`: `resume` with [`Decision::Stop`]. Refused while a
@@ -418,6 +562,35 @@ impl Driver {
                 return Ok(end);
             }
         }
+    }
+
+    /// Stops the run on its processes alone, with no snapshot of the work
+    /// tree: [`stop_unchecked`]'s stop. An ended run is left as it ended.
+    async fn stop_unobserved(mut self) -> Result<RunEnd, RunnerError> {
+        self.emit(FleetEvent::RunStarted {
+            run: self.id.clone(),
+        })
+        .await;
+        let view = self.load().await?;
+        if ended(&view.state).is_some() {
+            return Err(RunnerError::Refused(format!(
+                "run {} has ended; it takes no decision",
+                self.id
+            )));
+        }
+        let processes = self.leftovers(&view).await.map_err(|error| {
+            RunnerError::Refused(format!(
+                "run {} cannot be stopped: cannot check its processes: {error}",
+                self.id
+            ))
+        })?;
+        let obs = Observation {
+            live_tree: String::new(),
+            go_created: false,
+            processes,
+            commands: std::collections::BTreeMap::new(),
+        };
+        self.stop_run(&view, &obs).await
     }
 
     /// Acts on what [`recover`] says comes next.

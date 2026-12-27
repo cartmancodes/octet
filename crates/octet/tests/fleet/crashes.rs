@@ -571,3 +571,150 @@ fn a_crash_after_the_handoff_of_an_edit_runs_the_evidence() {
 fn a_crash_after_the_handoff_of_no_edit_runs_the_evidence() {
     killed_after_the_handoff("octet-fleet-handoff-after-none", false);
 }
+
+// ---- stop on a record its binding does not vouch for --------------------
+
+/// A `PATH` whose `git` logs its working directory and arguments to the file
+/// returned, then runs the real `git`.
+fn logging_git(bench: &Bench) -> (std::ffi::OsString, std::path::PathBuf) {
+    let real = std::process::Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    let real = String::from_utf8(real.stdout).unwrap().trim().to_owned();
+    let log = bench.side("git-calls.log");
+    let bin = bench.side("logging-git-bin");
+    octet_testkit::write_script(
+        &bin,
+        "git",
+        &format!(
+            "printf '%s\\t%s\\n' \"$PWD\" \"$*\" >> '{}'\nexec '{real}' \"$@\"",
+            log.display()
+        ),
+    );
+    let path = std::env::join_paths(
+        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    (path, log)
+}
+
+/// The run's binding record.
+fn binding_of(bench: &Bench) -> std::path::PathBuf {
+    bench
+        .data
+        .join("fleet")
+        .join("trusted")
+        .join("runs")
+        .join(format!("{}.json", bench.run_id()))
+}
+
+/// `stop` on a run whose `run.json` its binding record vouches for prints
+/// the discard command for that work tree and base tree, as it always did;
+/// on one with no binding record (a run an older Octet started) it still
+/// stops the run and releases its claim, but suggests no command built from
+/// the record.
+#[test]
+fn a_stop_suggests_a_discard_command_only_for_a_record_its_binding_vouches_for() {
+    let (bench, _) = interrupted_tester("octet-fleet-stop-bound");
+    let run = bench.run_id();
+    let file: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(bench.run_dir().join("run.json")).unwrap()).unwrap();
+    let stopped = bench.stop_run(&run).finish();
+    stopped.expect_code(0);
+    assert!(
+        stopped.stdout.contains("read-tree --reset -u")
+            && stopped.stdout.contains(file["base_tree"].as_str().unwrap()),
+        "{}",
+        stopped.stdout
+    );
+    assert!(matches!(bench.records().last(), Some(Record::Stopped)));
+    assert!(bench.listed_runs().is_empty(), "{:?}", bench.listed_runs());
+
+    let (bench, _) = interrupted_tester("octet-fleet-stop-unbound");
+    let run = bench.run_id();
+    assert!(
+        bench.listed_runs().contains(&run),
+        "{:?}",
+        bench.listed_runs()
+    );
+    std::fs::remove_file(binding_of(&bench)).unwrap();
+    let stopped = bench.stop_run(&run).finish();
+    stopped.expect_code(0);
+    assert!(!stopped.stdout.contains("read-tree"), "{}", stopped.stdout);
+    assert!(
+        stopped.stdout.contains("could not be checked"),
+        "{}",
+        stopped.stdout
+    );
+    assert!(matches!(bench.records().last(), Some(Record::Stopped)));
+    assert!(bench.listed_runs().is_empty(), "{:?}", bench.listed_runs());
+}
+
+/// `stop` on a `run.json` edited to name another repository as its work
+/// tree and git's empty tree as its base still stops the run and releases
+/// its claim, in text and in JSON output; but it prints no discard command
+/// (which would empty the other repository) and runs no git there.
+#[test]
+fn a_stop_on_an_edited_record_runs_no_git_in_its_top_and_suggests_nothing() {
+    for json in [false, true] {
+        let (bench, _) = interrupted_tester("octet-fleet-stop-edited");
+        let run = bench.run_id();
+        assert!(
+            bench.listed_runs().contains(&run),
+            "{:?}",
+            bench.listed_runs()
+        );
+        let other = bench.side("other-repo");
+        std::fs::create_dir_all(&other).unwrap();
+        crate::common::git(&other, &["init", "--quiet"]);
+        std::fs::write(other.join("kept.txt"), "kept\n").unwrap();
+        crate::common::git(&other, &["add", "-A"]);
+        crate::common::git(&other, &["commit", "--quiet", "-m", "other"]);
+        std::fs::write(other.join("untracked.txt"), "untracked\n").unwrap();
+        let status = crate::common::git(&other, &["status", "--porcelain"]);
+        let path = bench.run_dir().join("run.json");
+        let mut file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        file["top"] = json!(other);
+        file["base_tree"] = json!("4b825dc642cb6eb9a060e54bf8d69288fbee4904");
+        std::fs::write(&path, serde_json::to_vec_pretty(&file).unwrap()).unwrap();
+        let (git_path, calls) = logging_git(&bench);
+        let words: Vec<&str> = if json {
+            vec!["resume", &run, "--decision", "stop", "--output", "json"]
+        } else {
+            vec!["stop", &run]
+        };
+        let args: Vec<&std::ffi::OsStr> = words.iter().map(std::ffi::OsStr::new).collect();
+        let stopped = bench
+            .octet(&args, &[("PATH", git_path.as_os_str())])
+            .finish();
+        stopped.expect_code(0);
+        for text in [&stopped.stdout, &stopped.stderr] {
+            assert!(!text.contains("read-tree"), "json {json}: {text}");
+        }
+        assert!(
+            stopped.stdout.contains("could not be checked"),
+            "json {json}: {}",
+            stopped.stdout
+        );
+        assert!(matches!(bench.records().last(), Some(Record::Stopped)));
+        assert!(bench.listed_runs().is_empty(), "{:?}", bench.listed_runs());
+        let other_real = std::fs::canonicalize(&other).unwrap();
+        let calls = std::fs::read_to_string(&calls).unwrap_or_default();
+        for name in [
+            other.display().to_string(),
+            other_real.display().to_string(),
+        ] {
+            assert!(
+                !calls.contains(&name),
+                "json {json}: git ran in the other repository:\n{calls}"
+            );
+        }
+        assert_eq!(
+            crate::common::git(&other, &["status", "--porcelain"]),
+            status
+        );
+        assert!(other.join("kept.txt").exists() && other.join("untracked.txt").exists());
+    }
+}

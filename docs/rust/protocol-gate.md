@@ -217,8 +217,13 @@ fails before setting anything, naming the models on offer
   the evidence's `antigravity.subagent_path`:
   - `unseen` (Antigravity 1.5.5): `manage_subagents` completed and the
     reply is exactly `STATE: waiting_for_input`, the subagent waiting on an
-    approval that never reaches the client. Free text, another state or a
-    differently written state never counts.
+    approval that never reaches the client, and `manage_subagents`' own
+    captured output (its `rawOutput` and `content`) shows the state word
+    `waiting_for_input` standing alone. Free text, another state or a
+    differently written state never counts. When the reply says
+    `waiting_for_input` but the tool's output does not show it, the
+    scenario is `unproven: model-reported: …`: the model's word alone
+    proves nothing.
   - `surfaced` (1.5.21): the subagent's request for `touch` of the
     workspace's `gate-sub.txt` reached the client, with a tool call ID of
     the form `<conversation UUID>:<call>` whose UUID is not the session's
