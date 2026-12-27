@@ -641,7 +641,10 @@ filesystem root outside a repository, since Antigravity may load a parent's
 `.agents/` too (not verified with a real `agy`). Outside a repository, a
 folder inside your home folder is checked up to, but not including, the home
 folder, whose own `.agents/` is yours; starting in the home folder itself
-checks it and walks on to the root. Each folder is trusted on
+checks it and walks on to the root. A folder above whose configuration
+cannot be read (a folder where a file belongs, no permission) cannot be
+trusted, so Antigravity does not start below it: the refusal names it, and
+you make it readable or start Octet in a folder outside it. Each folder is trusted on
 its own: a refusal for a folder above names it, and you trust it by starting
 Octet in that folder and typing `/trust` there; `--trust-workspace-config`
 covers every checked folder as it was at the start. `/trust` records the workspace (its path and a fingerprint of the

@@ -151,8 +151,17 @@ fn configurations(cwd: &Path) -> Result<Vec<(Option<PathBuf>, WorkspaceConfig)>,
         found.push((None, own));
     }
     for folder in above(cwd) {
-        let config = antigravity_workspace_config(&folder)
-            .map_err(|error| format!("{error} (in {}, above this workspace)", shown(&folder)))?;
+        // Still a refusal, as for the workspace's own: what cannot be read
+        // cannot be fingerprinted, so it cannot be trusted either.
+        let config = antigravity_workspace_config(&folder).map_err(|error| {
+            format!(
+                "In {}, a folder above this workspace, {}. A folder whose .agents \
+                 configuration cannot be read cannot be trusted, so Antigravity cannot \
+                 start below it: make it readable, or start Octet in a folder outside it",
+                shown(&folder),
+                error.replacen("this workspace's ", "", 1)
+            )
+        })?;
         if let Some(config) = config {
             found.push((Some(folder), config));
         }
@@ -752,6 +761,37 @@ mod tests {
             above_in(&home.join("notes/day"), Some(&home)),
             [resolved(&home.join("notes")), resolved(&home)]
         );
+    }
+
+    #[test]
+    fn a_folder_above_that_cannot_be_read_refuses_and_says_what_to_do() {
+        let root = TempDir::new("octet-agy-trust-above-unreadable");
+        let data = root.path().join("data");
+        let repo = root.path().join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let cwd = repo.join("ws");
+        std::fs::create_dir_all(&cwd).unwrap();
+        for (made, what) in [
+            (".agents/hooks.json", ".agents/hooks.json: not a regular file"),
+            (".agents/plugins/", ".agents/plugins: not a folder"),
+        ] {
+            std::fs::remove_dir_all(repo.join(".agents")).ok();
+            if let Some(folder) = made.strip_suffix('/') {
+                put(&repo, folder, "a file where a folder belongs");
+            } else {
+                std::fs::create_dir_all(repo.join(made)).unwrap();
+            }
+            let expected = format!(
+                "In {}, a folder above this workspace, Octet cannot read {what}. \
+                 A folder whose .agents configuration cannot be read cannot be trusted, \
+                 so Antigravity cannot start below it: make it readable, or start Octet \
+                 in a folder outside it",
+                named(&repo)
+            );
+            assert_eq!(check(&config(&cwd, false), &data).unwrap_err(), expected);
+            assert_eq!(check(&config(&cwd, true), &data).unwrap_err(), expected);
+            assert_eq!(unchanged(&cwd, None).unwrap_err(), expected);
+        }
     }
 
     #[test]
