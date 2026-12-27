@@ -40,7 +40,10 @@ unaffected.
 ## The proxy
 
 The relay serves plain HTTP and WebSockets on `PORT` (8080 by default) on every interface, and
-expects the platform's proxy to terminate TLS for it. Set up the proxy so that:
+expects the platform's proxy to terminate TLS for it. `OCTET_RELAY_HOST` names the one address to
+listen on instead: `127.0.0.1` for a relay behind a proxy on the same machine, so the port is
+reachable only through it. It must be an IP address; anything else stops the relay at start-up.
+In a container leave it unset, or the published port cannot reach the relay. Set up the proxy so that:
 
 - **It does not log request paths.** Paths hold channel ids (`/v1/hub/<channel>`,
   `/v1/phone/<channel>`). Turn the proxy's request logging off, or strip the path from it.
@@ -95,7 +98,8 @@ docker run -d --name octet-relay --restart unless-stopped -p 127.0.0.1:8080:8080
 ```
 
 The image runs the one binary as a non-root user (uid 10001). `PORT` changes the port inside the
-container. The binary stops on `SIGTERM`, which drops every connection.
+container (and `OCTET_RELAY_HOST` the address, which in a container stays unset: see
+[The proxy](#the-proxy)). The binary stops on `SIGTERM`, which drops every connection.
 
 Check it from a machine outside the platform:
 
