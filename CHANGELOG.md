@@ -951,11 +951,16 @@ Claude Code and Codex CLIs.
   store. A driver made not required also loses a `required` of your global
   config, so a failing program of yours for it lets a snapshot or a phone
   read go on with the unfiltered content.
-- No hook runs under the git commands of fleet's snapshots, in the work
-  tree or a reviewer's clone: they run with `core.hooksPath` set to
-  `/dev/null`. A repository whose own git config sets a `hook.*` key fails
-  the snapshot, with a message that names the key and says to move it to
-  your global git config.
+- Fleet's snapshots run no hook from the repository's hooks folder or from a
+  folder `core.hooksPath` names, in the work tree or a reviewer's clone:
+  their git commands run with `core.hooksPath` set to `/dev/null`. A
+  repository whose own git config sets a `hook.*` key fails the snapshot,
+  and `octet fleet stop` of a run there, with a message that names the key
+  (not its value) and says: if you did not set it, remove it
+  (`git config --local --unset-all <key>` in that repository); a hook of
+  your own belongs in your global git config. A `hook.*` key in your own
+  global config is yours and is left alone: a git that supports hooks
+  defined in config runs it.
 - A fleet workflow's `max_rounds` is at most 50 and `transient_retries` at
   most 20, and `--rounds` above 50 is refused.
 - Fleet writes each prompt file new inside a reviewer's clone or an
