@@ -500,13 +500,14 @@ since), removes untracked files that are not in that snapshot (ignored files are
 the index unstaged. Octet never runs it for you. `stop` is refused (exit 3) while a verified
 process of the run is alive or an unverified one has not been released.
 
-`stop` always stops the run, even when its `run.json` is damaged or was edited, but it trusts the
-record only as far as the run's binding record vouches for it. When the binding record is missing
-(a run an older Octet started), differs, or cannot be read, the run is still stopped and every
-claim on a work tree released (found from the ownership records that list the run; one whose work
-tree another run holds is dropped by that run), but no git runs in the work tree
-the record names, the tree is not snapshotted, and no discard command is printed: one line says
-that the record could not be checked, so Octet suggests no command built from it.
+Apart from that refusal, `stop` stops the run even when its `run.json` is damaged or was edited,
+but it trusts the record only as far as the run's binding record vouches for it. When the binding
+record is missing (a run an older Octet started), differs, or cannot be read, the run is still
+stopped and its claims on work trees released (found from the ownership records that list the
+run; one whose work tree another run holds is left, and dropped when a run next starts or resumes
+there), but no git runs in the work tree the record names, the tree is not snapshotted, and no
+discard command is printed: one line says that the record could not be checked, so Octet suggests
+no command built from it.
 
 ## Failures and retries
 
@@ -611,19 +612,20 @@ K is the candidate the step is given.
 Each snapshot is kept alive by a ref, `refs/octet-fleet/<run>/<seq>`.
 
 > **Octet's git switches off the repository's own filter drivers.** A snapshot hashes new and
-> changed files, which would run any clean filter `.gitattributes` or `.git/info/attributes`
-> names, and an agent that can write `.git/config` could define one. So every git command the
-> snapshots make (in the work tree and in a reviewer's clone) switches off each filter driver
-> defined in the repository's own config (the `local` and `worktree` scopes, and the files they
-> include): `-c filter.<name>.clean= -c filter.<name>.smudge= -c filter.<name>.process=
+> changed files, which would run any clean filter `.gitattributes` or `.git/info/attributes` names,
+> and an agent that can write `.git/config` could define one. So every git command the snapshots
+> make (in the work tree and in a reviewer's clone) switches off each filter driver defined in the
+> repository's own config (the `local` and `worktree` scopes, and the files they include):
+> `-c filter.<name>.clean= -c filter.<name>.smudge= -c filter.<name>.process=
 > -c filter.<name>.required=false`. A driver the repository's config only marks `required` gets
 > `-c filter.<name>.required=false` alone, so the repository cannot make a snapshot fail with it.
-> Drivers from your global and system config keep working
-> (Git LFS, say). Each driver is named by the exact bytes git lists, so a name that is not
-> valid UTF-8 is switched off too. A driver whose name holds `=` or a line break cannot be named
-> exactly that way, so a repository that defines one is refused; so is one whose config cannot
-> be listed. The octet hub switches drivers off for the phone's reads by the same rule. The config is listed just before each git command, not at it: a process a step left
-> running could add a driver between the listing and the command, and that one would run.
+> Drivers from your global and system config keep working (Git LFS, say). Each driver is named by
+> the exact bytes git lists, so a name that is not valid UTF-8 is switched off too. A driver whose
+> name holds `=` or a line break cannot be named exactly that way, so a repository that defines one
+> is refused; so is one whose config cannot be listed. The octet hub switches drivers off for the
+> phone's reads by the same rule. The config is listed just before each git command, not at it: a
+> process a step left running could add a driver between the listing and the command, and that one
+> would run.
 
 > **sparse checkouts are refused** at validation (`core.sparseCheckout` set, or any index entry
 > with `skip-worktree`): clearing the flag would record the absent files as deleted, and keeping

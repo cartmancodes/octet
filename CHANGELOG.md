@@ -790,8 +790,8 @@ Claude Code and Codex CLIs.
 
 ### Security
 
-- Approvals show everything that will run. In the approval dialog, the
-  pairing question, `--print`'s denial warning and fleet's trust prompt,
+- Approvals show every character of what will run. In the approval dialog,
+  the pairing question, `--print`'s denial warning and fleet's trust prompt,
   control, C1, escape, bidirectional, zero-width, tag and line-separator
   characters, and every other default-ignorable or invisible format
   character, show as escaped tokens such as `\u{9d}`; a tab in a command
@@ -905,16 +905,20 @@ Claude Code and Codex CLIs.
   records), no longer hashes to what was trusted, or was never trusted in
   this data folder. Paused runs started by an older Octet cannot be resumed:
   stop them and start again.
-- `octet fleet stop` always stops the run. When its `run.json` cannot be
-  checked against its binding record (missing, different or unreadable), it
-  still stops the run and releases every claim the run holds on a work
-  tree, but runs no git in the work tree the record names and prints no
-  discard command.
+- `octet fleet stop` now stops a run even when its `run.json` cannot be
+  checked against its binding record (missing, different or unreadable):
+  it releases the run's claims on work trees (one on a work tree another
+  run holds is dropped when a run next starts or resumes there), runs no
+  git in the work tree the record names and prints no discard command. As
+  before, `stop` is refused while a process of the run is alive or has not
+  been released.
 - Fleet's snapshots switch off the filter drivers that the repository's own
   git config defines (local, worktree, included), naming each by the exact
   bytes git lists, so a name that is not UTF-8 is switched off too. A
   repository filter name that cannot be named exactly (one holding `=` or a
-  line break) fails the snapshot rather than running.
+  line break) fails the snapshot rather than running. A driver the
+  repository only marks `required` is made not required, in the snapshots
+  and in the phone's reads.
 - A fleet workflow's `max_rounds` is at most 50 and `transient_retries` at
   most 20, and `--rounds` above 50 is refused.
 - Fleet writes each prompt file new inside a reviewer's clone or an
