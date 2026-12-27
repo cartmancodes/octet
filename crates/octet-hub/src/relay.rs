@@ -20,7 +20,10 @@
 //! 64 connections in all, 32 not yet past their first frame, counting those still dialling or in
 //! the handshake; with no seat free the `connect` is ignored. At most [`CONNECTS_PER_MINUTE`] are
 //! acted on in any minute, and an id that is malformed or was acted on in the last minute is
-//! ignored, so a hostile relay can make the hub dial only so much. One deadline,
+//! ignored, so a hostile relay can make the hub dial only so much. That budget protects the Mac,
+//! not its phones: it is one for every `connect`, a failed handshake's included, so whoever
+//! spends it (anyone who knows the channel id, through an honest relay) keeps the paired phones
+//! out for the rest of the minute too. One deadline,
 //! [`FIRST_FRAME_WITHIN`] from the `connect`, covers the dial, the handshake and the first
 //! accepted frame (the hub loop enforces the last part). The relay's WebSocket messages are
 //! capped at [`MAX_NOISE`], the largest Noise message, since tungstenite holds a whole message

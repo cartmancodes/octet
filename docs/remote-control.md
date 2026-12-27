@@ -720,13 +720,20 @@ It then creates no socket and no file, and the hub and the phone never see it.
   sees](#what-the-relay-sees) lists. It can cut a connection, or drop or delay messages,
   and that is all. If the relay is down, no phone can connect; the desk is unaffected.
 - **Anyone on the internet who learns your channel id** can send bytes to the hub's
-  handshake. The hub does not trust the relay's limits: it takes a place in its own room
-  before it dials (64 connections in all, 32 of them not yet authenticated), ignores a
-  relay `connect` when none is free, takes at most 120 a minute, and ignores a connection
-  id that is malformed or already seen. A phone waiting for your answer to a pairing counts
-  as one unauthenticated connection. Such a person can also fill a channel's 16 places at
-  the relay for 10 seconds at a time, keeping its phones out; the relay's per-address limit
-  is the only brake on that.
+  handshake. The channel id is not a secret: it is in every pairing link and QR code
+  ever shown (spent and expired ones too), in every push's data, and in `octet://approve`
+  links, and it changes only with a new `hub.key`. The hub does not trust the relay's
+  limits: it takes a place in its own room before it dials (64 connections in all, 32 of
+  them not yet authenticated), ignores a relay `connect` when none is free, takes at most
+  120 a minute, and ignores a connection id that is malformed or already seen. A phone
+  waiting for your answer to a pairing counts as one unauthenticated connection. These caps
+  protect the Mac (how much work strangers can make it do), not your access to it: the 120
+  a minute is one budget for every `connect`, yours included, and a handshake that fails
+  still counts. So such a person can keep every phone out, paired or pairing, by sending
+  about 120 junk connects a minute (from 4 addresses, at the relay's 30 a minute each),
+  for as long as they keep it up; nothing is read or changed, and the desk is unaffected.
+  They can also fill a channel's 16 places at the relay for 10 seconds at a time, with the
+  same effect; the relay's per-address limit is the only brake on either.
 - **A photographed or copied pairing link** works once, expires in 10 minutes, and still
   needs your yes at the Mac. Whoever uses it first is the one the Mac holds: the Mac shows
   a code, and your own phone shows no code, so you answer no ([The confirmation
