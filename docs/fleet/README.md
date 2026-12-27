@@ -366,9 +366,11 @@ run started by an older Octet has no binding record and cannot be resumed: start
 (`stop`, which launches nothing, needs neither record; see [Stopping](#pauses-and-decisions) for
 what it trusts.) Tree and commit IDs read back from the
 run's records reach git only as full object IDs, after `--end-of-options`; a vendor session ID
-read back from the log reaches the vendor (`--resume <id>`) only when it looks like one (letters,
-digits, `-`, `_`, `.` and `:`, starting with a letter or digit), else the step fails on this
-machine before anything is launched. Wherever `cwd_rel` is joined to a
+read back from the log reaches the vendor only in a form safe where it goes: on Claude's command
+line (`--resume <id>`) only letters, digits, `-`, `_`, `.` and `:`, starting with a letter or
+digit; inside Codex's, opencode's and Antigravity's resume requests any ID of at most 200
+characters with no control character. Otherwise the step fails on this machine before anything
+is launched. Wherever `cwd_rel` is joined to a
 folder, it is checked again.
 
 What this binds, and what it cannot: the binding and trust records keep a `run.json` edited on

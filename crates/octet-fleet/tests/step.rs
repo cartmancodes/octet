@@ -493,23 +493,33 @@ async fn a_relative_binary_is_a_config_error() {
     assert!(!bench.attempt_dir().join("go").exists());
 }
 
-/// A vendor session ID read back from the run's log reaches the vendor's
-/// command line (`--resume <id>`) only when it looks like a session ID:
-/// never one that a CLI would take for an option, nor one with spaces,
-/// line breaks or other punctuation. Such a turn fails locally before the
-/// gate is written, so nothing runs.
+/// A vendor session ID read back from the run's log reaches the vendor only
+/// in a form that is safe where it goes. Claude takes it on its command line
+/// (`--resume <id>`), so there it must look like a session ID: never one a
+/// CLI would take for an option, nor one with spaces, line breaks or other
+/// punctuation. Codex takes it inside a request, so there only an empty ID,
+/// a control character or an over-long ID is refused. Such a turn fails
+/// locally before the gate is written, so nothing runs.
 #[tokio::test]
 async fn a_recorded_session_that_is_no_session_id_never_reaches_the_vendor() {
-    for engine in ["claude", "codex"] {
-        for id in [
-            "--dangerously-skip-permissions",
-            "-p",
-            "a b",
-            "a\nb",
-            "abc;rm",
-            "",
-            &"a".repeat(300),
-        ] {
+    let long = "a".repeat(300);
+    let cases: [(&str, &[&str]); 2] = [
+        (
+            "claude",
+            &[
+                "--dangerously-skip-permissions",
+                "-p",
+                "a b",
+                "a\nb",
+                "abc;rm",
+                "",
+                &long,
+            ],
+        ),
+        ("codex", &["", "a\nb", "a\u{7}b", "a\u{1b}[2J", &long]),
+    ];
+    for (engine, ids) in cases {
+        for &id in ids {
             let (bench, mut log) = Bench::new(&json!({"work#1": {"reply": "ok"}})).await;
             let step = bench.step(engine, Kind::Document);
             let mut dispatch = dispatch();
