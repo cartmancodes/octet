@@ -304,7 +304,8 @@ pub(crate) async fn run(
     let mut backoff = Backoff::default();
     // Whether the last dial failed too: a run of failures is logged once.
     let mut failing = false;
-    // Whether the relay refused the last dial for its per-address limit.
+    // Whether the relay refused the last dial for its per-address limit; forgotten when the
+    // link goes unwanted.
     let mut limited = false;
     let connecting = |limited: bool| {
         if limited {
@@ -325,7 +326,9 @@ pub(crate) async fn run(
                 if unwanted.is_err() {
                     return;
                 }
+                // The next dial, when the link is wanted again, starts afresh.
                 backoff.reset();
+                limited = false;
                 continue;
             }
         };
@@ -363,6 +366,7 @@ pub(crate) async fn run(
                     return;
                 }
                 backoff.reset();
+                limited = false;
             }
         }
     }
@@ -571,6 +575,96 @@ mod tests {
         }
         // The control socket's status names it as it names any dialling.
         assert_eq!(RelayState::Limited.as_str(), "connecting");
+    }
+
+    /// A link the relay refused for its limit, then not wanted (while it waits to dial again,
+    /// or while its next dial is under way), then wanted again, is plain `Connecting` until a
+    /// relay answers: the old refusal is not reported for the new dial.
+    #[tokio::test]
+    async fn a_limit_is_forgotten_when_the_link_goes_unwanted() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        for during_dial in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("listener");
+            let addr = listener.local_addr().expect("address");
+            let refuse = Arc::new(AtomicBool::new(true));
+            let (holding, mut held_one) = mpsc::unbounded_channel();
+            let relay = {
+                let refuse = Arc::clone(&refuse);
+                tokio::spawn(async move {
+                    let mut held = Vec::new();
+                    loop {
+                        let Ok((mut socket, _)) = listener.accept().await else {
+                            return;
+                        };
+                        if refuse.load(Ordering::SeqCst) {
+                            // Read the upgrade request, then answer the limit's 429.
+                            let mut request = Vec::new();
+                            let mut chunk = [0; 1024];
+                            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                                match socket.read(&mut chunk).await {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(n) => request.extend_from_slice(&chunk[..n]),
+                                }
+                            }
+                            let _ = socket
+                                .write_all(
+                                    b"HTTP/1.1 429 Too Many Requests\r\n\
+                                      content-length: 0\r\n\r\n",
+                                )
+                                .await;
+                        } else {
+                            // Not answered: the dial waits.
+                            held.push(socket);
+                            let _ = holding.send(());
+                        }
+                    }
+                })
+            };
+            let dir = octet_testkit::TempDir::new("relay-limit-forgotten");
+            let (keys, _) = HubKeys::load_or_create(dir.path()).await.expect("keys");
+            let (want, wanted) = watch::channel(true);
+            let (state, mut seen) = watch::channel(RelayState::Off);
+            let (arrivals, _arriving) = mpsc::channel(1);
+            let link = tokio::spawn(run(
+                format!("ws://{addr}"),
+                Arc::new(keys),
+                wanted,
+                Arc::new(Room::default()),
+                arrivals,
+                state,
+                Arc::new(|_: &str| {}),
+            ));
+            let within = Duration::from_secs(10);
+            timeout(within, seen.wait_for(|s| *s == RelayState::Limited))
+                .await
+                .expect("the relay's limit is reported")
+                .expect("state");
+            refuse.store(false, Ordering::SeqCst);
+            if during_dial {
+                // The next dial reaches the relay, which does not answer.
+                timeout(within, held_one.recv())
+                    .await
+                    .expect("the link dials again")
+                    .expect("held");
+            }
+            want.send_replace(false);
+            timeout(within, seen.wait_for(|s| *s == RelayState::Off))
+                .await
+                .expect("the link goes off")
+                .expect("state");
+            want.send_replace(true);
+            let now = *timeout(within, seen.wait_for(|s| *s != RelayState::Off))
+                .await
+                .expect("the link is wanted again")
+                .expect("state");
+            assert_eq!(now, RelayState::Connecting, "during_dial: {during_dial}");
+            link.abort();
+            relay.abort();
+        }
     }
 
     #[test]
