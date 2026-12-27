@@ -273,7 +273,14 @@ pub async fn resume(
         return Ok(end);
     }
     let stopping = decision == Some(Decision::Stop);
-    if stopping && store::check_binding(data_dir, run, &file).await? != store::Bound::Same {
+    // `stop` always stops: a binding record that cannot be read vouches for
+    // nothing, as the front end also takes it.
+    if stopping
+        && !matches!(
+            store::check_binding(data_dir, run, &file).await,
+            Ok(store::Bound::Same)
+        )
+    {
         return stop_unchecked(data_dir, run, dir, file, io).await;
     }
     check_trusted(data_dir, run, &file, stopping).await?;
@@ -399,13 +406,14 @@ async fn ended_already(dir: &store::RunDir, file: &RunFile) -> Result<Option<Run
 }
 
 /// Stops run `run`, whose `run.json` its binding record does not vouch for
-/// (there is none, or it differs): the run is stopped and its claim on a
-/// work tree released, but nothing read from the record reaches git. The
-/// claim is found from the ownership records that list the run
-/// ([`ownership::claims_of`]); with none, the lock is a name of the run's
-/// own that no work tree has. The work tree is not observed (a stop needs
-/// only the processes, found from the run's own folder), and no git runs in
-/// the record's `top`.
+/// (there is none, it differs, or it cannot be read): the run is stopped and
+/// its claims on work trees released, but nothing read from the record
+/// reaches git. The claims are found from the ownership records that list
+/// the run ([`ownership::claims_of`]): the stop runs under the first one's
+/// lock (with none, under a name of the run's own that no work tree has),
+/// then each other one is released under its own lock. The work tree is not
+/// observed (a stop needs only the processes, found from the run's own
+/// folder), and no git runs in the record's `top`.
 async fn stop_unchecked(
     data_dir: &Path,
     run: &str,
@@ -413,10 +421,10 @@ async fn stop_unchecked(
     file: RunFile,
     io: RunnerIo,
 ) -> Result<RunEnd, RunnerError> {
-    let hash = ownership::claims_of(data_dir, run)
-        .await?
-        .into_iter()
-        .next()
+    let claims = ownership::claims_of(data_dir, run).await?;
+    let hash = claims
+        .first()
+        .cloned()
         .unwrap_or_else(|| format!("run-{run}"));
     // Never given to git: `stop_unobserved` takes no snapshot.
     let repo = snapshot::Repo {
@@ -424,8 +432,32 @@ async fn stop_unchecked(
         cwd_rel: PathBuf::new(),
         git_dir: PathBuf::new(),
     };
-    let driver = Driver::open(data_dir, run, dir, file, repo, &hash, io).await?;
-    Box::pin(driver.stop_unobserved()).await
+    let driver = Driver::open(data_dir, run, dir.clone(), file, repo, &hash, io).await?;
+    let end = Box::pin(driver.stop_unobserved()).await?;
+    for other in claims.iter().skip(1) {
+        // The run has stopped: a claim left here (its work tree's lock is
+        // held by another run, or its record cannot be written) is dropped
+        // by the next run that admits itself to that work tree, as any
+        // stopped run's is.
+        let _ = disown_claim(data_dir, run, &dir, other).await;
+    }
+    Ok(end)
+}
+
+/// Removes run `run` from the ownership record of the work tree `hash`,
+/// under that work tree's lock.
+async fn disown_claim(
+    data_dir: &Path,
+    run: &str,
+    dir: &store::RunDir,
+    hash: &str,
+) -> Result<(), ownership::OwnershipError> {
+    let held = ownership::lock(data_dir, dir, hash).await?;
+    let mut record = ownership::load(data_dir, hash).await?;
+    if record.runs.remove(run).is_some() {
+        ownership::save(&held, data_dir, hash, &record).await?;
+    }
+    Ok(())
 }
 
 /// Stops run `run`: `resume` with [`Decision::Stop`]. Refused while a

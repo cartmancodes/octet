@@ -718,3 +718,83 @@ fn a_stop_on_an_edited_record_runs_no_git_in_its_top_and_suggests_nothing() {
         assert!(other.join("kept.txt").exists() && other.join("untracked.txt").exists());
     }
 }
+
+/// `stop` on a run whose binding record exists but cannot be read (it is a
+/// folder, or reading it is refused) still stops the run and releases its
+/// claim, as for a record the binding does not vouch for; it prints no
+/// discard command.
+#[test]
+fn a_stop_stops_the_run_when_its_binding_record_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt as _;
+    for case in ["folder", "unreadable"] {
+        let (bench, _) = interrupted_tester(&format!("octet-fleet-stop-binding-{case}"));
+        let run = bench.run_id();
+        assert!(
+            bench.listed_runs().contains(&run),
+            "{case}: {:?}",
+            bench.listed_runs()
+        );
+        let binding = binding_of(&bench);
+        if case == "folder" {
+            std::fs::remove_file(&binding).unwrap();
+            std::fs::create_dir(&binding).unwrap();
+        } else {
+            std::fs::set_permissions(&binding, std::fs::Permissions::from_mode(0o000)).unwrap();
+            if std::fs::read(&binding).is_ok() {
+                // Run as a user whom permissions do not stop: nothing to show.
+                continue;
+            }
+        }
+        let stopped = bench.stop_run(&run).finish();
+        stopped.expect_code(0);
+        assert!(
+            !stopped.stdout.contains("read-tree"),
+            "{case}: {}",
+            stopped.stdout
+        );
+        assert!(
+            stopped.stdout.contains("could not be checked"),
+            "{case}: {}",
+            stopped.stdout
+        );
+        assert!(
+            matches!(bench.records().last(), Some(Record::Stopped)),
+            "{case}"
+        );
+        assert!(
+            bench.listed_runs().is_empty(),
+            "{case}: {:?}",
+            bench.listed_runs()
+        );
+        if case == "unreadable" {
+            std::fs::set_permissions(&binding, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+}
+
+/// `stop` on a run whose record its binding does not vouch for releases
+/// every claim that lists the run, not just the first one found.
+#[test]
+fn an_unchecked_stop_releases_every_claim_that_lists_the_run() {
+    let (bench, _) = interrupted_tester("octet-fleet-stop-claims");
+    let run = bench.run_id();
+    let worktrees = bench.data.join("fleet").join("worktrees");
+    let listing: Vec<std::path::PathBuf> = std::fs::read_dir(&worktrees)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    assert_eq!(listing.len(), 1, "{listing:?}");
+    // A second work tree's record that lists the run too, sorted before the
+    // real one and after it.
+    for name in ["0".repeat(64), "f".repeat(64)] {
+        std::fs::copy(&listing[0], worktrees.join(format!("{name}.json"))).unwrap();
+    }
+    assert_eq!(bench.listed_runs(), vec![run.clone(); 3]);
+    std::fs::remove_file(binding_of(&bench)).unwrap();
+    let stopped = bench.stop_run(&run).finish();
+    stopped.expect_code(0);
+    assert!(matches!(bench.records().last(), Some(Record::Stopped)));
+    assert!(bench.listed_runs().is_empty(), "{:?}", bench.listed_runs());
+}

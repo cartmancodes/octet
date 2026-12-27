@@ -502,8 +502,9 @@ process of the run is alive or an unverified one has not been released.
 
 `stop` always stops the run, even when its `run.json` is damaged or was edited, but it trusts the
 record only as far as the run's binding record vouches for it. When the binding record is missing
-(a run an older Octet started) or differs, the run is still stopped and its claim on the work tree
-released (found from the ownership records that list the run), but no git runs in the work tree
+(a run an older Octet started), differs, or cannot be read, the run is still stopped and every
+claim on a work tree released (found from the ownership records that list the run; one whose work
+tree another run holds is dropped by that run), but no git runs in the work tree
 the record names, the tree is not snapshotted, and no discard command is printed: one line says
 that the record could not be checked, so Octet suggests no command built from it.
 
