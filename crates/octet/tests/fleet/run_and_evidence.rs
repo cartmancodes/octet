@@ -1186,12 +1186,18 @@ fn no_hook_runs_in_a_snapshot() {
 
 /// A hook the repository's own config defines with a `hook.*` key, which
 /// `core.hooksPath` does not switch off, stops the run before any step:
-/// the message names the key, says how to remove it, and never shows its
-/// value.
+/// the message names the key, never shows its value, and prints the command
+/// that removes it only for an ordinary key name; a name a shell could act
+/// on when pasted (`$(…)`, a backtick) is to be removed by hand instead.
 #[test]
 fn a_repository_hook_key_stops_the_run() {
     const VALUE: &str = "octet-hook-value-not-shown";
-    for key in ["hook.lint.command", "hook.Up.Per.event"] {
+    for (key, ordinary) in [
+        ("hook.lint.command", true),
+        ("hook.Up.Per.event", true),
+        ("hook.$(touch pwned).command", false),
+        ("hook.`touch pwned`.command", false),
+    ] {
         let bench = Bench::new("octet-fleet-repo-hook-key");
         git(&bench.work, &["config", key, VALUE]);
         let workflow = bench.workflow(&small(&["test -f feature.txt"], 1));
@@ -1199,12 +1205,15 @@ fn a_repository_hook_key_stops_the_run() {
         let ended = bench.run(&workflow, &[]).finish();
         assert_ne!(ended.code, Some(0), "{key}: {}", ended.stderr);
         // Git keeps a subsection's case (`Up.Per`) as written.
+        let removal = if ordinary {
+            format!("if you did not set it, remove it (git config --local --unset-all {key} in")
+        } else {
+            "if you did not set it, remove that key from the repository's .git/config by hand"
+                .to_owned()
+        };
         assert!(
             ended.stderr.contains(key)
-                && ended.stderr.contains("if you did not set it, remove it")
-                && ended
-                    .stderr
-                    .contains(&format!("git config --local --unset-all {key:?}"))
+                && ended.stderr.contains(&removal)
                 && ended
                     .stderr
                     .contains("a hook of your own belongs in your global git config")
@@ -1212,6 +1221,13 @@ fn a_repository_hook_key_stops_the_run() {
             "{key}: {}",
             ended.stderr
         );
+        if !ordinary {
+            assert!(
+                !ended.stderr.contains("git config --local --unset-all"),
+                "{key}: {}",
+                ended.stderr
+            );
+        }
         assert!(!ended.stderr.contains(VALUE), "{key}: {}", ended.stderr);
         assert!(bench.played().is_empty(), "{key}");
     }

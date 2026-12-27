@@ -665,7 +665,7 @@ fn a_repository_hook_key_refuses_stop_until_it_is_removed() {
     assert!(
         refused
             .stderr
-            .contains(&format!("git config --local --unset-all {key:?}")),
+            .contains(&format!("git config --local --unset-all {key} in")),
         "{}",
         refused.stderr
     );

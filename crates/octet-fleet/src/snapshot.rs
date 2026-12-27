@@ -121,16 +121,37 @@ pub enum SnapshotError {
     UnswitchableFilter(String),
     /// The repository's own config sets a `hook.*` key, which defines a hook
     /// that `core.hooksPath` does not switch off. The key, as git listed it;
-    /// its value is never shown.
-    #[error(
-        "the repository's git config sets {0:?}, which defines a hook git would run during \
-         Octet's snapshots; if you did not set it, remove it (git config --local --unset-all \
-         {0:?} in that repository); a hook of your own belongs in your global git config"
-    )]
+    /// its value is never shown. See [`repository_hook`] for the words.
+    #[error("{}", repository_hook(.0))]
     RepositoryHook(String),
     /// Git could not be run, or a file could not be copied.
     #[error("snapshot I/O: {0}")]
     Io(#[from] std::io::Error),
+}
+
+/// The refusal for a repository `hook.*` key. The command that removes it is
+/// printed only for a key of ASCII letters, digits, `.`, `-` and `_`, bare: a
+/// key can hold almost any character and comes from a config a step may have
+/// written, so any other key (one with `$(…)` or a backtick, which a shell
+/// acts on when the line is pasted) gets no command. It is named by the
+/// consent rule instead, every hidden character drawn as its token, and is to
+/// be removed from `.git/config` by hand.
+fn repository_hook(key: &str) -> String {
+    let ordinary = !key.is_empty()
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    let removal = if ordinary {
+        format!("remove it (git config --local --unset-all {key} in that repository)")
+    } else {
+        "remove that key from the repository's .git/config by hand".to_owned()
+    };
+    format!(
+        "the repository's git config sets \"{}\", which defines a hook git would run during \
+         Octet's snapshots; if you did not set it, {removal}; a hook of your own belongs in your \
+         global git config",
+        octet_core::text::visible(key)
+    )
 }
 
 /// Whether `id` is a full git object ID: 40 (SHA-1) or 64 (SHA-256)
@@ -737,6 +758,58 @@ mod tests {
     use octet_testkit::TempDir;
 
     use super::*;
+
+    /// The hook refusal prints a paste-ready command only for a key of ASCII letters, digits,
+    /// `.`, `-` and `_`, bare. Any other key, which a shell could act on when pasted, gets no
+    /// command: it is named by the consent rule (hidden characters as tokens, nothing dropped)
+    /// and to be removed from `.git/config` by hand.
+    #[test]
+    fn the_hook_refusal_prints_a_command_only_for_an_ordinary_key() {
+        let said = |key: &str| SnapshotError::RepositoryHook(key.to_owned()).to_string();
+        let plain = said("hook.lint.command");
+        assert!(
+            plain.contains("(git config --local --unset-all hook.lint.command in that repository)"),
+            "{plain}"
+        );
+        assert!(
+            plain.contains("if you did not set it, remove it"),
+            "{plain}"
+        );
+        assert!(
+            plain.ends_with("a hook of your own belongs in your global git config"),
+            "{plain}"
+        );
+        for (key, shown) in [
+            ("hook.$(touch x).command", "hook.$(touch x).command"),
+            ("hook.`touch x`.command", "hook.`touch x`.command"),
+            ("hook.a \"b.command", "hook.a \"b.command"),
+            ("hook.a\u{1b}[2Jb.command", "hook.a\\u{1b}[2Jb.command"),
+            ("hook.ab\u{202e}dmc.command", "hook.ab\\u{202e}dmc.command"),
+            ("hook.Up-Per_9.événement", "hook.Up-Per_9.événement"),
+        ] {
+            let message = said(key);
+            assert!(
+                !message.contains("git config --local --unset-all"),
+                "{message}"
+            );
+            assert!(message.contains(shown), "{key:?}: {message}");
+            assert!(
+                message.contains(
+                    "if you did not set it, remove that key from the repository's \
+                                  .git/config by hand"
+                ),
+                "{message}"
+            );
+            assert!(
+                message.ends_with("a hook of your own belongs in your global git config"),
+                "{message}"
+            );
+            assert!(
+                !message.chars().any(octet_core::text::hidden),
+                "{key:?}: {message:?}"
+            );
+        }
+    }
 
     /// Runs git in `dir` for a test, as a user would: no inherited `GIT_*`.
     fn sh(dir: &Path, args: &[&str]) -> String {
