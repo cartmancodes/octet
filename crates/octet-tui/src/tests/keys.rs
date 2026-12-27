@@ -1771,7 +1771,7 @@ async fn type_slowly(
     for c in text.chars() {
         key_action(app, vendor, key(KeyCode::Char(c))).await;
         drawn(app);
-        std::thread::sleep(gap);
+        crate::clock::advance(gap);
     }
 }
 #[tokio::test]
@@ -1791,7 +1791,7 @@ async fn typing_at_the_dialog_never_allows_it() {
         vendor.sent.borrow()
     );
     // With a pause of a second before a word that starts with "a".
-    std::thread::sleep(Duration::from_secs(1));
+    crate::clock::advance(Duration::from_secs(1));
     type_slowly(&mut app, &vendor, "again", gap).await;
     assert!(
         vendor.sent.borrow().is_empty(),
@@ -1816,14 +1816,14 @@ async fn typing_at_the_dialog_never_allows_it() {
             .join("\n")
     };
     assert!(text.contains("Allow needs A twice"), "{text}");
-    std::thread::sleep(quiet);
+    crate::clock::advance(quiet);
     key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
     assert!(
         vendor.sent.borrow().is_empty(),
         "one A after typing allowed"
     );
     assert!(app.status_line.contains("A again"), "{}", app.status_line);
-    std::thread::sleep(quiet);
+    crate::clock::advance(quiet);
     key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
     assert!(matches!(
         vendor.sent.borrow().as_slice(),
@@ -1837,7 +1837,7 @@ async fn every_key_at_the_dialog_restarts_its_quiet_period() {
     let vendor = RecordingVendor::default();
     app.event(crate::test_support::approval(7, "rm -rf build"));
     drawn(&mut app);
-    std::thread::sleep(quiet);
+    crate::clock::advance(quiet);
     // A scroll key is not typing, but the keyboard was not quiet: the answer right after waits.
     key_action(&mut app, &vendor, key(KeyCode::PageDown)).await;
     key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
@@ -1846,7 +1846,7 @@ async fn every_key_at_the_dialog_restarts_its_quiet_period() {
         "allowed straight after a key"
     );
     // So does a refused answer key; after a quiet moment, with no stray typing, one A allows.
-    std::thread::sleep(quiet);
+    crate::clock::advance(quiet);
     key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
     assert!(matches!(
         vendor.sent.borrow().as_slice(),
@@ -1862,19 +1862,19 @@ async fn after_stray_typing_deny_is_one_key_and_allow_two_in_a_row() {
     // A key that reaches the dialog before it is first drawn is typing too.
     key_action(&mut app, &vendor, key(KeyCode::Char('x'))).await;
     drawn(&mut app);
-    std::thread::sleep(quiet);
+    crate::clock::advance(quiet);
     key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
-    std::thread::sleep(quiet);
+    crate::clock::advance(quiet);
     // Another key between the two As starts over.
     key_action(&mut app, &vendor, key(KeyCode::PageUp)).await;
-    std::thread::sleep(quiet);
+    crate::clock::advance(quiet);
     key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
     assert!(
         vendor.sent.borrow().is_empty(),
         "{:?}",
         vendor.sent.borrow()
     );
-    std::thread::sleep(quiet);
+    crate::clock::advance(quiet);
     key_action(&mut app, &vendor, key(KeyCode::Char('d'))).await;
     assert!(matches!(
         vendor.sent.borrow().as_slice(),

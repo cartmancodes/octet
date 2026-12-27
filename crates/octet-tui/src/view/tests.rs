@@ -1171,13 +1171,13 @@ async fn an_approval_hidden_behind_help_is_armed_only_once_seen() {
     // Help covers the dialog while the approval arrives and waits.
     app.overlay.help = true;
     screen(100, 30, &mut app);
-    std::thread::sleep(crate::app::APPROVAL_ARM);
+    crate::clock::advance(crate::app::APPROVAL_ARM);
     app.overlay.help = false;
     // Help just closed: the dialog is first seen now, so it is not armed.
     screen(100, 30, &mut app);
     assert!(!app.overlay.approval_armed(), "armed before it was seen");
     // Seen long enough, it arms.
-    std::thread::sleep(crate::app::APPROVAL_ARM);
+    crate::clock::advance(crate::app::APPROVAL_ARM);
     assert!(app.overlay.approval_armed());
     // The palette cannot cover it (Ctrl+P goes to the dialog), but a key at the dialog restarts
     // its quiet period.
@@ -1190,7 +1190,7 @@ async fn an_approval_hidden_behind_help_is_armed_only_once_seen() {
     assert!(!app.overlay.palette);
     screen(100, 30, &mut app);
     assert!(!app.overlay.approval_armed(), "armed straight after a key");
-    std::thread::sleep(crate::app::APPROVAL_ARM);
+    crate::clock::advance(crate::app::APPROVAL_ARM);
     screen(100, 30, &mut app);
     assert!(app.overlay.approval_armed(), "the dialog was never covered");
     // Covered by help again and shown again, it waits anew.

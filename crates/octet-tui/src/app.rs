@@ -392,7 +392,7 @@ pub(crate) struct Guard {
 impl Guard {
     /// The dialog was drawn: the quiet period runs from now, unless it was already on screen.
     pub(crate) fn drawn(&mut self) {
-        self.quiet_from.get_or_insert_with(std::time::Instant::now);
+        self.quiet_from.get_or_insert_with(crate::clock::now);
     }
     /// Something covers the dialog: it must be seen again before a key answers it.
     pub(crate) fn hidden(&mut self) {
@@ -401,8 +401,9 @@ impl Guard {
     }
     /// The dialog is on screen and the keyboard has been quiet for [`APPROVAL_ARM`].
     pub(crate) fn armed(&self) -> bool {
-        self.quiet_from
-            .is_some_and(|quiet| quiet.elapsed() >= APPROVAL_ARM)
+        self.quiet_from.is_some_and(|quiet| {
+            crate::clock::now().saturating_duration_since(quiet) >= APPROVAL_ARM
+        })
     }
     /// Typing reached the dialog: Allow needs its key twice.
     pub(crate) fn typed_into(&self) -> bool {
@@ -413,7 +414,7 @@ impl Guard {
         let armed = self.armed();
         let primed = std::mem::take(&mut self.primed);
         if self.quiet_from.is_some() {
-            self.quiet_from = Some(std::time::Instant::now());
+            self.quiet_from = Some(crate::clock::now());
         }
         match press {
             Press::Stray => {
@@ -434,7 +435,7 @@ impl Guard {
     /// long with no key.
     #[cfg(test)]
     pub(crate) fn age(&mut self) {
-        self.quiet_from = std::time::Instant::now().checked_sub(APPROVAL_ARM);
+        self.quiet_from = crate::clock::now().checked_sub(APPROVAL_ARM);
     }
 }
 impl Overlays {

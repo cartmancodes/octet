@@ -512,17 +512,17 @@ mod remote_control {
         open(&mut app, &hub).await;
         told(&mut app).await;
         screen(&mut app);
-        std::thread::sleep(quiet);
+        crate::clock::advance(quiet);
         // A key straight after typing does not answer.
         press(&mut app, KeyCode::Char('m')).await;
         press(&mut app, KeyCode::Char('y')).await;
         assert_eq!(asking(&app).as_deref(), Some(ASKS));
         // Typed into, Yes needs Y twice in a row, each after a quiet moment.
         assert!(screen(&mut app).contains("Yes needs Y twice"));
-        std::thread::sleep(quiet);
+        crate::clock::advance(quiet);
         press(&mut app, KeyCode::Char('y')).await;
         assert_eq!(asking(&app).as_deref(), Some(ASKS));
-        std::thread::sleep(quiet);
+        crate::clock::advance(quiet);
         press(&mut app, KeyCode::Char('y')).await;
         assert_eq!(asking(&app), None);
         told(&mut app).await;
