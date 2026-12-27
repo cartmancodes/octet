@@ -36,11 +36,38 @@ pub fn invisible(c: char) -> bool {
     )
 }
 
-/// A character text a person consents to never shows as itself: a control character (C0, C1,
-/// ESC), an invisible formatting character ([`invisible`]) or a line or paragraph separator.
+/// A Unicode `Default_Ignorable_Code_Point`: a character a terminal may draw as nothing (the
+/// zero-width and bidirectional controls, variation selectors, the Hangul fillers, the tag
+/// characters and the like), so text with one can look like text without it.
+fn default_ignorable(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x00AD
+            | 0x034F
+            | 0x061C
+            | 0x115F..=0x1160
+            | 0x17B4..=0x17B5
+            | 0x180B..=0x180F
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x206F
+            | 0x3164
+            | 0xFE00..=0xFE0F
+            | 0xFEFF
+            | 0xFFA0
+            | 0xFFF0..=0xFFF8
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0000..=0xE0FFF
+    )
+}
+
+/// A character text a person consents to never shows as itself: a control character (Cc: C0,
+/// DEL, C1), a line or paragraph separator, or a default-ignorable character. The phone's
+/// consent rule escapes the same set.
 #[must_use]
 pub fn hidden(c: char) -> bool {
-    c.is_control() || invisible(c) || matches!(c, '\u{2028}' | '\u{2029}')
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') || default_ignorable(c)
 }
 
 /// `c` as text that shows it: itself, or for a [`hidden`] character its escaped token, lower-case
@@ -261,6 +288,59 @@ mod tests {
         ] {
             assert_eq!(visible(&format!("a{c}b")), format!("a{token}b"), "{c:?}");
         }
+    }
+
+    /// The characters consent text escapes, as the phone's rule lists them too: the control
+    /// characters (Cc), the line and paragraph separators, and the Unicode
+    /// `Default_Ignorable_Code_Point` ranges.
+    const CONSENT_ESCAPED: &[(u32, u32)] = &[
+        (0x0000, 0x001F),
+        (0x007F, 0x009F),
+        (0x2028, 0x2029),
+        (0x00AD, 0x00AD),
+        (0x034F, 0x034F),
+        (0x061C, 0x061C),
+        (0x115F, 0x1160),
+        (0x17B4, 0x17B5),
+        (0x180B, 0x180F),
+        (0x200B, 0x200F),
+        (0x202A, 0x202E),
+        (0x2060, 0x206F),
+        (0x3164, 0x3164),
+        (0xFE00, 0xFE0F),
+        (0xFEFF, 0xFEFF),
+        (0xFFA0, 0xFFA0),
+        (0xFFF0, 0xFFF8),
+        (0x1BCA0, 0x1BCA3),
+        (0x1D173, 0x1D17A),
+        (0xE0000, 0xE0FFF),
+    ];
+
+    #[test]
+    fn visible_escapes_exactly_the_listed_characters() {
+        let listed = |c: u32| {
+            CONSENT_ESCAPED
+                .iter()
+                .any(|&(lo, hi)| (lo..=hi).contains(&c))
+        };
+        for code in 0..=0x0010_FFFF_u32 {
+            let Some(c) = char::from_u32(code) else {
+                continue;
+            };
+            let shown = visible(&c.to_string());
+            if listed(code) {
+                assert_eq!(
+                    shown,
+                    format!("\\u{{{code:x}}}"),
+                    "U+{code:04X} not escaped"
+                );
+            } else {
+                assert_eq!(shown, c.to_string(), "U+{code:04X} escaped");
+            }
+        }
+        // The draw-as-nothing cases the review found: a variation selector, a Hangul filler.
+        assert_eq!(visible("/tmp/cl\u{fe0f}aude"), "/tmp/cl\\u{fe0f}aude");
+        assert_eq!(visible("a\u{3164}b\u{115f}c"), "a\\u{3164}b\\u{115f}c");
     }
 
     #[test]

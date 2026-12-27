@@ -436,8 +436,9 @@ keeps eight rows where the window has room, PgUp/PgDn move by the rows shown (ei
 at most, so none is skipped), and `A` does not allow until the request's last line
 has been on screen, with a hint saying so; `D` and Esc always deny. No character of what you are asked
 to allow is dropped: in the action, the command, the files, the folder and the
-full request, every control character (C0, C1, ESC), bidirectional control,
-zero-width or other invisible formatting character, tag character and U+2028/U+2029
+full request, every control character (C0, DEL, C1, ESC), U+2028/U+2029 and every
+Unicode default-ignorable character (zero-width and bidirectional controls,
+variation selectors such as U+FE0F, Hangul fillers, tag characters and the like)
 shows as an escaped token such as `\u{9d}`, the form fleet's trust prompt uses; a
 line break in a command stays a line break. Headless, the denial warning names the
 action and the whole command on one line, shown the same way (a line break as
