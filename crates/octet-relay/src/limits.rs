@@ -31,7 +31,7 @@ pub struct Limits {
     /// is closed with 4429 (one that replaces a channel this address already holds adds none).
     pub channels_per_address: usize,
     /// WebSocket connections one client address holds open at once, control, phone and data
-    /// alike; one more is closed with 4429 as soon as it is upgraded.
+    /// alike; one more is answered 429, before the upgrade.
     pub sockets_per_address: usize,
     /// [`Limits::channels_per_address`] for an IPv6 /48 as a whole, beside the count for each /64
     /// in it.

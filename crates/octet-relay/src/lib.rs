@@ -28,8 +28,9 @@
 //! data socket whose registration ends is closed with 1001; a text message where binary belongs,
 //! or binary on a control connection, with 1003; a message over its cap with 1009. Before the
 //! upgrade: 404 for an unknown path or connection id, 403 for an `Origin` naming another host
-//! than `Host`, 503 at the socket ceiling. A connection accepted while
-//! [`Limits::handshakes`] others are still sending their request is closed unread.
+//! than `Host`, 503 at the socket ceiling, 429 when the client's address holds all the sockets it
+//! may. A connection accepted while [`Limits::handshakes`] others are still sending their request
+//! is closed unread.
 //!
 //! # Limits
 //!
@@ -899,14 +900,9 @@ async fn connection(
     let seat = match Seat::take(&shared, &address) {
         Ok(seat) => seat,
         Err(Unseated::Full) => return respond(stream, 503, false).await,
-        // Refused like the other per-address limits, after the upgrade, holding no seat.
-        Err(Unseated::Crowded) => {
-            let config = socket_config(&shared.limits);
-            if let Some(socket) = upgrade(stream, &key, config).await {
-                close(socket, LIMIT, "too many sockets from one address").await;
-            }
-            return;
-        }
+        // Refused before the upgrade, as at the ceiling: a socket that holds no seat is never
+        // upgraded, so no close waits on it.
+        Err(Unseated::Crowded) => return respond(stream, 429, false).await,
     };
     let upgrading = match route {
         Route::Hub(channel) => Upgrading::Hub(channel),
@@ -1115,6 +1111,7 @@ async fn respond(mut stream: TcpStream, status: u16, head_only: bool) {
         404 => ("Not Found", "not found"),
         405 => ("Method Not Allowed", "method not allowed"),
         426 => ("Upgrade Required", "a WebSocket upgrade is required"),
+        429 => ("Too Many Requests", "too many connections from one address"),
         _ => ("Service Unavailable", "too many connections"),
     };
     let upgrade = if status == 426 {

@@ -229,7 +229,9 @@ carry binary only.
   an IPv6 /64 and again for an IPv6 /48, with no idle expiry, since a hub may wait days); a
   byte-rate limit per connection with a burst allowance large enough for a journal replay; and a
   10 second limit on an unspliced phone socket. Over a limit, the relay refuses the newcomer and
-  never drops an established splice.
+  never drops an established splice. A refusal that comes before a socket holds its place (the
+  socket ceiling, an address's socket cap) is a plain HTTP answer before the upgrade, so no
+  socket is ever upgraded without a place counted against the ceiling.
 - **Browsers are not clients.** A request whose `Origin` header names another host than its
   `Host` is refused. This is a second line only; the encryption is the first.
 - **No buffering.** A message for a side that is gone is dropped with the connection. Catching

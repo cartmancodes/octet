@@ -1120,10 +1120,13 @@ async fn pings_on_a_spliced_socket_are_held_to_the_byte_rate() {
 }
 
 /// The close code of a phone socket to a channel with no hub, opened with `headers`.
+/// Refused before the upgrade, the HTTP status instead.
 async fn phone_with(addr: SocketAddr, headers: &[(&str, &str)]) -> Option<u16> {
     let no_hub = phone_path(&channel_of(&new_key()));
-    let mut phone = try_open(addr, &no_hub, headers).await.expect("upgraded");
-    closed_with(&mut phone).await
+    match try_open(addr, &no_hub, headers).await {
+        Ok(mut phone) => closed_with(&mut phone).await,
+        Err(status) => Some(status),
+    }
 }
 
 /// A relay that counts addresses by [`ADDRESS_HEADER`], allowing `per_minute` phone connects
@@ -1216,24 +1219,26 @@ async fn text_or_close(ws: &mut Ws) -> Result<Value, Option<u16>> {
 }
 
 /// A control connection opened with `headers` that has been sent its challenge (and holds a
-/// socket while it goes unanswered), or the close code it was refused with.
+/// socket while it goes unanswered), or the close code it was refused with (the HTTP status,
+/// refused before the upgrade).
 async fn try_control(addr: SocketAddr, headers: &[(&str, &str)]) -> Result<Ws, Option<u16>> {
     let path = hub_path(&channel_of(&new_key()));
-    let mut control = try_open(addr, &path, headers).await.expect("upgraded");
+    let mut control = try_open(addr, &path, headers).await.map_err(Some)?;
     let message = text_or_close(&mut control).await?;
     assert!(message["challenge"].is_string(), "{message}");
     Ok(control)
 }
 
 /// Registers `key`'s channel from a connection opened with `headers`: the registered control
-/// connection, or the close code it was refused with.
+/// connection, or the close code it was refused with (the HTTP status, refused before the
+/// upgrade).
 async fn try_register(
     addr: SocketAddr,
     key: &SigningKey,
     headers: &[(&str, &str)],
 ) -> Result<Ws, Option<u16>> {
     let path = hub_path(&channel_of(key));
-    let mut control = try_open(addr, &path, headers).await.expect("upgraded");
+    let mut control = try_open(addr, &path, headers).await.map_err(Some)?;
     let message = text_or_close(&mut control).await?;
     let challenge = unhex(message["challenge"].as_str().expect("a challenge"));
     control
@@ -1333,8 +1338,8 @@ async fn one_address_holds_at_most_its_sockets_and_a_48_its_own() {
     for _ in 0..3 {
         held.push(try_control(relay.addr, &from).await.unwrap());
     }
-    assert_eq!(try_control(relay.addr, &from).await.err(), Some(Some(4429)));
-    assert_eq!(phone_with(relay.addr, &from).await, Some(4429));
+    assert_eq!(try_control(relay.addr, &from).await.err(), Some(Some(429)));
+    assert_eq!(phone_with(relay.addr, &from).await, Some(429));
     held.push(
         try_control(relay.addr, &[(ADDRESS_HEADER, "198.51.100.2")])
             .await
@@ -1351,7 +1356,7 @@ async fn one_address_holds_at_most_its_sockets_and_a_48_its_own() {
     }
     assert_eq!(
         try_control(relay.addr, &other_64).await.err(),
-        Some(Some(4429))
+        Some(Some(429))
     );
     held.push(
         try_control(relay.addr, &[(ADDRESS_HEADER, "2001:db8:2:1::1")])
@@ -1371,7 +1376,7 @@ async fn holds_again(addr: SocketAddr, address: &str) {
         {
             assert_eq!(
                 try_control(addr, &from).await.err(),
-                Some(Some(4429)),
+                Some(Some(429)),
                 "{address} holds more than its two sockets"
             );
             drop((registered, second));
@@ -1480,7 +1485,7 @@ async fn every_way_a_phone_or_data_connection_ends_gives_back_what_its_address_h
         Some(4404)
     );
 
-    // Sockets refused by the address's own cap (4429), and then the two it held closed.
+    // Sockets refused by the address's own cap (429), and then the two it held closed.
     let crowded = hub(8);
     let held = [
         try_control(addr, &[(ADDRESS_HEADER, &crowded)])
@@ -1493,7 +1498,7 @@ async fn every_way_a_phone_or_data_connection_ends_gives_back_what_its_address_h
     for _ in 0..3 {
         assert_eq!(
             try_control(addr, &[(ADDRESS_HEADER, &crowded)]).await.err(),
-            Some(Some(4429))
+            Some(Some(429))
         );
     }
     for mut control in held {
@@ -1837,4 +1842,62 @@ async fn the_http_answers_head_405_426_and_400() {
             &request[..40]
         );
     }
+}
+
+/// A WebSocket upgrade request for `path` from `address` (by [`ADDRESS_HEADER`]), as raw bytes.
+fn upgrade_request(path: &str, address: &str) -> String {
+    format!(
+        "GET {path} HTTP/1.1\r\nHost: relay\r\n{ADDRESS_HEADER}: {address}\r\nUpgrade: websocket\r\n\
+         Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+         Sec-WebSocket-Version: 13\r\n\r\n"
+    )
+}
+
+#[tokio::test]
+async fn a_socket_over_its_address_cap_is_refused_429_before_the_upgrade_and_holds_nothing() {
+    let relay = by_header(Limits {
+        sockets: 3,
+        sockets_per_address: 1,
+        ..roomy_limits()
+    })
+    .await;
+    let crowded = "198.51.100.1";
+    let _held = try_control(relay.addr, &[(ADDRESS_HEADER, crowded)])
+        .await
+        .unwrap();
+    // Refused connections that never read or answer anything are answered 429 and closed at
+    // once, before any upgrade: none holds a descriptor or a buffer while a close waits.
+    let path = hub_path(&channel_of(&new_key()));
+    let mut silent = Vec::new();
+    for _ in 0..3 {
+        let mut stream = TcpStream::connect(relay.addr).await.expect("connect");
+        stream
+            .write_all(upgrade_request(&path, crowded).as_bytes())
+            .await
+            .expect("write");
+        silent.push(stream);
+    }
+    for stream in &mut silent {
+        let mut response = Vec::new();
+        timeout(Duration::from_secs(1), stream.read_to_end(&mut response))
+            .await
+            .expect("closed at once")
+            .expect("read");
+        let response = String::from_utf8_lossy(&response);
+        assert!(response.starts_with("HTTP/1.1 429 "), "{response}");
+    }
+    // The relay-wide count is unchanged: two more sockets fill it, and one more is 503.
+    let mut others = Vec::new();
+    for address in ["198.51.100.2", "198.51.100.3"] {
+        others.push(
+            try_control(relay.addr, &[(ADDRESS_HEADER, address)])
+                .await
+                .unwrap(),
+        );
+    }
+    let no_hub = phone_path(&channel_of(&new_key()));
+    assert_eq!(
+        status(relay.addr, &no_hub, &[(ADDRESS_HEADER, "198.51.100.4")]).await,
+        503
+    );
 }

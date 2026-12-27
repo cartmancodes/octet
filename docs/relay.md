@@ -138,7 +138,8 @@ paired through: phones paired before the change must pair again, and `octet pair
   few minutes) from somewhere outside the platform, alerting when it exits non-zero.
 - **Sockets against the ceiling**: the five-minute log line reads `sockets N of 20000,
   handshakes N of 2000, channels N of 5000`. Near the ceiling, new connections are refused (503
-  before the upgrade, 4429 after it) while established ones carry on. A climbing `dropped at the
+  before the upgrade, 4429 after it) while established ones carry on; one address over its own
+  caps is refused too (429 before the upgrade, 4429 after it). A climbing `dropped at the
   handshake ceiling` count means many connections that open and send their request slowly or
   never: a flood, not phones.
 - **Open files**: an `accept failed: Too many open files` line means the open-file limit is
@@ -169,15 +170,16 @@ established splice is never dropped for one.
 **What one address holds.** A channel counts against the address its registration came from for
 as long as the registration lasts, and a socket against the address that opened it for as long
 as it is open; both come back the moment it ends, however it ends. There is no idle expiry: a
-hub may wait days for a phone. One more past a cap is closed with 4429 and counted as refused by
-a limit. The caps are what keeps one actor from filling the relay-wide ceilings: at the defaults,
+hub may wait days for a phone. A socket past its address's cap is answered 429 before the
+upgrade, so it is never upgraded and holds nothing; a registration past it is closed with 4429.
+Both count as refused by a limit. The caps are what keeps one actor from filling the relay-wide ceilings: at the defaults,
 filling the 5,000 channels takes 625 IPv4 addresses (or 79 IPv6 /48s), and filling the 20,000
 sockets 313 (or 20 /48s).
 
 The trade-off is people behind one address. Carrier-grade NAT on mobile networks, and offices,
 put many users behind one IPv4 address, and they share its allowance: 64 sockets is about three
 Macs with 16 phones each, or some 60 phones at once, and 8 registered hubs. Past that, the next
-one is refused with 4429 and retries on its reconnect schedule. Of one channel's places, one address may hold
+one is refused (429, or 4429 for a registration) and retries on its reconnect schedule. Of one channel's places, one address may hold
 only 2 that still wait for the hub's data connection: three phones of one household that
 connect in the same instant (the hub splices in milliseconds) see the third retry.
 
