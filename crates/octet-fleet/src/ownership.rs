@@ -1164,7 +1164,10 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_ps_line_is_parsed_into_its_fields() {
-        let line = "  812   799   799   501 S+   Mon Nov  3 10:11:12 2026     sleep 30 HOME=/h OCTET_FLEET_ATTEMPT=r/1 X=y";
+        let line = concat!(
+            "  812   799   799   501 S+   Mon Nov  3 10:11:12 2026     ",
+            "sleep 30 HOME=/h OCTET_FLEET_ATTEMPT=r/1 X=y"
+        );
         let (uid, info) = platform::parse_line(line).expect("a line");
         assert_eq!(uid, 501);
         assert_eq!((info.pid, info.ppid, info.pgid), (812, 799, 799));
