@@ -902,18 +902,25 @@ const BLANK_RUN: usize = 8;
 const INDENT_KEPT: usize = 40;
 /// The fewest blank lines in a row the full request draws as one `(N blank lines)` row.
 const BLANK_LINES: usize = 3;
-/// The length of the escaped `\u{hex}` token at the start of `text`, if one is there (consent
-/// text shows every invisible character so).
+/// The length of the escaped token at the start of `text`, when it stands for a character
+/// consent text escapes ([`octet_core::text::hidden`]): `\u{200b}`, `\u{1b}`. Text that only
+/// looks like a token, such as `\u{65}`, is the agent's own text (`visible` leaves a backslash as
+/// it is) and is drawn as text, never counted. A literal `\u{200b}` written by the agent is taken
+/// for the token: a count of it still shows exactly that text and how many times it is there.
 fn token_len(text: &str) -> Option<usize> {
     let body = text.strip_prefix("\\u{")?;
     let end = body.find('}')?;
-    (1..=6)
-        .contains(&end)
-        .then_some(())
-        .filter(|()| body[..end].bytes().all(|b| b.is_ascii_hexdigit()))
-        .map(|()| 3 + end + 1)
+    let hex = body
+        .get(..end)
+        .filter(|hex| (1..=6).contains(&hex.len()) && hex.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    u32::from_str_radix(hex, 16)
+        .ok()
+        .and_then(char::from_u32)
+        .filter(|&c| octet_core::text::hidden(c))
+        .map(|_| 3 + end + 1)
 }
-/// `line` as the units it is drawn in: each escaped `\u{hex}` token, and each other character.
+/// `line` as the units it is drawn in: each escaped token ([`token_len`]), and each other
+/// character.
 fn units(line: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut rest = line;
@@ -924,16 +931,20 @@ fn units(line: &str) -> Vec<&str> {
     }
     out
 }
-/// Whether `unit` draws as blank or as nothing: whitespace of any kind, the Braille blank, the
-/// Hangul fillers, or an escaped (invisible) character.
-fn padding(unit: &str) -> bool {
-    const BLANK: [char; 5] = ['\u{2800}', '\u{3164}', '\u{115f}', '\u{1160}', '\u{ffa0}'];
-    token_len(unit).is_some()
-        || unit
-            .chars()
-            .all(|c| c.is_whitespace() || BLANK.contains(&c))
+/// Whether `c`, drawn as itself, is blank: whitespace of any kind, the Braille blank, a Hangul
+/// filler.
+fn blank_char(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '\u{2800}' | '\u{3164}' | '\u{115f}' | '\u{1160}' | '\u{ffa0}'
+        )
 }
-/// How a run counts `unit`: `␠` for a space, a token as itself, any other as its token.
+/// Whether `unit` draws as blank or as nothing: a blank character, or an escaped token.
+fn padding(unit: &str) -> bool {
+    token_len(unit).is_some() || unit.chars().all(blank_char)
+}
+/// How a count names `unit`: `␠` for a space, a token as itself, any other as its token.
 fn unit_symbol(unit: &str) -> String {
     match unit {
         " " => "␠".to_owned(),
@@ -944,9 +955,10 @@ fn unit_symbol(unit: &str) -> String {
         }),
     }
 }
-/// `line` with each run of more than [`BLANK_RUN`] blank-rendering units drawn as a count: one
-/// kind as `␠×6000` or `\u{a0}×300`; mixed kinds as each kind's count, in order of first
-/// appearance: `[␠×100 \u{a0}×100]`.
+/// `line` with each run of more than [`BLANK_RUN`] padding units drawn as a count, run-length
+/// encoded in order so nothing is lost: one kind as `␠×6000` or `\u{a0}×300`; mixed kinds as
+/// each stretch of one kind in turn, `[␠×100 \u{a0}×100]` (a hundred of each, one after the
+/// other), `[␠ \u{a0} ␠ \u{a0}]` (alternating).
 fn blanks_counted(line: &str) -> String {
     let units = units(line);
     let mut out = String::with_capacity(line.len());
@@ -958,17 +970,21 @@ fn blanks_counted(line: &str) -> String {
             at += 1;
             continue;
         }
+        let stretch = &units[at..at + run];
         if run > BLANK_RUN {
             let mut kinds: Vec<(&str, usize)> = Vec::new();
-            for unit in &units[at..at + run] {
-                match kinds.iter_mut().find(|(kind, _)| kind == unit) {
-                    Some((_, count)) => *count += 1,
-                    None => kinds.push((unit, 1)),
+            for unit in stretch {
+                match kinds.last_mut() {
+                    Some((kind, count)) if kind == unit => *count += 1,
+                    _ => kinds.push((unit, 1)),
                 }
             }
             let counts: Vec<String> = kinds
                 .iter()
-                .map(|(kind, count)| format!("{}×{count}", unit_symbol(kind)))
+                .map(|&(kind, count)| match count {
+                    1 => unit_symbol(kind),
+                    _ => format!("{}×{count}", unit_symbol(kind)),
+                })
                 .collect();
             if let [one] = counts.as_slice() {
                 out.push_str(one);
@@ -976,19 +992,18 @@ fn blanks_counted(line: &str) -> String {
                 let _ = write!(out, "[{}]", counts.join(" "));
             }
         } else {
-            units[at..at + run]
-                .iter()
-                .for_each(|unit| out.push_str(unit));
+            out.extend(stretch.iter().copied());
         }
         at += run;
     }
     out
 }
 /// The full request's lines as the dialog draws them: padding counted (indentation of up to
-/// [`INDENT_KEPT`] spaces kept), and each run of [`BLANK_LINES`] or more blank lines as one
-/// `(N blank lines)` row, so padding cannot push the rest of the request out of sight.
+/// [`INDENT_KEPT`] spaces kept), and each run of [`BLANK_LINES`] or more lines that are empty or
+/// hold only blank characters drawn as themselves as one `(N blank lines)` row. A line with any
+/// other character, an escaped token or text that looks like one included, is always drawn.
 fn request_lines(detail: &str) -> Vec<String> {
-    let blank = |line: &str| units(line).iter().all(|unit| padding(unit));
+    let blank = |line: &str| line.chars().all(blank_char);
     let mut out = Vec::new();
     let mut lines = detail.lines().peekable();
     while let Some(line) = lines.next() {

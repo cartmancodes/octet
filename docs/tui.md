@@ -432,9 +432,13 @@ that, under the heading "Full request · PgUp/PgDn", is the complete request as
 the vendor sent it, then the keys row. A run of more than eight characters that
 draw as blank or as nothing (any whitespace, the Braille blank U+2800, the
 Hangul fillers, escaped tokens) shows as a count, in the command and in the full
-request: `␠×6000` for one kind, `[␠×100 \u{a0}×100]` for a mix. In the full
-request an indentation of up to 40 spaces stays as it is, and three or more
-blank lines in a row show as one `(N blank lines)` row. A command of more
+request, each stretch of one kind in order so nothing is lost: `␠×6000` for one
+kind, `[␠×100 \u{a0}×100]` for a hundred of each, `[␠ \u{a0} ␠ \u{a0}]` for the two
+alternating. Text that only looks like a token (`\u{65}`, written by the agent) is
+text and never counted. In the full request an indentation of up to 40 spaces
+stays as it is, and three or more lines in a row that are empty or hold only
+whitespace show as one `(N blank lines)` row; a line with anything else, an
+escaped token included, is always drawn. A command of more
 than three lines ends with `… N more lines in the full request`; a lead cut to
 fit a small window says so. When the full request does not fit, its heading
 says how many lines are below (`Full request · 67 more lines · PgDn`), the box
