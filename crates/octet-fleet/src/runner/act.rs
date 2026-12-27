@@ -828,7 +828,8 @@ impl Driver {
 /// Writes a file a prompt names, in `root` (the reviewer's clone or the
 /// attempt directory, both Octet's): the folder it goes in must really be
 /// inside `root`, whatever is at its name is removed without following it,
-/// and the file is created new, never through a symlink. A name a
+/// and the file is created new (`create_new`: `O_CREAT | O_EXCL`, which
+/// refuses a symlink at the name), never through a symlink. A name a
 /// repository holds (a committed symlink, a symlinked folder) cannot send
 /// the write elsewhere. An error is a local failure, as text.
 async fn write_file(root: &Path, path: &Path, contents: &[u8]) -> Result<(), String> {
@@ -865,7 +866,6 @@ fn write_new(root: &Path, path: &Path, contents: &[u8]) -> Result<(), String> {
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .custom_flags(libc::O_NOFOLLOW)
         .mode(0o600)
         .open(path)
         .map_err(|error| cannot(&error))?;
