@@ -262,9 +262,6 @@ struct State {
     sockets: usize,
     /// Connections still sending their HTTP request.
     handshakes: usize,
-    /// Connections still sending their HTTP request, by peer address key, when no
-    /// client-address header is set; a key with none has no entry.
-    handshaking: HashMap<String, usize>,
     /// The registered hubs, by channel id.
     channels: HashMap<String, Registration>,
     /// Phone sockets per client address.
@@ -313,6 +310,7 @@ impl Client {
         let (narrow, wide) = match kind {
             Kind::Channels => (limits.channels_per_address, limits.channels_per_ipv6_48),
             Kind::Sockets => (limits.sockets_per_address, limits.sockets_per_ipv6_48),
+            Kind::Handshakes => (limits.handshakes_per_address, limits.handshakes_per_ipv6_48),
         };
         std::iter::once((self.key.as_str(), narrow))
             .chain(self.wide.as_deref().map(|key| (key, wide)))
@@ -326,6 +324,8 @@ enum Kind {
     Channels,
     /// Open sockets.
     Sockets,
+    /// Connections still sending their HTTP request.
+    Handshakes,
 }
 
 /// What one address key holds at once.
@@ -333,6 +333,7 @@ enum Kind {
 struct Holding {
     channels: usize,
     sockets: usize,
+    handshakes: usize,
 }
 
 impl Holding {
@@ -340,6 +341,7 @@ impl Holding {
         match kind {
             Kind::Channels => self.channels,
             Kind::Sockets => self.sockets,
+            Kind::Handshakes => self.handshakes,
         }
     }
 
@@ -347,6 +349,7 @@ impl Holding {
         match kind {
             Kind::Channels => &mut self.channels,
             Kind::Sockets => &mut self.sockets,
+            Kind::Handshakes => &mut self.handshakes,
         }
     }
 }
@@ -384,7 +387,7 @@ impl State {
             if let Some(holding) = self.holding.get_mut(key) {
                 let count = holding.of(kind);
                 *count = count.saturating_sub(1);
-                if holding.channels == 0 && holding.sockets == 0 {
+                if holding.channels == 0 && holding.sockets == 0 && holding.handshakes == 0 {
                     self.holding.remove(key);
                 }
             }
@@ -468,7 +471,6 @@ impl Shared {
         let state = State {
             sockets: 0,
             handshakes: 0,
-            handshaking: HashMap::new(),
             channels: HashMap::new(),
             connects: Addresses::new(config.limits.connects_per_minute),
             registrations: Addresses::new(config.limits.registrations_per_minute),
@@ -752,12 +754,12 @@ impl Drop for Seat {
     }
 }
 
-/// A connection still sending its HTTP request, counted against [`Limits::handshakes`], and
-/// against [`Limits::handshakes_per_address`] under its peer's key when no client-address header
-/// is set, until dropped.
+/// A connection still sending its HTTP request, counted against [`Limits::handshakes`], and,
+/// when no client-address header is set, against its peer's caps
+/// ([`Limits::handshakes_per_address`], [`Limits::handshakes_per_ipv6_48`]), until dropped.
 struct Handshake {
     shared: Arc<Shared>,
-    peer: Option<String>,
+    peer: Option<Client>,
 }
 
 impl Handshake {
@@ -766,19 +768,18 @@ impl Handshake {
         let peer = shared
             .address_header
             .is_none()
-            .then(|| address_key(peer.ip()));
+            .then(|| Client::of(peer.ip()));
         let mut state = shared.state();
         if state.handshakes >= shared.limits.handshakes {
             state.counts.crowded += 1;
             return None;
         }
         if let Some(peer) = &peer {
-            let held = state.handshaking.get(peer).copied().unwrap_or(0);
-            if held >= shared.limits.handshakes_per_address {
+            if !state.has_room(&shared.limits, peer, Kind::Handshakes, None) {
                 state.counts.limited += 1;
                 return None;
             }
-            state.handshaking.insert(peer.clone(), held + 1);
+            state.hold(peer, Kind::Handshakes);
         }
         state.handshakes += 1;
         Some(Self {
@@ -792,13 +793,8 @@ impl Drop for Handshake {
     fn drop(&mut self) {
         let mut state = self.shared.state();
         state.handshakes = state.handshakes.saturating_sub(1);
-        if let Some(peer) = &self.peer
-            && let Some(held) = state.handshaking.get_mut(peer)
-        {
-            *held = held.saturating_sub(1);
-            if *held == 0 {
-                state.handshaking.remove(peer);
-            }
+        if let Some(peer) = &self.peer {
+            state.release(peer, Kind::Handshakes);
         }
     }
 }
@@ -1582,6 +1578,37 @@ async fn pass(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handshakes_count_by_the_64_and_by_the_48() {
+        let shared = Arc::new(Shared::new(Config {
+            limits: Limits {
+                handshakes_per_address: 2,
+                handshakes_per_ipv6_48: 3,
+                ..Limits::default()
+            },
+            ..Config::default()
+        }));
+        let take = |address: &str| {
+            let peer = SocketAddr::new(address.parse().expect("an address"), 4433);
+            Handshake::take(&shared, peer)
+        };
+        let mut held = vec![take("2001:db8:1:1::1"), take("2001:db8:1:1:ffff::2")];
+        // A third from the same /64.
+        assert!(take("2001:db8:1:1::3").is_none());
+        // Another /64 of the same /48 takes its third place, and a fourth /64 finds none.
+        held.push(take("2001:db8:1:2::1"));
+        assert!(take("2001:db8:1:3::1").is_none());
+        // Another /48, and IPv4, which has no /48.
+        held.push(take("2001:db8:2:1::1"));
+        held.extend((0..2).map(|_| take("198.51.100.1")));
+        assert!(held.iter().all(Option::is_some));
+        assert!(take("198.51.100.1").is_none());
+        drop(held);
+        let state = shared.state();
+        assert_eq!(state.handshakes, 0);
+        assert!(state.holding.is_empty(), "{:?}", state.holding.keys());
+    }
 
     #[test]
     fn every_socket_keeps_an_8_kib_read_buffer_and_the_caps() {

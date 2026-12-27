@@ -223,7 +223,8 @@ carry binary only.
   waiting and spliced, foreground and background alike; a ceiling on channels and on sockets
   across the whole relay, and one on connections still sending their HTTP request (counted from
   the moment they are accepted, so a flood of slow requests cannot use up file descriptors, and
-  per peer address too when no proxy stands in front to absorb slow requests); a
+  per peer address too, by its /64 and its /48 as the held caps are, when no proxy stands in
+  front to absorb slow requests); a
   per-address limit on new connections and on channel registrations, and a cap on what one
   address holds at once (registered channels and open sockets, counted for an IPv4 address or
   an IPv6 /64 and again for an IPv6 /48, with no idle expiry, since a hub may wait days); a

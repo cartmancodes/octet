@@ -61,6 +61,7 @@ fn roomy_limits() -> Limits {
         connects_per_minute: 10_000,
         registrations_per_minute: 10_000,
         handshakes_per_address: 10_000,
+        handshakes_per_ipv6_48: 10_000,
         channels_per_address: 10_000,
         sockets_per_address: 10_000,
         channels_per_ipv6_48: 10_000,

@@ -158,7 +158,7 @@ is read); 16 phone sockets
 per channel, waiting and spliced alike; 5,000 channels and 20,000 sockets across the relay; 2,000
 connections still sending their request (one more is closed as it is accepted, unread), and,
 when no client-address header is set, 32 of them from one peer address (an IPv6 address counts
-by its /64); 30
+by its /64) and 256 from one IPv6 /48, so one subscriber with a /56 cannot take them all; 30
 phone connections and 10 registration attempts a minute per client address (an IPv6 address
 counts by its /64); what one client address holds at once: 8 registered channels and 64 open
 sockets (control, phone and data alike) for an IPv4 address or an IPv6 /64, and 64 channels and
