@@ -103,8 +103,6 @@ const READ_BUFFER: usize = 8 * 1024;
 const SWEEP_EVERY: Duration = Duration::from_secs(60);
 /// How often the relay logs its counts.
 const REPORT_EVERY: Duration = Duration::from_secs(300);
-/// The longest client address kept as a rate-limit key.
-const MAX_ADDRESS: usize = 64;
 
 /// Close code: the registration's signature or key is wrong.
 const BAD_REGISTRATION: u16 = 4401;
@@ -155,9 +153,10 @@ impl fmt::Debug for Log {
 pub struct Config {
     /// What the relay allows.
     pub limits: Limits,
-    /// The request header that carries the client's address behind a proxy (the last address,
-    /// when it holds several). Unset, the socket's peer address is used. Set, the relay's port
-    /// must be reachable only through the proxy, or anyone could write the header.
+    /// The request header that carries the client's address behind a proxy (the last address
+    /// of the last line, when it holds several). Unset, missing from a request, or holding
+    /// something that is not an address, the socket's peer address is used. Set, the relay's
+    /// port must be reachable only through the proxy, or anyone could write the header.
     pub client_address_header: Option<String>,
     /// Where log lines go.
     pub log: Log,
@@ -858,7 +857,9 @@ fn host_of(authority: &str) -> &str {
 }
 
 /// The address the per-address limits count this request under: the last address in the last
-/// `address_header` when that is set and present, else the socket's peer.
+/// `address_header` when that is set, present and an address (an IP address, or one with a
+/// port), else the socket's peer. A value that is no address never becomes a key of its own, so
+/// a client cannot pick the allowance it is counted under by writing text there.
 fn client_address(
     headers: &[httparse::Header<'_>],
     peer: SocketAddr,
@@ -868,17 +869,13 @@ fn client_address(
         .and_then(|name| values(headers, name).next_back())
         .and_then(|value| value.rsplit(',').next())
         .map(str::trim)
-        .filter(|address| !address.is_empty());
-    let Some(named) = named else {
-        return address_key(peer.ip());
-    };
-    match named.parse::<IpAddr>() {
-        Ok(ip) => address_key(ip),
-        Err(_) => match named.parse::<SocketAddr>() {
-            Ok(socket) => address_key(socket.ip()),
-            Err(_) => named.chars().take(MAX_ADDRESS).collect(),
-        },
-    }
+        .and_then(|address| {
+            address
+                .parse::<IpAddr>()
+                .or_else(|_| address.parse::<SocketAddr>().map(|socket| socket.ip()))
+                .ok()
+        });
+    address_key(named.unwrap_or_else(|| peer.ip()))
 }
 
 /// The rate-limit key of `ip`: an IPv4 address as it is, and an IPv6 one by its /64, which is

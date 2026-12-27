@@ -48,11 +48,27 @@ expects the platform's proxy to terminate TLS for it. Set up the proxy so that:
   which keeps an idle splice open through any proxy whose timeout is longer than that; give it
   room (60 seconds or more).
 - **It passes WebSocket upgrades** on `/v1/…`, and lets `GET /healthz` through for health checks.
-- **It tells the relay the client's address**, in a header it always overwrites. Set
-  `OCTET_RELAY_CLIENT_ADDRESS_HEADER` to that header's name (for example `Fly-Client-IP`, or
-  `X-Forwarded-For`; when the header holds several addresses the relay takes the last, the one
-  the proxy added). The per-address limits count by it. Unset, the relay counts by the socket's
-  peer address, which behind a proxy is the proxy's, so every client would share one allowance.
+- **It tells the relay the client's address** in a header. Set
+  `OCTET_RELAY_CLIENT_ADDRESS_HEADER` to that header's name (for example `Fly-Client-IP`, which
+  the platform's proxy sets on its own, or `X-Forwarded-For`). The per-address limits count by
+  it. Unset, the relay counts by the socket's peer address, which behind a proxy is the proxy's,
+  so every client would share one allowance. How the relay reads the header:
+  - **The last address of the last line.** Of several lines with that name the relay takes the
+    last, and of several comma-separated addresses in it the last. A proxy *appends* the
+    address it saw to `X-Forwarded-For`, after whatever the client wrote there, so the last
+    address is the proxy's and a client cannot choose it. A proxy that adds a header line of its
+    own must add it after any line the client sent, or replace them.
+  - **Only an address counts.** The value must be an IP address, or one with a port
+    (`198.51.100.7`, `198.51.100.7:4433`, `[2001:db8::7]:443`). Anything else (`unknown`, a
+    name, an address with a zone id such as `fe80::1%en0`), an empty last item, and a request
+    that lacks the header are all counted under the socket's peer address: behind a proxy, the
+    proxy's own. So a proxy that leaves the header off some requests, or passes the client's
+    own text through, puts those clients into one shared allowance; none of them can pick an
+    allowance of its own.
+  - **One proxy hop.** With two proxies in front (a CDN before the platform's proxy), the last
+    address is the one the inner proxy saw: the CDN's edge, which every client behind that edge
+    shares, so they are throttled together. Use a header the outer proxy sets on its own (a CDN's
+    client-address header) and have the inner proxy pass it unchanged.
 
 Once the header is set, **the relay's port must be reachable only through the proxy**: anyone
 who can reach the port directly can write the header and pick the address they are counted
@@ -150,8 +166,9 @@ other.
    instance before starting the new.
 3. Confirm the proxy terminates TLS, passes WebSocket upgrades, has an idle timeout of 60 seconds
    or more, and does not log request paths.
-4. Confirm `OCTET_RELAY_CLIENT_ADDRESS_HEADER` names the header the proxy overwrites with the
-   client's address, and that the relay's port is reachable only through the proxy.
+4. Confirm `OCTET_RELAY_CLIENT_ADDRESS_HEADER` names the header the proxy writes the client's
+   address to (as the last address of its last line), that only one proxy sits in front or the
+   header is the outer one's, and that the relay's port is reachable only through the proxy.
 5. Confirm the health check is `GET /healthz`.
 6. Deploy the tag. Expect every hub and phone to drop and come back within half a minute.
 7. Run `octet-relay probe wss://<host>` from outside the platform; it must print `ok`.

@@ -426,7 +426,9 @@ to be permanent.
   reconnect schedule.
 - **Client addresses.** Behind a proxy the per-address limits need the real client address. The
   relay reads it from the header named by `OCTET_RELAY_CLIENT_ADDRESS_HEADER`, taking the last
-  address when the header holds several, and from the socket's peer address when that is unset.
+  address of the last line when the header holds several, and from the socket's peer address
+  when that is unset, when a request lacks the header, or when its value is not an address (so a
+  client cannot pick its own key by writing text there).
   With the header set, the relay's port must be reachable only through the proxy, or anyone
   could write the header. The deploy guide names the header for the platform chosen.
 - **The proxy's logs** record request paths, which contain channel ids. The deploy guide says to

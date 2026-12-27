@@ -1110,3 +1110,78 @@ async fn pings_on_a_spliced_socket_are_held_to_the_byte_rate() {
     let took = started.elapsed();
     assert!(took >= Duration::from_millis(200), "read at once: {took:?}");
 }
+
+/// The close code of a phone socket to a channel with no hub, opened with `headers`.
+async fn phone_with(addr: SocketAddr, headers: &[(&str, &str)]) -> Option<u16> {
+    let no_hub = phone_path(&channel_of(&new_key()));
+    let mut phone = try_open(addr, &no_hub, headers).await.expect("upgraded");
+    closed_with(&mut phone).await
+}
+
+/// A relay that counts addresses by [`ADDRESS_HEADER`], allowing `per_minute` phone connects
+/// to each.
+async fn counting_by_header(per_minute: u32) -> Relay {
+    start(Config {
+        limits: Limits {
+            connects_per_minute: per_minute,
+            ..roomy_limits()
+        },
+        client_address_header: Some(ADDRESS_HEADER.to_owned()),
+        ..Config::default()
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_header_value_that_is_not_an_address_counts_as_the_peer() {
+    let relay = counting_by_header(3).await;
+    // Text that is no address, a zone id, junk and a missing header all fall back to the
+    // socket's peer (here 127.0.0.1), so they share one allowance and cannot pick keys.
+    assert_eq!(
+        phone_with(relay.addr, &[(ADDRESS_HEADER, "unknown")]).await,
+        Some(4404)
+    );
+    assert_eq!(
+        phone_with(relay.addr, &[(ADDRESS_HEADER, "fe80::1%en0")]).await,
+        Some(4404)
+    );
+    assert_eq!(phone_with(relay.addr, &[]).await, Some(4404));
+    assert_eq!(
+        phone_with(relay.addr, &[(ADDRESS_HEADER, "x-1")]).await,
+        Some(4429)
+    );
+    assert_eq!(
+        phone_with(relay.addr, &[(ADDRESS_HEADER, "198.51.100.1, ")]).await,
+        Some(4429)
+    );
+    // A real address still has an allowance of its own.
+    assert_eq!(
+        phone_with(relay.addr, &[(ADDRESS_HEADER, "198.51.100.1")]).await,
+        Some(4404)
+    );
+}
+
+#[tokio::test]
+async fn of_several_header_lines_the_last_is_the_one_counted() {
+    let relay = counting_by_header(1).await;
+    let (first, second) = (
+        (ADDRESS_HEADER, "198.51.100.5"),
+        (ADDRESS_HEADER, "198.51.100.6"),
+    );
+    assert_eq!(phone_with(relay.addr, &[first, second]).await, Some(4404));
+    assert_eq!(phone_with(relay.addr, &[second]).await, Some(4429));
+    assert_eq!(phone_with(relay.addr, &[second, first]).await, Some(4404));
+}
+
+#[tokio::test]
+async fn an_ipv6_address_counts_by_its_64_and_a_mapped_ipv4_as_the_ipv4() {
+    let relay = counting_by_header(1).await;
+    let from = async |address: &str| phone_with(relay.addr, &[(ADDRESS_HEADER, address)]).await;
+    assert_eq!(from("2001:db8:1:2::1").await, Some(4404));
+    assert_eq!(from("2001:db8:1:2:ffff::9").await, Some(4429));
+    assert_eq!(from("[2001:db8:1:2::5]:443").await, Some(4429));
+    assert_eq!(from("2001:db8:1:3::1").await, Some(4404));
+    assert_eq!(from("198.51.100.4").await, Some(4404));
+    assert_eq!(from("::ffff:198.51.100.4").await, Some(4429));
+    assert_eq!(from("198.51.100.4:5555").await, Some(4429));
+}
