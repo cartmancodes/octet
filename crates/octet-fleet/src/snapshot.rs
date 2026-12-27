@@ -96,6 +96,13 @@ pub enum SnapshotError {
     /// hexadecimal object ID, so it is never given to git.
     #[error("{0:?} is not a git object ID")]
     NotAnObjectId(String),
+    /// The repository's own config defines a filter driver whose name `-c`
+    /// cannot spell, so it cannot be switched off for Octet's git.
+    #[error(
+        "the repository's git config defines the filter driver {0:?}, which cannot be switched \
+         off for Octet's snapshots; remove it from .git/config"
+    )]
+    UnswitchableFilter(String),
     /// Git could not be run, or a file could not be copied.
     #[error("snapshot I/O: {0}")]
     Io(#[from] std::io::Error),
@@ -152,15 +159,88 @@ where
     cmd
 }
 
-/// A [`command`] that reads and writes the index at `index`.
-fn on_index<I, S>(dir: &Path, index: &Path, args: I) -> Command
+/// The `-c` arguments that switch off every filter driver the repository at
+/// `dir` defines in its own config: the `local` and `worktree` scopes, and
+/// the files they include (which git lists under the including scope). A
+/// step that can write `.git/config` or `.git/info/attributes` must not get
+/// a command run by Octet's own git; drivers from the global and system
+/// config keep working. A listing that cannot be read, or a driver name `-c`
+/// cannot spell (one with `=` or a line break), is an error.
+async fn repo_filter_overrides(dir: &Path) -> Result<Vec<String>, SnapshotError> {
+    let args = ["config", "--list", "--show-scope", "-z"];
+    let mut cmd = Command::new("git");
+    // In a group of its own, as every git here: a terminal's Ctrl+C is for
+    // Octet, not for its git.
+    cmd.args(args)
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .process_group(0)
+        .kill_on_drop(true);
+    for name in INHERITED {
+        cmd.env_remove(name);
+    }
+    let out = cmd.output().await?;
+    if !out.status.success() {
+        return Err(SnapshotError::Git {
+            args: args.join(" "),
+            status: out.status.to_string(),
+            stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        });
+    }
+    // `-z`: each entry is `<scope> NUL <key> [LF <value>] NUL`.
+    let mut names = std::collections::BTreeSet::new();
+    let mut fields = out.stdout.split(|&b| b == 0);
+    while let (Some(scope), Some(entry)) = (fields.next(), fields.next()) {
+        if !matches!(scope, b"local" | b"worktree") {
+            continue;
+        }
+        let key = entry.split(|&b| b == b'\n').next().unwrap_or_default();
+        let key = String::from_utf8_lossy(key);
+        let Some(rest) = key.strip_prefix("filter.") else {
+            continue;
+        };
+        if let Some((name, _variable)) = rest.rsplit_once('.') {
+            names.insert(name.to_owned());
+        }
+    }
+    let mut overrides = Vec::new();
+    for name in names {
+        if name.contains(['=', '\n', '\r']) {
+            return Err(SnapshotError::UnswitchableFilter(name));
+        }
+        for setting in ["clean=", "smudge=", "process=", "required=false"] {
+            overrides.push("-c".to_owned());
+            overrides.push(format!("filter.{name}.{setting}"));
+        }
+    }
+    Ok(overrides)
+}
+
+/// A [`command`] in `dir` with the repository's own filter drivers switched
+/// off ([`repo_filter_overrides`]): every git call snapshots make.
+async fn command_in<I, S>(dir: &Path, args: I) -> Result<Command, SnapshotError>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    let mut cmd = command(dir, args);
+    let overrides = repo_filter_overrides(dir).await?;
+    let all: Vec<std::ffi::OsString> = overrides
+        .into_iter()
+        .map(Into::into)
+        .chain(args.into_iter().map(|arg| arg.as_ref().to_owned()))
+        .collect();
+    Ok(command(dir, all))
+}
+
+/// A [`command_in`] that reads and writes the index at `index`.
+async fn on_index<I, S>(dir: &Path, index: &Path, args: I) -> Result<Command, SnapshotError>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut cmd = command_in(dir, args).await?;
     cmd.env("GIT_INDEX_FILE", index);
-    cmd
+    Ok(cmd)
 }
 
 /// Runs `cmd` to completion, feeding it `input`; its standard output.
@@ -185,10 +265,16 @@ pub(crate) async fn exec(mut cmd: Command, input: &[u8]) -> Result<Vec<u8>, Snap
     let (fed, out) = tokio::join!(feed, child.wait_with_output());
     let out = out?;
     if !out.status.success() {
-        let args: Vec<_> = cmd
-            .as_std()
-            .get_args()
-            .skip(CONFIG.len())
+        // After the fixed config and the filter overrides: every leading
+        // `-c` pair.
+        let all: Vec<_> = cmd.as_std().get_args().collect();
+        let mut start = 0;
+        while all.get(start).is_some_and(|arg| *arg == "-c") {
+            start += 2;
+        }
+        let args: Vec<_> = all
+            .iter()
+            .skip(start)
             .map(|arg| arg.to_string_lossy())
             .collect();
         return Err(SnapshotError::Git {
@@ -208,7 +294,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    exec(command(dir, args), &[]).await
+    exec(command_in(dir, args).await?, &[]).await
 }
 
 /// Standard output as one line of text, without its newline.
@@ -225,7 +311,9 @@ fn path_of(out: &[u8]) -> PathBuf {
 
 /// The top level of the work tree `dir` is in.
 async fn toplevel(dir: &Path) -> Result<PathBuf, SnapshotError> {
-    match git(dir, ["rev-parse", "--show-toplevel"]).await {
+    // Only rev-parse's own failure means "not a repository".
+    let cmd = command_in(dir, ["rev-parse", "--show-toplevel"]).await?;
+    match exec(cmd, &[]).await {
         Ok(out) => Ok(path_of(&out)),
         Err(SnapshotError::Git { .. }) => Err(SnapshotError::NotARepository(dir.to_path_buf())),
         Err(other) => Err(other),
@@ -314,7 +402,7 @@ async fn tree_in(top: &Path, scratch_index: &Path) -> Result<String, SnapshotErr
     let scratch = std::path::absolute(scratch_index)?;
     copy_index(top, &scratch).await?;
     // A flagged file's live contents must be read, not its indexed ones.
-    let listed = on_index(top, &scratch, ["ls-files", "-v", "-z"]);
+    let listed = on_index(top, &scratch, ["ls-files", "-v", "-z"]).await?;
     let listed = exec(listed, &[]).await?;
     let mut flagged = Vec::new();
     for (tag, path) in entries(&listed) {
@@ -328,12 +416,13 @@ async fn tree_in(top: &Path, scratch_index: &Path) -> Result<String, SnapshotErr
             top,
             &scratch,
             ["update-index", "--no-assume-unchanged", "-z", "--stdin"],
-        );
+        )
+        .await?;
         exec(clear, &flagged).await?;
     }
     // From the top level, so the whole work tree and not `--cwd`.
-    exec(on_index(top, &scratch, ["add", "-A"]), &[]).await?;
-    let tree = exec(on_index(top, &scratch, ["write-tree"]), &[]).await?;
+    exec(on_index(top, &scratch, ["add", "-A"]).await?, &[]).await?;
+    let tree = exec(on_index(top, &scratch, ["write-tree"]).await?, &[]).await?;
     Ok(line(&tree))
 }
 
@@ -382,7 +471,7 @@ async fn copy_index(top: &Path, scratch: &Path) -> Result<(), SnapshotError> {
 pub async fn keep(repo: &Repo, run: &str, seq: u32, tree: &str) -> Result<String, SnapshotError> {
     let message = format!("octet-fleet {run} {seq}");
     let tree = object_id(tree)?;
-    let mut commit = command(
+    let mut commit = command_in(
         &repo.top,
         [
             "commit-tree",
@@ -392,7 +481,8 @@ pub async fn keep(repo: &Repo, run: &str, seq: u32, tree: &str) -> Result<String
             "--end-of-options",
             tree,
         ],
-    );
+    )
+    .await?;
     commit.envs(IDENTITY);
     let commit = line(&exec(commit, &[]).await?);
     let commit = object_id(&commit)?.to_owned();
@@ -467,7 +557,7 @@ pub async fn check_data_dir(repo: &Repo, data_dir: &Path) -> Result<(), Snapshot
     let mut asked = std::ffi::OsString::from("./");
     asked.push(rel);
     asked.push("/");
-    let mut check = command(&repo.top, ["check-ignore", "-q", "--"]);
+    let mut check = command_in(&repo.top, ["check-ignore", "-q", "--"]).await?;
     check
         .arg(&asked)
         .stdin(Stdio::null())
@@ -567,14 +657,15 @@ async fn clone_with_env(
 ) -> Result<PathBuf, SnapshotError> {
     let target = std::path::absolute(into)?;
     let no_hooks = ["-c", "core.hooksPath=/dev/null"];
-    let mut clone = command(
+    let mut clone = command_in(
         &repo.top,
         no_hooks
             .into_iter()
             .chain(["clone", "--quiet", "--shared", "--no-checkout"])
             // A user's `clone.defaultRemoteName` must not rename it.
             .chain(["--origin", "origin"]),
-    );
+    )
+    .await?;
     clone.envs(env.iter().copied());
     clone.arg(&repo.top).arg(&target);
     exec(clone, &[]).await?;

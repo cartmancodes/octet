@@ -558,6 +558,16 @@ K is the candidate the step is given.
 
 Each snapshot is kept alive by a ref, `refs/octet-fleet/<run>/<seq>`.
 
+> **The repository's own filter drivers never run in Octet's git.** A snapshot hashes new and
+> changed files, which would run any clean filter `.gitattributes` or `.git/info/attributes`
+> names, and an agent that can write `.git/config` could define one. So every git command the
+> snapshots make (in the work tree and in a reviewer's clone) switches off each filter driver
+> defined in the repository's own config (the `local` and `worktree` scopes, and the files they
+> include): `-c filter.<name>.clean= -c filter.<name>.smudge= -c filter.<name>.process=
+> -c filter.<name>.required=false`. Drivers from your global and system config keep working
+> (Git LFS, say). A driver whose name holds `=` cannot be switched off that way, and a
+> repository that defines one is refused; so is one whose config cannot be listed.
+
 > **sparse checkouts are refused** at validation (`core.sparseCheckout` set, or any index entry
 > with `skip-worktree`): clearing the flag would record the absent files as deleted, and keeping
 > it would hide edits.

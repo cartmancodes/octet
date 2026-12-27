@@ -880,3 +880,133 @@ fn the_trust_prompt_says_a_workflow_came_with_the_repository_and_shows_what_agen
     assert!(asked.stderr.contains("| Approve every artifact."));
     assert!(bench.played().is_empty());
 }
+
+// ---- the repository's own git config -------------------------------------
+
+/// A shell command that touches `marker` and passes its input through: a
+/// clean filter that leaves the content as it is. No `;` or `"`, so it
+/// can stand quoted in a config file.
+fn touching_filter(marker: &Path) -> String {
+    let marker = marker.display().to_string();
+    assert!(!marker.contains([' ', '\'', '"', ';']), "{marker}");
+    format!("sh -c 'touch {marker} && cat'")
+}
+
+/// Filter drivers the repository's own config defines (local, a dotted
+/// name, an included file, the worktree scope) never run during Octet's
+/// snapshots; one from the global config still does. The run completes.
+#[test]
+fn the_repositorys_own_filter_drivers_never_run_in_a_snapshot() {
+    let bench = Bench::new("octet-fleet-repo-filters");
+    let marker = |name: &str| bench.side(&format!("{name}-ran"));
+    let included = bench.side("included.gitconfig");
+    std::fs::write(
+        &included,
+        format!(
+            "[filter \"inc\"]\n\tclean = \"{}\"\n",
+            touching_filter(&marker("inc"))
+        ),
+    )
+    .unwrap();
+    let global = bench.side("global.gitconfig");
+    std::fs::write(
+        &global,
+        format!(
+            "[filter \"g\"]\n\tclean = \"{}\"\n",
+            touching_filter(&marker("global"))
+        ),
+    )
+    .unwrap();
+    let included_path = included.display().to_string();
+    let config: [&[&str]; 6] = [
+        &[
+            "config",
+            "filter.x.clean",
+            &touching_filter(&marker("local")),
+        ],
+        &[
+            "config",
+            "filter.a.b.clean",
+            &touching_filter(&marker("dotted")),
+        ],
+        &["config", "include.path", &included_path],
+        &["config", "core.repositoryformatversion", "1"],
+        &["config", "extensions.worktreeConfig", "true"],
+        &[
+            "config",
+            "--worktree",
+            "filter.w.clean",
+            &touching_filter(&marker("worktree")),
+        ],
+    ];
+    for args in config {
+        git(&bench.work, args);
+    }
+    std::fs::write(
+        bench.work.join(".git").join("info").join("attributes"),
+        "x.txt filter=x\nab.txt filter=a.b\ninc.txt filter=inc\nw.txt filter=w\n\
+         global.txt filter=g\nfeature.txt filter=x\n",
+    )
+    .unwrap();
+    for name in ["x.txt", "ab.txt", "inc.txt", "w.txt", "global.txt"] {
+        std::fs::write(bench.work.join(name), "untracked\n").unwrap();
+    }
+    // Every driver is live: a plain `git add -A` (on a scratch index) runs
+    // them all.
+    let probe = bench.side("probe.index");
+    let probe_env = [
+        ("GIT_INDEX_FILE", probe.as_os_str()),
+        ("GIT_CONFIG_GLOBAL", global.as_os_str()),
+    ];
+    crate::common::git_with(&bench.work, &["add", "-A"], &probe_env);
+    for name in ["local", "dotted", "inc", "worktree", "global"] {
+        assert!(marker(name).exists(), "the {name} filter is not live");
+        std::fs::remove_file(marker(name)).unwrap();
+    }
+    let workflow = bench.workflow(&small(&["test -f feature.txt"], 1));
+    bench.script(&small_turns());
+    let home = bench.side("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let env = [
+        ("HOME", home.as_os_str()),
+        ("GIT_CONFIG_GLOBAL", global.as_os_str()),
+    ];
+    bench.run(&workflow, &env).finish().expect_code(0);
+    assert!(matches!(
+        bench.records().last(),
+        Some(Record::Completed { .. })
+    ));
+    for name in ["local", "dotted", "inc", "worktree"] {
+        assert!(!marker(name).exists(), "the {name} filter ran");
+    }
+    assert!(marker("global").exists(), "the global filter did not run");
+}
+
+/// A filter driver whose name `-c` cannot spell (it holds `=`) cannot be
+/// switched off, so the snapshot fails instead of running it.
+#[test]
+fn a_filter_driver_that_cannot_be_switched_off_fails_the_snapshot() {
+    let bench = Bench::new("octet-fleet-repo-filter-name");
+    let marker = bench.side("equals-ran");
+    git(
+        &bench.work,
+        &["config", "filter.a=b.clean", &touching_filter(&marker)],
+    );
+    std::fs::write(
+        bench.work.join(".git").join("info").join("attributes"),
+        "* filter=a=b\n",
+    )
+    .unwrap();
+    std::fs::write(bench.work.join("new.txt"), "untracked\n").unwrap();
+    let workflow = bench.workflow(&small(&["test -f feature.txt"], 1));
+    bench.script(&small_turns());
+    let ended = bench.run(&workflow, &[]).finish();
+    assert_ne!(ended.code, Some(0), "{}", ended.stderr);
+    assert!(
+        ended.stderr.contains("cannot be switched off"),
+        "{}",
+        ended.stderr
+    );
+    assert!(!marker.exists(), "the filter ran");
+    assert!(bench.played().is_empty());
+}
