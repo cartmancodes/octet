@@ -274,10 +274,11 @@ export interface AllowAllItem {
   /** Its session's name, and its Mac's with several. */
   name: string;
   macName?: string;
-  /** What it runs: its command's first line (drawn whole, as the card draws it), else its action. */
+  /** What it runs: its command's first line that is not blank (drawn whole, as the card draws it);
+   * for an edit, its first file; else its action. */
   what: string;
-  /** Lines of its command past the first. */
-  more: number;
+  /** What else it holds, in words ("+2 more lines", "+1 more file"); empty when nothing. */
+  more: string;
 }
 
 export interface AllowAll {
@@ -435,11 +436,26 @@ export function useAllowAll({ needs, ready, macs, showing, covered, send, ledger
   );
 }
 
+/** "+1 more line", "+3 more files"; empty for none. */
+const plural = (n: number, what: string): string => (n <= 0 ? "" : n === 1 ? `+1 more ${what}` : `+${n} more ${what}s`);
+
 /** How Allow all's sheet lists the request `approval` of card `item`. */
 function listed(key: string, item: InboxItem, approval: ApprovalInfo): AllowAllItem {
-  const { command, action } = approval.summary;
-  const lines = command ? foldCommand(command).text.split("\n") : [];
-  const out: AllowAllItem = { key, name: item.name, what: lines[0] || action, more: Math.max(0, lines.length - 1) };
+  const { command, action, files } = approval.summary;
+  const out: AllowAllItem = { key, name: item.name, what: action, more: "" };
+  if (command) {
+    // Its first line that shows something: a command that opens on a blank line is not "Bash".
+    const lines = foldCommand(command).text.split("\n");
+    const first = lines.findIndex((line) => line.trim() !== "");
+    if (first >= 0) {
+      out.what = lines[first] ?? action;
+      out.more = plural(lines.filter((line, i) => i !== first && line.trim() !== "").length, "line");
+    }
+  } else if (files.length > 0) {
+    // An edit: its first file, and how many more.
+    out.what = files[0] ?? action;
+    out.more = plural(files.length - 1, "file");
+  }
   if (item.macName !== undefined) out.macName = item.macName;
   return out;
 }
