@@ -2080,12 +2080,20 @@ async fn no_replayed_event_follows_the_unsubscribe_ack() {
     assert_eq!(recv(&mut phone).await, ack(5, "Subscribed"));
 }
 
-/// Runs git in `dir` as the person at the desk would.
+/// Runs git in `dir` as the person at the desk would, with an empty home and no global or
+/// system config, so the machine's user's git config never reaches it. (The in-process hub's
+/// own git runs with the test process's environment: the hub offers no seam for another.)
 fn git_in(dir: &Path, args: &[&str]) -> String {
+    let home = std::env::temp_dir().join("octet-git-empty-home");
+    std::fs::create_dir_all(&home).expect("an empty home");
     let out = std::process::Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(args)
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
