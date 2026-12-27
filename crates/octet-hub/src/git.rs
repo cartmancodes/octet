@@ -626,10 +626,10 @@ impl Git {
     /// stdin, the repository's hooks running: the new commit's short hash (empty if git would
     /// not say it). It is refused, before anything is staged, when the repository's own config
     /// names a program ([`COMMIT_AT_THE_DESK`]) or cannot be checked, and while a merge,
-    /// rebase, cherry-pick or revert is under way. `clear` is the hub's latest word on whether the session's turn allows a
-    /// commit; it is looked at again just before `add`. A turn that starts after that look is
-    /// not seen (the window is the time `add` takes to start, and the hub only learns of a
-    /// turn when its bridge says so).
+    /// rebase, cherry-pick or revert is under way. `clear` is the hub's latest word on whether
+    /// the session's turn allows a commit; it is looked at again just before `add`. A turn that
+    /// starts after that look is not seen (the window is the time `add` takes to start, and the
+    /// hub only learns of a turn when its bridge says so).
     pub(crate) async fn commit(
         &self,
         ws: &Path,
