@@ -328,6 +328,39 @@ fn a_rounds_decision_has_the_max_rounds_ceiling() {
     ));
 }
 
+/// A run that has ended says so on `resume`, before any check of its
+/// record: not that its binding record is missing.
+#[test]
+fn an_ended_run_says_it_has_ended_before_its_record_is_checked() {
+    let bench = Bench::new("octet-fleet-ended-first");
+    paused_at_the_round_limit(&bench);
+    bench
+        .resume_args(&["--decision", "rounds", "--rounds", "2"])
+        .finish()
+        .expect_code(0);
+    let binding = bench
+        .data
+        .join("fleet")
+        .join("trusted")
+        .join("runs")
+        .join(format!("{}.json", bench.run_id()));
+    std::fs::remove_file(&binding).unwrap();
+    let records = bench.records();
+    let again = bench.resume_args(&[]).finish();
+    again.expect_code(0);
+    assert!(!again.stderr.contains("binding record"), "{}", again.stderr);
+    for decision in ["stop", "retry"] {
+        let refused = bench.resume_args(&["--decision", decision]).finish();
+        refused.expect_code(2);
+        assert!(
+            refused.stderr.contains("has ended") && !refused.stderr.contains("binding record"),
+            "{decision}: {}",
+            refused.stderr
+        );
+    }
+    assert_eq!(bench.records(), records);
+}
+
 /// The trust hash of `workflow`, as `octet fleet run` computes it.
 fn trust_hash(bench: &Bench, workflow: &serde_json::Value) -> String {
     use std::io::Write as _;

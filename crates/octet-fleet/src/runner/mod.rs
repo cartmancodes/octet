@@ -263,6 +263,15 @@ pub async fn resume(
     io: RunnerIo,
 ) -> Result<RunEnd, RunnerError> {
     let (dir, file) = store::open(data_dir, run).await?;
+    // An ended run says so before its record is checked.
+    if let Some(end) = ended_already(&dir, &file).await? {
+        if decision.is_some() {
+            return Err(RunnerError::Refused(format!(
+                "run {run} has ended; it takes no decision"
+            )));
+        }
+        return Ok(end);
+    }
     let stopping = decision == Some(Decision::Stop);
     if stopping && store::check_binding(data_dir, run, &file).await? != store::Bound::Same {
         return stop_unchecked(data_dir, run, dir, file, io).await;
@@ -376,6 +385,17 @@ async fn check_bound(data_dir: &Path, run: &str, file: &RunFile) -> Result<(), R
             path.display()
         ))),
     }
+}
+
+/// How run `dir` ended, if its log says it has. Only the run's own log and
+/// artifact metadata are read, and replayed (pure); nothing from the record
+/// runs. A log the record's workflow cannot replay is left to the checks.
+async fn ended_already(dir: &store::RunDir, file: &RunFile) -> Result<Option<RunEnd>, RunnerError> {
+    let records = store::read_log(dir).await?;
+    let metas = store::read_artifact_metas(dir).await?;
+    Ok(replay(&file.workflow, &records, &metas)
+        .ok()
+        .and_then(|state| ended(&state)))
 }
 
 /// Stops run `run`, whose `run.json` its binding record does not vouch for
