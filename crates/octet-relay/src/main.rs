@@ -3,7 +3,7 @@
 //! the header the proxy in front writes the client's address to. `octet-relay probe <url>` checks
 //! a running relay end to end, and exits 0, or prints why it failed and exits 1.
 #![forbid(unsafe_code)]
-use octet_relay::{Config, probe, serve};
+use octet_relay::{Config, Limits, probe, serve};
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use std::{
     env::{self, VarError},
@@ -74,14 +74,18 @@ async fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match raise_open_files() {
-        Some(files) => eprintln!("octet-relay: open files {files}"),
-        None => eprintln!("octet-relay: open files unlimited"),
-    }
     let config = Config {
         client_address_header,
         ..Config::default()
     };
+    let files = raise_open_files();
+    match files {
+        Some(files) => eprintln!("octet-relay: open files {files}"),
+        None => eprintln!("octet-relay: open files unlimited"),
+    }
+    if let Some(warning) = few_files(files, files_needed(&config.limits)) {
+        eprintln!("{warning}");
+    }
     match serve(listener, config, stopped()).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -109,19 +113,51 @@ fn listen_host(value: Result<String, VarError>) -> Result<IpAddr, String> {
 /// rather than the platform's soft default (often 1,024): the soft limit in force after, `None`
 /// when it is unlimited. A raise the system refuses is logged and leaves it as it was.
 fn raise_open_files() -> Option<u64> {
-    let limit = getrlimit(Resource::Nofile);
-    if limit.current == limit.maximum {
-        return limit.current;
-    }
-    let raised = Rlimit {
-        current: limit.maximum,
-        maximum: limit.maximum,
-    };
-    // Read back: some platforms clamp or refuse the limit asked for; the limit logged is read back.
-    if let Err(error) = setrlimit(Resource::Nofile, raised) {
+    let (limit, refusal) = raise(
+        || getrlimit(Resource::Nofile),
+        |raised| setrlimit(Resource::Nofile, raised),
+    );
+    if let Some(error) = refusal {
         eprintln!("octet-relay: could not raise the open-file limit: {error}");
     }
-    getrlimit(Resource::Nofile).current
+    limit
+}
+
+/// [`raise_open_files`] over the system's calls, `get` and `set`: asks `set` once for the hard
+/// limit as both soft and hard, unless the soft limit already is the hard one (then it asks
+/// nothing). The soft limit read back afterwards, since some platforms clamp or refuse the limit
+/// asked for, and the refusal, if `set` made one.
+fn raise<E>(
+    get: impl Fn() -> Rlimit,
+    set: impl FnOnce(Rlimit) -> Result<(), E>,
+) -> (Option<u64>, Option<E>) {
+    let limit = get();
+    if limit.current == limit.maximum {
+        return (limit.current, None);
+    }
+    let refusal = set(Rlimit {
+        current: limit.maximum,
+        maximum: limit.maximum,
+    })
+    .err();
+    (get().current, refusal)
+}
+
+/// The open files the relay's ceilings can use at once: every socket, and every connection still
+/// sending its request. A few more (the listener, the log) are not counted.
+fn files_needed(limits: &Limits) -> u64 {
+    u64::try_from(limits.sockets.saturating_add(limits.handshakes)).unwrap_or(u64::MAX)
+}
+
+/// The warning for an open-file `limit` below the `needed` files: the ceilings could not be
+/// reached, and a connection past it fails at accept. `None` when it is enough, or unlimited.
+fn few_files(limit: Option<u64>, needed: u64) -> Option<String> {
+    let limit = limit.filter(|limit| *limit < needed)?;
+    Some(format!(
+        "octet-relay: warning: the open-file limit {limit} is below the {needed} the default \
+         ceilings can use; connections past it will fail at accept (raise the hard limit, \
+         e.g. --ulimit nofile=65536:65536)"
+    ))
 }
 
 /// Resolves at `SIGTERM` (how a platform stops a container) or Ctrl-C.
@@ -162,6 +198,73 @@ mod tests {
         assert!(listen_host(Err(VarError::NotUnicode(OsString::from("x")))).is_err());
     }
 
+    fn limit(current: Option<u64>, maximum: Option<u64>) -> Rlimit {
+        Rlimit { current, maximum }
+    }
+
+    /// What `raise` asked of `set`, in order, and what it came to, for a limit that reads as
+    /// `before` and, once a request is made, as `after_set` (`Err` leaves it unchanged).
+    fn raised(before: Rlimit, after_set: Result<(), &'static str>) -> (Vec<Rlimit>, Option<u64>) {
+        let in_force = std::cell::Cell::new(before);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let (now, _) = raise(
+            || in_force.get(),
+            |wanted| {
+                asked.borrow_mut().push(wanted);
+                after_set.inspect(|()| in_force.set(wanted))
+            },
+        );
+        (asked.into_inner(), now)
+    }
+
+    #[test]
+    fn a_lower_soft_limit_is_raised_to_the_hard_one_in_one_request() {
+        let (asked, now) = raised(limit(Some(1024), Some(4096)), Ok(()));
+        assert_eq!(asked, [limit(Some(4096), Some(4096))]);
+        assert_eq!(now, Some(4096));
+        let (asked, now) = raised(limit(Some(1024), None), Ok(()));
+        assert_eq!(asked, [limit(None, None)]);
+        assert_eq!(now, None);
+    }
+
+    #[test]
+    fn a_limit_already_at_the_hard_one_is_left_alone() {
+        for (current, maximum) in [(Some(4096), Some(4096)), (None, None)] {
+            let (asked, now) = raised(limit(current, maximum), Ok(()));
+            assert!(
+                asked.is_empty(),
+                "asked {asked:?} of {current:?}/{maximum:?}"
+            );
+            assert_eq!(now, current);
+        }
+    }
+
+    #[test]
+    fn a_refused_raise_leaves_the_limit_as_read_back_and_says_why() {
+        let (asked, now) = raised(limit(Some(1024), Some(4096)), Err("refused"));
+        assert_eq!(asked.len(), 1);
+        assert_eq!(now, Some(1024));
+        let (_, refusal) = raise(|| limit(Some(1024), Some(4096)), |_| Err("refused"));
+        assert_eq!(refusal, Some("refused"));
+        let (_, refusal) = raise(|| limit(Some(1024), Some(4096)), |_| Ok::<(), &str>(()));
+        assert_eq!(refusal, None);
+    }
+
+    #[test]
+    fn a_limit_below_what_the_ceilings_need_is_warned_of_and_one_above_it_is_not() {
+        let ceilings = Limits::default();
+        let needed = u64::try_from(ceilings.sockets + ceilings.handshakes).unwrap();
+        assert_eq!(files_needed(&ceilings), needed);
+        let warning = few_files(Some(1024), needed).expect("1,024 is too few");
+        assert!(
+            warning.contains("1024") && warning.contains(&needed.to_string()),
+            "{warning}"
+        );
+        assert!(few_files(Some(needed - 1), needed).is_some());
+        assert!(few_files(Some(needed), needed).is_none());
+        assert!(few_files(None, needed).is_none());
+    }
+
     #[test]
     fn the_open_file_limit_is_raised_and_never_lowered() {
         let before = getrlimit(Resource::Nofile);
@@ -173,7 +276,5 @@ mod tests {
             (Some(limit), Some(than)) => limit >= than,
         };
         assert!(at_least(after, before.current), "{after:?} < {before:?}");
-        // Raised to the hard limit, unless that is unlimited (which some platforms clamp or refuse).
-        assert!(after == before.maximum || before.maximum.is_none());
     }
 }

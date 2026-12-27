@@ -218,9 +218,10 @@ at the default ceilings the relay needs about 22,000 (20,000 sockets and 2,000 r
 few more. Many container runtimes start a process with a soft limit of 1,024, under which new
 connections fail at accept long before the ceilings, and the log fills with `accept failed: Too
 many open files`. At start-up the relay raises its soft limit to the hard limit and logs the
-result (`octet-relay: open files N`), so it is the hard limit that must be high enough. Run the
-container with a limit above that (`--ulimit nofile=65536:65536` with
-`docker run`, or the platform's setting), and check the platform's real limit after a deploy.
+result (`octet-relay: open files N`; a limit below what the ceilings need adds a `warning` line),
+so it is the hard limit that must be high enough. Run the container with a limit above that
+(`--ulimit nofile=65536:65536` with `docker run`, or the platform's setting), and check the
+platform's real limit after a deploy.
 
 ## Updating and rolling back
 
