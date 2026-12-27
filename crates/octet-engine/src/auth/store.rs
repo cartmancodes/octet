@@ -872,14 +872,18 @@ mod tests {
     #[test]
     fn the_nix_profile_folders_count_only_when_root_owns_them() {
         use std::os::unix::fs::MetadataExt as _;
-        // The name comes from the process's own uid, never from `$USER`.
+        // The name comes from the process's own uid, never from `$USER`. A
+        // uid with no name (a container run as a bare uid) has nothing to
+        // compare: `id -un` fails there, and the check is skipped.
         if cfg!(target_os = "linux") {
             let id = Command::new("id").arg("-un").output().unwrap();
-            let name = String::from_utf8(id.stdout).unwrap();
-            assert_eq!(
-                own_user_name().as_deref(),
-                Some(std::ffi::OsStr::new(name.trim()))
-            );
+            if id.status.success() {
+                let name = String::from_utf8(id.stdout).unwrap();
+                assert_eq!(
+                    own_user_name().as_deref(),
+                    Some(std::ffi::OsStr::new(name.trim()))
+                );
+            }
         } else {
             assert_eq!(own_user_name(), None, "no /proc here");
         }
