@@ -15,9 +15,30 @@
 //!   `GIT_OPTIONAL_LOCKS=0` and `LC_ALL=C` are set. Read calls add `--no-optional-locks`.
 //! - **Programs the repository names.** No fsmonitor hook runs (`core.fsmonitor=false`), and
 //!   diffs and numstat take `--no-ext-diff --no-textconv`, so no `diff.external` or textconv
-//!   driver runs. A `filter.<name>.clean` that `.gitattributes` names still runs when numstat,
-//!   a tracked file's diff or `add` reads a changed file, and the commit hooks run: that is the
-//!   user's own configured filter and hooks, doing what they do at the desk (accepted).
+//!   driver runs. A file anything in the workspace can write (an agent, say) holds the
+//!   repository's own config (`.git/config`, the worktree's config, and the files they
+//!   include), so a filter driver defined there is not the user's: each read call (`changes`
+//!   and `diff`) first lists the config (`git config --list --show-scope -z`) and switches off
+//!   every filter driver defined at repository level, for that call, with `-c` (see
+//!   [`repo_filter_overrides`]); a config it cannot list, or a driver `-c` cannot name, refuses
+//!   the call. A filter driver of the user's global or system config (git-lfs installed for the
+//!   user, say) still runs. A commit is refused, before anything is staged, when the
+//!   repository's own config names a filter driver, hooks (a hooks folder, `core.hooksPath`, or
+//!   any `hook.*` key, hooks defined in config), a signing program (`gpg.program`,
+//!   `gpg.<format>.program`, `gpg.ssh.defaultKeyCommand`) or a program a gc runs
+//!   (`gc.recentObjectsHook`): the phone is told to commit at the desk. The phone's `add` and
+//!   `commit` take `-c maintenance.auto=false -c gc.auto=0`, so whatever the repository's config
+//!   asks, a commit starts no automatic maintenance or gc, which would run programs and hooks of
+//!   its own and, detached, outlive the call. Hooks already in `.git/hooks` run on a commit as
+//!   they do at the desk. A file edit alone cannot make a new hook executable, but an agent that
+//!   may edit files can rewrite an existing hook in place, which keeps its mode: an existing
+//!   hook runs whoever last wrote it. A submodule has a config of its own
+//!   (`.git/modules/<name>/config`, or wherever its `.git` file points), which is just as
+//!   writable, so git never runs inside a submodule for the phone: every read call takes
+//!   `--ignore-submodules=dirty` (diffs also `--submodule=short`), so a submodule whose HEAD
+//!   moved is still listed and one with changes only inside it is not; and a commit is refused,
+//!   before anything is staged, when the index holds a submodule in the workspace (a gitlink,
+//!   from `ls-files --stage`, which reads only the index), since `add` would look inside it.
 //! - **Time.** A call runs in a process group of its own, which is killed when the call takes
 //!   over 10 seconds, or when the call is dropped before git ended, so no hook outlives it. At
 //!   most two calls run at once; a third is refused as busy.
@@ -114,6 +135,108 @@ pub(crate) const MERGE_FIRST: &str = "Finish the merge at the desk first";
 pub(crate) const GIT_TIMED_OUT: &str = "Git took too long; try again";
 /// The refusal when git cannot be started.
 const NO_GIT: &str = "Couldn't run git on the Mac";
+/// The refusal of a read call or a commit when the repository's git config cannot be checked
+/// for the programs it names, or names a filter the hub cannot switch off.
+pub(crate) const REPO_CONFIG_REFUSED: &str =
+    "Couldn't check this repository's git config for programs it runs; look at the desk";
+/// The refusal of a commit when the repository's own git config names a program git would run.
+pub(crate) const COMMIT_AT_THE_DESK: &str = "This repository's own git config names a program \
+     git would run (a filter, hooks or a signing program); commit at the desk";
+/// The refusal of a commit in a workspace whose index holds a submodule.
+pub(crate) const SUBMODULES_AT_THE_DESK: &str =
+    "This workspace has submodules, whose own git config git would read; commit at the desk";
+/// The refusal of a commit when the index cannot be listed to look for submodules.
+const SUBMODULES_UNCHECKED: &str =
+    "Couldn't check this workspace for submodules; commit at the desk";
+/// What every read call takes so that git never runs inside a submodule's working tree (where
+/// the submodule's own config would name its programs): a submodule whose HEAD moved is still
+/// listed, one with only changes inside it is not.
+const NO_SUBMODULE_WORK: &str = "--ignore-submodules=dirty";
+/// The most bytes read of the config listing.
+const CONFIG_OUTPUT: usize = 1024 * 1024;
+/// Settings that name a program a commit would run, besides a filter driver and a `hook.*` key
+/// (hooks defined in config), as `git config --list` spells them.
+const COMMIT_PROGRAMS: [&[u8]; 7] = [
+    b"core.hookspath",
+    b"gpg.program",
+    b"gpg.openpgp.program",
+    b"gpg.ssh.program",
+    b"gpg.x509.program",
+    b"gpg.ssh.defaultkeycommand",
+    b"gc.recentobjectshook",
+];
+/// What a phone's `add` and `commit` take, before anything else: no automatic maintenance or gc,
+/// whatever the repository's config asks, so a commit starts no `gc`, `prune` or `repack` (nor
+/// their hooks), and nothing outlives the call in a process group of its own.
+const NO_AUTO_MAINTENANCE: [&str; 4] = ["-c", "maintenance.auto=false", "-c", "gc.auto=0"];
+
+/// The keys set at repository level, from what `git config --list --show-scope -z` printed:
+/// in the `local` and `worktree` scopes, which take in the files they include. `None` when the
+/// listing is not whole.
+fn repository_keys(listing: &[u8]) -> Option<Vec<&[u8]>> {
+    let Some(entries) = listing.strip_suffix(b"\0") else {
+        return listing.is_empty().then(Vec::new);
+    };
+    // `scope NUL key LF value NUL`, or `scope NUL key NUL` for a key with no value.
+    let fields: Vec<&[u8]> = entries.split(|&b| b == 0).collect();
+    let (pairs, []) = fields.as_chunks::<2>() else {
+        return None;
+    };
+    let keys = pairs
+        .iter()
+        .filter(|[scope, _]| matches!(*scope, b"local" | b"worktree"))
+        .filter_map(|[_, entry]| entry.split(|&b| b == b'\n').next())
+        .collect();
+    Some(keys)
+}
+
+/// The name of the filter driver whose program `key` sets (`filter.<name>.clean`, `.smudge` or
+/// `.process`), if it sets one.
+fn filter_program(key: &[u8]) -> Option<&[u8]> {
+    let rest = key.strip_prefix(b"filter.")?;
+    let dot = rest.iter().rposition(|&b| b == b'.')?;
+    matches!(&rest[dot + 1..], b"clean" | b"smudge" | b"process").then_some(&rest[..dot])
+}
+
+/// The `-c` options that switch off, for one git call, every filter driver the repository's
+/// own config defines, from what `git config --list --show-scope -z` printed: for each driver
+/// whose `clean`, `smudge` or `process` the `local` or `worktree` scope sets (or a file either
+/// includes), `filter.<name>.clean=`, `.smudge=`, `.process=` and `.required=false`. Git reads
+/// `-c` after every config file and runs no command that is empty, so the driver does nothing
+/// and the files pass as they are. Drivers of the user's global and system config are left
+/// alone. `None`, for the caller to refuse, when the listing is not whole or names a driver
+/// that `-c` cannot carry (one with `=` in its name).
+pub(crate) fn repo_filter_overrides(listing: &[u8]) -> Option<Vec<OsString>> {
+    let mut names: Vec<&[u8]> = Vec::new();
+    for name in repository_keys(listing)?
+        .into_iter()
+        .filter_map(filter_program)
+    {
+        if name.contains(&b'=') {
+            return None;
+        }
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let overrides = names.iter().flat_map(|name| {
+        ["clean=", "smudge=", "process=", "required=false"].map(|setting| {
+            let option = [&b"filter."[..], name, b".", setting.as_bytes()].concat();
+            [OsString::from("-c"), OsString::from_vec(option)]
+        })
+    });
+    Some(overrides.flatten().collect())
+}
+
+/// `args` after `overrides`, which are top-level options.
+fn after<S: AsRef<OsStr>>(overrides: &[OsString], args: &[S]) -> Vec<OsString> {
+    let args = args.iter().map(|arg| arg.as_ref().to_owned());
+    overrides.iter().cloned().chain(args).collect()
+}
+
+fn config_refused() -> Refusal {
+    refusal(Code::Unavailable, REPO_CONFIG_REFUSED)
+}
 /// What a failed git call says when git itself said nothing.
 const GIT_FAILED: &str = "Git failed";
 
@@ -316,8 +439,9 @@ impl Git {
         self.calls.load(Ordering::Relaxed)
     }
 
-    /// What `ws` changed against HEAD: a `rev-parse` for the repository's top, one `status` and
-    /// one `numstat` (with a `hash-object` for the empty tree before the first commit), and the
+    /// What `ws` changed against HEAD: a `rev-parse` for the repository's top, a `config` for
+    /// the filters to switch off, one `status` and one `numstat` (with a `hash-object` for the
+    /// empty tree before the first commit), and the
     /// lines of each listed untracked file counted from at most its first 1 MiB. Counting reads
     /// at most 8 MiB in all and takes at most the call's time limit; files past either are
     /// listed `+0 −0` (the protocol has no "not counted"), and the listing is never refused for
@@ -325,9 +449,11 @@ impl Git {
     ///
     /// # Errors
     ///
-    /// Not a repository, a timeout, or git's own words.
+    /// Not a repository, a config that cannot be checked ([`REPO_CONFIG_REFUSED`]), a timeout,
+    /// or git's own words.
     pub(crate) async fn changes(&self, ws: &Path) -> Result<Changes, Refusal> {
         let top = self.top(ws).await?;
+        let off = self.filters_off(ws).await?;
         let status = [
             READ_ONLY,
             "status",
@@ -335,11 +461,12 @@ impl Git {
             "--branch",
             "-z",
             "--untracked-files=all",
+            NO_SUBMODULE_WORK,
             "--",
             HERE,
         ];
         let ran = self
-            .run(ws, &status, None, Keep::Head(self.list_limit))
+            .run(ws, &after(&off, &status), None, Keep::Head(self.list_limit))
             .await?;
         // Output past its limit was cut off by the hub: what came is listed, and `more` says
         // there was more. `top` found a work tree, so any other failure is git's to explain (a
@@ -354,7 +481,7 @@ impl Git {
         } else {
             "HEAD".to_owned()
         };
-        let counts = self.numstat(ws, &base).await?;
+        let counts = self.numstat(ws, &base, &off).await?;
         let total = status.entries.len();
         let mut files = Vec::new();
         let mut listed = HashMap::new();
@@ -422,11 +549,12 @@ impl Git {
     }
 
     /// `(added, deleted, binary)` of each tracked file of `ws` changed against `base`, by path
-    /// from the top, from one `numstat`.
+    /// from the top, from one `numstat` that takes the options `off`.
     async fn numstat(
         &self,
         ws: &Path,
         base: &str,
+        off: &[OsString],
     ) -> Result<HashMap<Vec<u8>, (u64, u64, bool)>, Refusal> {
         // `--no-relative`: a user's `diff.relative` would name paths from the workspace, and
         // they would match none of the status's, which are from the top.
@@ -437,13 +565,14 @@ impl Git {
             "--no-relative",
             "--no-ext-diff",
             "--no-textconv",
+            NO_SUBMODULE_WORK,
             "-z",
             base,
             "--",
             HERE,
         ];
         let ran = self
-            .run(ws, &numstat, None, Keep::Head(self.list_limit))
+            .run(ws, &after(off, &numstat), None, Keep::Head(self.list_limit))
             .await?;
         if !ran.status.success() && !ran.clipped {
             return Err((Code::Unavailable, words(&ran)));
@@ -456,17 +585,18 @@ impl Git {
     ///
     /// # Errors
     ///
-    /// A timeout, or git's own words (the file went since it was listed, say).
+    /// A config that cannot be checked ([`REPO_CONFIG_REFUSED`]), a timeout, or git's own words
+    /// (the file went since it was listed, say).
     pub(crate) async fn diff(&self, target: &DiffTarget) -> Result<DiffInfo, Refusal> {
-        let mut args: Vec<OsString> = [
+        let off = self.filters_off(&target.top).await?;
+        let read = [
             READ_ONLY,
             "diff",
             "--no-color",
             "--no-ext-diff",
             "--no-textconv",
-        ]
-        .map(OsString::from)
-        .to_vec();
+        ];
+        let mut args = after(&off, &read);
         if target.file.untracked {
             // `-` alone would be stdin.
             let raw = &target.file.raw;
@@ -477,7 +607,14 @@ impl Git {
             // A literal pathspec: a name such as `*` or `:(glob)x` is only itself. A rename is
             // diffed over both its names, so it shows as one.
             let literal = |raw: &[u8]| OsString::from_vec([&b":(literal)"[..], raw].concat());
-            args.extend(["-M", target.base.as_str(), "--"].map(OsString::from));
+            let base = target.base.as_str();
+            let submodule = [NO_SUBMODULE_WORK, "--submodule=short"];
+            args.extend(
+                submodule
+                    .into_iter()
+                    .chain(["-M", base, "--"])
+                    .map(OsString::from),
+            );
             args.push(literal(&target.file.raw));
             if let Some(orig) = &target.file.orig {
                 args.push(literal(orig));
@@ -521,11 +658,15 @@ impl Git {
 
     /// Stages everything in `ws` (and nothing outside it) and commits it with `message` on
     /// stdin, the repository's hooks running: the new commit's short hash (empty if git would
-    /// not say it). It is refused, before anything is staged, while a merge, rebase,
-    /// cherry-pick or revert is under way. `clear` is the hub's latest word on whether the session's turn allows a
-    /// commit; it is looked at again just before `add`. A turn that starts after that look is
-    /// not seen (the window is the time `add` takes to start, and the hub only learns of a
-    /// turn when its bridge says so).
+    /// not say it). It is refused, before anything is staged, when the repository's own config
+    /// names a program ([`COMMIT_AT_THE_DESK`]) or cannot be checked, when the workspace holds
+    /// a submodule ([`SUBMODULES_AT_THE_DESK`]), and while a merge, rebase, cherry-pick or
+    /// revert is under way. `clear` is the hub's latest word on whether the session's turn
+    /// allows a commit; it is looked at again just before `add`. A turn that starts after that
+    /// look is not seen (the window is the time `add` takes to start, and the hub only learns of
+    /// a turn when its bridge says so). The config is looked at once, before the status and
+    /// `add`: a change to it after that look, which needs something writing while no turn runs,
+    /// is not seen either.
     pub(crate) async fn commit(
         &self,
         ws: &Path,
@@ -545,6 +686,19 @@ impl Git {
         added: &mut bool,
     ) -> Result<String, Refusal> {
         self.top(ws).await?;
+        let listing = self.config_listing(ws).await?;
+        let keys = repository_keys(&listing).ok_or_else(config_refused)?;
+        let names_program = |key: &&[u8]| {
+            COMMIT_PROGRAMS.contains(key)
+                || key.starts_with(b"hook.")
+                || filter_program(key).is_some()
+        };
+        if keys.iter().any(names_program) {
+            return Err(refusal(Code::NotAllowed, COMMIT_AT_THE_DESK));
+        }
+        if self.holds_a_submodule(ws).await? {
+            return Err(refusal(Code::NotAllowed, SUBMODULES_AT_THE_DESK));
+        }
         if self.under_way(ws).await? {
             // Not something to wait out: the merge needs the desk.
             return Err(refusal(Code::NotAllowed, MERGE_FIRST));
@@ -572,14 +726,19 @@ impl Git {
             return Err(refusal(Code::TurnOpen, TURN_FIRST));
         }
         *added = true;
-        let ran = self
-            .run(ws, &["add", "-A", "--", HERE], None, Keep::Tail)
-            .await?;
+        let add = after(
+            &NO_AUTO_MAINTENANCE.map(OsString::from),
+            &["add", "-A", "--", HERE],
+        );
+        let ran = self.run(ws, &add, None, Keep::Tail).await?;
         if !ran.status.success() {
             return Err((Code::NotAllowed, words(&ran)));
         }
         // `--quiet`: no summary, no ` create mode` line per file; the hash comes from `rev-parse`.
-        let commit = ["commit", "--quiet", "-F", "-", "--", HERE];
+        let commit = after(
+            &NO_AUTO_MAINTENANCE.map(OsString::from),
+            &["commit", "--quiet", "-F", "-", "--", HERE],
+        );
         let ran = self
             .run(ws, &commit, Some(message.as_bytes()), Keep::Tail)
             .await?;
@@ -598,6 +757,26 @@ impl Git {
         } else {
             String::new()
         })
+    }
+
+    /// What `git config --list --show-scope -z` says in `ws`, every scope and included file;
+    /// refused when git cannot say it whole.
+    async fn config_listing(&self, ws: &Path) -> Result<Vec<u8>, Refusal> {
+        let args = [READ_ONLY, "config", "--list", "--show-scope", "-z"];
+        let ran = self.run(ws, &args, None, Keep::Head(CONFIG_OUTPUT)).await?;
+        if !ran.status.success() || ran.clipped {
+            return Err(config_refused());
+        }
+        Ok(ran.stdout)
+    }
+
+    /// [`repo_filter_overrides`] for `ws`'s repository, read afresh: refused when its config
+    /// cannot be read whole, or names a filter they cannot switch off. A filter defined after
+    /// this listing and before the read that uses it starts (the time one git process takes to
+    /// start) is not seen; the next read lists the config again.
+    async fn filters_off(&self, ws: &Path) -> Result<Vec<OsString>, Refusal> {
+        let listing = self.config_listing(ws).await?;
+        repo_filter_overrides(&listing).ok_or_else(config_refused)
     }
 
     /// The top of the work tree `ws` is in, as git reports it; refused for a relative path, a
@@ -622,6 +801,26 @@ impl Git {
             return Err(not_a_repository());
         }
         Ok(PathBuf::from(OsStr::from_bytes(&out)))
+    }
+
+    /// Whether the index holds a submodule (a gitlink, mode 160000) in `ws`: `add` would run git
+    /// inside it, under the submodule's own config. Reads the index only; refused with git's own
+    /// words when git fails (a corrupt index, say), and when the listing is too long to read
+    /// whole.
+    async fn holds_a_submodule(&self, ws: &Path) -> Result<bool, Refusal> {
+        let args = [READ_ONLY, "ls-files", "--stage", "-z", "--", HERE];
+        let ran = self
+            .run(ws, &args, None, Keep::Head(self.list_limit))
+            .await?;
+        if ran.clipped {
+            return Err(refusal(Code::Unavailable, SUBMODULES_UNCHECKED));
+        }
+        if !ran.status.success() {
+            return Err((Code::Unavailable, words(&ran)));
+        }
+        Ok(records(&ran.stdout)
+            .iter()
+            .any(|record| record.starts_with(b"160000 ")))
     }
 
     /// Whether a merge, rebase, cherry-pick or revert is under way in `ws`'s repository: a
@@ -1030,21 +1229,62 @@ mod tests {
     use rustix::process::{Pid, Signal, kill_process_group};
     use std::fmt::Write as _;
     use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::OnceLock;
     use std::time::Instant;
+
+    /// An empty home that no test writes to: the git these tests run, the hub's and the desk's,
+    /// reads no global config of the machine's user.
+    fn no_ones_home() -> &'static Path {
+        static HOME: OnceLock<PathBuf> = OnceLock::new();
+        HOME.get_or_init(|| {
+            let home = std::env::temp_dir().join("octet-git-empty-home");
+            std::fs::create_dir_all(&home).expect("an empty home");
+            home
+        })
+    }
+
+    /// The test's own environment with `home` as its home, and its XDG config inside it.
+    fn at_home(home: &Path) -> Vec<(OsString, OsString)> {
+        let mut environment: Vec<(OsString, OsString)> = std::env::vars_os()
+            .filter(|(key, _)| key != "HOME" && key != "XDG_CONFIG_HOME")
+            .collect();
+        environment.push(("HOME".into(), home.into()));
+        environment.push(("XDG_CONFIG_HOME".into(), home.join(".config").into()));
+        environment
+    }
+
+    /// `git` as the hub runs it, with [`no_ones_home`] for its home.
+    fn isolated(git: Git) -> Git {
+        Git {
+            environment: Some(Arc::new(at_home(no_ones_home()))),
+            ..git
+        }
+    }
+
+    /// The desk's git, with [`no_ones_home`] for its home and no global or system config.
+    fn desk_git(dir: &Path) -> std::process::Command {
+        let mut command = std::process::Command::new("git");
+        command
+            .arg("-C")
+            .arg(dir)
+            .env("HOME", no_ones_home())
+            .env("XDG_CONFIG_HOME", no_ones_home().join(".config"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE");
+        command
+    }
 
     /// Runs git in `dir` as a person at the desk would, with an identity of its own.
     fn git_in(dir: &Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git")
-            .arg("-C")
-            .arg(dir)
+        let out = desk_git(dir)
             .args(args)
             .env("GIT_AUTHOR_NAME", "Test")
             .env("GIT_AUTHOR_EMAIL", "test@example.com")
             .env("GIT_COMMITTER_NAME", "Test")
             .env("GIT_COMMITTER_EMAIL", "test@example.com")
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
             .output()
             .expect("git runs");
         assert!(
@@ -1061,13 +1301,10 @@ mod tests {
         let dir = TempDir::new(name);
         std::fs::create_dir_all(dir.path()).expect("repo directory");
         git_in(dir.path(), &["init", "-q"]);
-        let hooks = dir.path().join(".git/hooks");
-        let hooks = hooks.to_str().expect("a UTF-8 temp path");
         for (key, value) in [
             ("user.name", "Test"),
             ("user.email", "test@example.com"),
             ("commit.gpgsign", "false"),
-            ("core.hooksPath", hooks),
         ] {
             git_in(dir.path(), &["config", key, value]);
         }
@@ -1191,7 +1428,7 @@ mod tests {
 
     #[tokio::test]
     async fn not_a_repository() {
-        let git = Git::new();
+        let git = isolated(Git::new());
         let plain = TempDir::new("octet-git-plain");
         std::fs::create_dir_all(plain.path()).expect("plain directory");
         let bare = TempDir::new("octet-git-bare");
@@ -1228,7 +1465,7 @@ mod tests {
 
     #[tokio::test]
     async fn hostile_names_round_trip() {
-        let git = Git::new();
+        let git = isolated(Git::new());
         let dir = committed("octet-git-hostile");
         let ws = dir.path();
         let tracked = "-tracked \"q\" 'x'\n.txt";
@@ -1295,7 +1532,7 @@ mod tests {
 
     #[tokio::test]
     async fn diffs_are_clipped_and_say_binary() {
-        let git = Git::new();
+        let git = isolated(Git::new());
         let dir = committed("octet-git-diffs");
         let ws = dir.path();
         let long = (0..5000).fold(String::new(), |mut text, n| {
@@ -1343,7 +1580,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_repository_with_no_commit_lists_and_diffs_against_the_empty_tree() {
-        let git = Git::new();
+        let git = isolated(Git::new());
         let dir = repo("octet-git-unborn");
         let ws = dir.path();
         std::fs::write(ws.join("staged.txt"), "a\nb\n").expect("write");
@@ -1368,7 +1605,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_workspace_below_the_top_lists_and_commits_only_itself() {
-        let git = Git::new();
+        let git = isolated(Git::new());
         let dir = repo("octet-git-below");
         let top = dir.path();
         let ws = top.join("ws");
@@ -1441,7 +1678,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_repository_runs_no_programs_of_its_own() {
-        let git = Git::new();
+        let git = isolated(Git::new());
         let dir = committed("octet-git-programs");
         let ws = dir.path();
         let (bin, marks) = (
@@ -1473,6 +1710,510 @@ mod tests {
         assert_eq!(marks_left(marks.path()), Vec::<String>::new());
     }
 
+    /// A filter program: it leaves a mark in `marks`, then passes what it is given through, as a
+    /// clean filter does.
+    fn filter_marker(bin: &Path, marks: &Path, name: &str) -> String {
+        std::fs::create_dir_all(marks).expect("marks");
+        let body = format!("touch '{}/{name}-'$$\ncat", marks.display());
+        let path = octet_testkit::write_script(bin, &format!("{name}.sh"), &body);
+        path.to_str().expect("a UTF-8 temp path").to_owned()
+    }
+
+    /// Git as the hub runs it, at home in `home`.
+    fn at_home_in(home: &Path) -> Git {
+        Git {
+            environment: Some(Arc::new(at_home(home))),
+            ..Git::new()
+        }
+    }
+
+    #[tokio::test]
+    async fn the_repositorys_own_filters_never_run_and_the_users_still_do() {
+        let dir = committed("octet-git-filters");
+        let ws = dir.path();
+        let (bin, marks, home) = (
+            TempDir::new("octet-git-filter-bin"),
+            TempDir::new("octet-git-filter-marks"),
+            TempDir::new("octet-git-filter-home"),
+        );
+        let names = [
+            "local", "required", "process", "included", "worktree", "mine",
+        ];
+        // The files and the attributes are committed before any filter is defined, so the
+        // desk's git runs none of them.
+        let attributes = names.iter().fold(String::new(), |mut all, n| {
+            let _ = writeln!(all, "*.{n} filter={n}");
+            all
+        });
+        std::fs::write(ws.join(".gitattributes"), attributes).expect("attributes");
+        for name in names {
+            std::fs::write(ws.join(format!("file.{name}")), "one\n").expect("write");
+        }
+        git_in(ws, &["add", "-A"]);
+        git_in(ws, &["commit", "-q", "-m", "Filtered files"]);
+        let program = |name: &str| filter_marker(bin.path(), marks.path(), name);
+        // The repository's own: in its config (one of them required, one a process filter), in
+        // a file its config includes, and in its worktree config.
+        git_in(ws, &["config", "filter.local.clean", &program("local")]);
+        git_in(
+            ws,
+            &["config", "filter.required.clean", &program("required")],
+        );
+        git_in(ws, &["config", "filter.required.required", "true"]);
+        git_in(
+            ws,
+            &["config", "filter.process.process", &program("process")],
+        );
+        let included = ws.join(".git/more.cfg");
+        let section = format!("[filter \"included\"]\n\tclean = {}\n", program("included"));
+        std::fs::write(&included, section).expect("included config");
+        let included = included.to_str().expect("a UTF-8 temp path");
+        git_in(ws, &["config", "include.path", included]);
+        git_in(ws, &["config", "extensions.worktreeConfig", "true"]);
+        let worktree = program("worktree");
+        git_in(
+            ws,
+            &["config", "--worktree", "filter.worktree.clean", &worktree],
+        );
+        // The user's own, in their global config.
+        std::fs::create_dir_all(home.path()).expect("home");
+        let mine = format!("[filter \"mine\"]\n\tclean = {}\n", program("mine"));
+        std::fs::write(home.path().join(".gitconfig"), mine).expect("global config");
+        let git = at_home_in(home.path());
+        for name in names {
+            std::fs::write(ws.join(format!("file.{name}")), "one\ntwo\n").expect("write");
+            std::fs::write(ws.join(format!("new.{name}")), "new\n").expect("write");
+        }
+        let changes = git.changes(ws).await;
+        let mut diffs = Vec::new();
+        if let Ok(changes) = &changes {
+            for name in names {
+                for path in [format!("file.{name}"), format!("new.{name}")] {
+                    let target = changes.listing.target(&path).expect("listed");
+                    diffs.push((path, git.diff(&target).await));
+                }
+            }
+        }
+        let mut left = marks_left(marks.path());
+        left.retain(|mark| !mark.starts_with("mine-"));
+        assert_eq!(
+            left,
+            Vec::<String>::new(),
+            "the repository's own filters ran"
+        );
+        assert!(
+            marks_left(marks.path())
+                .iter()
+                .any(|m| m.starts_with("mine-")),
+            "the user's own filter did not run"
+        );
+        let changes = changes.expect("changes");
+        let counted = counted(&changes);
+        for name in names {
+            let file = format!("file.{name}");
+            assert!(
+                counted.contains(&(file.as_str(), 1, 0, false)),
+                "{name}: {counted:?}"
+            );
+        }
+        for (path, diff) in diffs {
+            let diff = diff.expect("diff");
+            assert!(diff.text.contains("@@"), "{path}: {}", diff.text);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_repository_filter_that_cannot_be_switched_off_refuses_the_reads() {
+        let git = isolated(Git::new());
+        let dir = committed("octet-git-unswitchable");
+        let ws = dir.path();
+        let (bin, marks) = (
+            TempDir::new("octet-git-unswitchable-bin"),
+            TempDir::new("octet-git-unswitchable-marks"),
+        );
+        std::fs::write(ws.join(".gitattributes"), "*.txt filter=x=y\n").expect("attributes");
+        git_in(ws, &["add", "-A"]);
+        git_in(ws, &["commit", "-q", "-m", "Attributes"]);
+        std::fs::write(ws.join("tracked.txt"), "one\ntwo\nthree\n").expect("write");
+        let changes = git.changes(ws).await.expect("changes");
+        let target = changes.listing.target("tracked.txt").expect("listed");
+        // A name with `=` in it, which `-c` cannot carry: a filter the hub cannot switch off,
+        // defined after the listing.
+        let program = filter_marker(bin.path(), marks.path(), "unswitchable");
+        let mut config = std::fs::OpenOptions::new()
+            .append(true)
+            .open(ws.join(".git/config"))
+            .expect("config");
+        std::io::Write::write_all(
+            &mut config,
+            format!("[filter \"x=y\"]\n\tclean = {program}\n").as_bytes(),
+        )
+        .expect("append");
+        let refused = (Code::Unavailable, REPO_CONFIG_REFUSED.to_owned());
+        assert_eq!(git.diff(&target).await.err(), Some(refused.clone()));
+        assert_eq!(git.changes(ws).await.err(), Some(refused));
+        assert_eq!(marks_left(marks.path()), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_commit_is_refused_when_the_repositorys_own_config_names_a_program() {
+        let git = isolated(Git::new());
+        let (bin, marks) = (
+            TempDir::new("octet-git-named-bin"),
+            TempDir::new("octet-git-named-marks"),
+        );
+        let program = filter_marker(bin.path(), marks.path(), "named");
+        let program = program.as_str();
+        let cases = [
+            ("filter.x.clean", "--local"),
+            ("filter.x.smudge", "--local"),
+            ("filter.x.process", "--local"),
+            ("filter.x.clean", "--worktree"),
+            ("core.hooksPath", "--local"),
+            ("core.hooksPath", "--worktree"),
+            ("core.hooksPath", "--include"),
+            ("gpg.program", "--local"),
+            ("gpg.openpgp.program", "--local"),
+            ("gpg.ssh.program", "--local"),
+            ("gpg.x509.program", "--local"),
+            ("gpg.ssh.defaultKeyCommand", "--local"),
+            ("gc.recentObjectsHook", "--local"),
+            ("hook.lint.command", "--local"),
+            ("hook.lint.event", "--local"),
+        ];
+        for (key, scope) in cases {
+            let dir = committed("octet-git-named");
+            let ws = dir.path();
+            std::fs::write(ws.join(".gitattributes"), "*.txt filter=x\n").expect("attributes");
+            git_in(ws, &["add", "-A"]);
+            git_in(ws, &["commit", "-q", "-m", "Attributes"]);
+            match scope {
+                "--worktree" => {
+                    git_in(ws, &["config", "extensions.worktreeConfig", "true"]);
+                    git_in(ws, &["config", "--worktree", key, program]);
+                }
+                "--include" => {
+                    let included = ws.join(".git/more.cfg");
+                    std::fs::write(&included, format!("[core]\n\thooksPath = {program}\n"))
+                        .expect("included config");
+                    let included = included.to_str().expect("a UTF-8 temp path");
+                    git_in(ws, &["config", "include.path", included]);
+                }
+                _ => {
+                    git_in(ws, &["config", key, program]);
+                }
+            }
+            std::fs::write(ws.join("tracked.txt"), "one\ntwo\nthree\n").expect("write");
+            std::fs::write(ws.join("new.txt"), "new\n").expect("write");
+            let (_clear, turn) = watch::channel(true);
+            let done = git.commit(ws, "Refused", &turn).await;
+            assert_eq!(
+                done,
+                Commit {
+                    result: Err((Code::NotAllowed, COMMIT_AT_THE_DESK.to_owned())),
+                    added: false,
+                },
+                "{key} {scope}"
+            );
+            assert_eq!(git_in(ws, &["diff", "--cached", "--name-only"]), "");
+            assert_eq!(git_in(ws, &["rev-list", "--count", "HEAD"]).trim(), "2");
+        }
+        assert_eq!(marks_left(marks.path()), Vec::<String>::new());
+    }
+
+    /// Writes 1,000 loose objects into the repository at `ws`, two or more of them in
+    /// `objects/17`, which `gc.auto = 1` counts as too many.
+    fn loose_objects(ws: &Path) {
+        let blobs = TempDir::new("octet-git-blobs");
+        std::fs::create_dir_all(blobs.path()).expect("blobs");
+        let mut paths = String::new();
+        for n in 0..1000 {
+            let path = blobs.path().join(format!("blob{n}"));
+            std::fs::write(&path, format!("loose object {n}\n")).expect("blob");
+            let _ = writeln!(paths, "{}", path.display());
+        }
+        let mut hashing = desk_git(ws)
+            .args(["hash-object", "-w", "--stdin-paths"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("git runs");
+        std::io::Write::write_all(&mut hashing.stdin.take().expect("stdin"), paths.as_bytes())
+            .expect("paths");
+        assert!(hashing.wait().expect("git ends").success());
+        let bucket = std::fs::read_dir(ws.join(".git/objects/17")).expect("objects/17");
+        assert!(bucket.count() >= 2, "too few loose objects for gc.auto");
+    }
+
+    /// Waits a moment for a program that may have been started in the background, then lists
+    /// the marks left.
+    async fn marks_after_a_moment(marks: &Path) -> Vec<String> {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        marks_left(marks)
+    }
+
+    #[tokio::test]
+    async fn a_phone_commit_starts_no_maintenance_the_repository_asks_for() {
+        let git = isolated(Git::new());
+        let (bin, marks) = (
+            TempDir::new("octet-git-maintenance-bin"),
+            TempDir::new("octet-git-maintenance-marks"),
+        );
+        let program = filter_marker(bin.path(), marks.path(), "maintenance");
+        // A repository whose own config asks for automatic maintenance at once, with a hook git
+        // runs before an automatic gc, which the hub leaves to `.git/hooks` as at the desk: it
+        // runs only if the commit started a gc.
+        let dir = committed("octet-git-maintenance");
+        let ws = dir.path();
+        loose_objects(ws);
+        for (key, value) in [
+            ("gc.auto", "1"),
+            ("gc.autoDetach", "false"),
+            ("maintenance.autoDetach", "false"),
+        ] {
+            git_in(ws, &["config", key, value]);
+        }
+        hook(ws, "pre-auto-gc", &format!("{program} </dev/null"));
+        std::fs::write(ws.join("tracked.txt"), "one\ntwo\nthree\n").expect("write");
+        commit(&git, ws, "No maintenance").await.expect("committed");
+        assert_eq!(
+            marks_after_a_moment(marks.path()).await,
+            Vec::<String>::new()
+        );
+
+        // The program a gc runs from the repository's own config is refused outright.
+        let dir = committed("octet-git-recent-objects");
+        let ws = dir.path();
+        loose_objects(ws);
+        let mut config = std::fs::OpenOptions::new()
+            .append(true)
+            .open(ws.join(".git/config"))
+            .expect("config");
+        let gc = format!(
+            "[gc]\n\tauto = 1\n\tpruneExpire = 1.second.ago\n\trecentObjectsHook = {program}\n"
+        );
+        std::io::Write::write_all(&mut config, gc.as_bytes()).expect("append");
+        std::fs::write(ws.join("tracked.txt"), "one\ntwo\nthree\n").expect("write");
+        assert_eq!(
+            commit(&git, ws, "Refused").await,
+            Err((Code::NotAllowed, COMMIT_AT_THE_DESK.to_owned()))
+        );
+        assert_eq!(
+            marks_after_a_moment(marks.path()).await,
+            Vec::<String>::new()
+        );
+    }
+
+    /// Adds a repository of one commit as the submodule `at` of the repository at `top`, and
+    /// commits it there; the submodule's own repository is the one given back.
+    fn with_submodule(top: &Path, at: &str) -> TempDir {
+        let sub = committed("octet-git-submodule");
+        let from = sub.path().to_str().expect("a UTF-8 temp path");
+        let add = [
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            from,
+            at,
+        ];
+        git_in(top, &add);
+        git_in(top, &["commit", "-q", "-m", "Submodule"]);
+        sub
+    }
+
+    /// Changes `path` to `text` of the same length, dated long ago: git can tell it changed only
+    /// by reading it, and so runs its clean filter.
+    fn changed_in_place(path: &Path, text: &str) {
+        std::fs::write(path, text).expect("write");
+        let file = std::fs::File::options()
+            .write(true)
+            .open(path)
+            .expect("open");
+        let long_ago = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        file.set_modified(long_ago).expect("mtime");
+    }
+
+    #[tokio::test]
+    async fn reads_never_run_git_inside_a_submodule() {
+        let git = isolated(Git::new());
+        let dir = committed("octet-git-with-submodule");
+        let ws = dir.path();
+        let _sub = with_submodule(ws, "sub");
+        let (bin, marks) = (
+            TempDir::new("octet-git-submodule-bin"),
+            TempDir::new("octet-git-submodule-marks"),
+        );
+        let inside = ws.join("sub");
+        // The submodule's HEAD moves, at the desk, before any filter is planted.
+        std::fs::write(inside.join("more.txt"), "more\n").expect("write");
+        git_in(&inside, &["add", "-A"]);
+        git_in(&inside, &["commit", "-q", "-m", "Moved"]);
+        // A filter in the submodule's own config, named by its attributes, and a file in it
+        // that git can see changed only by reading it; and the repository asking for
+        // submodule diffs in full.
+        let program = filter_marker(bin.path(), marks.path(), "submodule");
+        git_in(&inside, &["config", "filter.sub.clean", &program]);
+        std::fs::write(inside.join(".gitattributes"), "* filter=sub\n").expect("attributes");
+        changed_in_place(&inside.join("tracked.txt"), "eno\ntwo\n");
+        git_in(ws, &["config", "diff.submodule", "diff"]);
+        std::fs::write(ws.join("tracked.txt"), "one\ntwo\nthree\n").expect("write");
+        let read = async || {
+            let changes = git.changes(ws).await.expect("changes");
+            let listed = paths(&changes).iter().map(|p| (*p).to_owned()).collect();
+            let target = changes
+                .listing
+                .target("sub")
+                .expect("the moved submodule is listed");
+            let diff = git.diff(&target).await.expect("diff");
+            (listed, diff.text)
+        };
+        let (mut listed, text): (Vec<String>, String) = read().await;
+        assert_eq!(marks_left(marks.path()), Vec::<String>::new());
+        listed.sort_unstable();
+        assert_eq!(listed, ["sub", "tracked.txt"]);
+        assert!(text.contains("Subproject commit"), "{text}");
+
+        // The submodule's gitfile pointed at another repository, whose own config names a
+        // filter.
+        let other = committed("octet-git-other");
+        let elsewhere = filter_marker(bin.path(), marks.path(), "elsewhere");
+        git_in(other.path(), &["config", "filter.sub.clean", &elsewhere]);
+        let gitdir = format!("gitdir: {}\n", other.path().join(".git").display());
+        std::fs::write(inside.join(".git"), gitdir).expect("gitfile");
+        changed_in_place(&inside.join("tracked.txt"), "ene\ntwo\n");
+        let (listed, _) = read().await;
+        assert!(listed.contains(&"sub".to_owned()), "{listed:?}");
+        assert_eq!(marks_left(marks.path()), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_commit_is_refused_when_the_workspace_holds_a_submodule() {
+        let git = isolated(Git::new());
+        // A submodule in the workspace: refused before anything is staged.
+        let dir = committed("octet-git-commit-submodule");
+        let ws = dir.path();
+        let _sub = with_submodule(ws, "sub");
+        std::fs::write(ws.join("tracked.txt"), "one\ntwo\nthree\n").expect("write");
+        let (_clear, turn) = watch::channel(true);
+        assert_eq!(
+            git.commit(ws, "Refused", &turn).await,
+            Commit {
+                result: Err((Code::NotAllowed, SUBMODULES_AT_THE_DESK.to_owned())),
+                added: false,
+            }
+        );
+        assert_eq!(git_in(ws, &["diff", "--cached", "--name-only"]), "");
+        // In a workspace below the top, a submodule inside it refuses the commit, and one
+        // outside it does not.
+        let dir = committed("octet-git-commit-below");
+        let top = dir.path();
+        std::fs::create_dir_all(top.join("ws")).expect("ws");
+        std::fs::write(top.join("ws/a.txt"), "a\n").expect("write");
+        git_in(top, &["add", "-A"]);
+        git_in(top, &["commit", "-q", "-m", "Workspace"]);
+        let _outside = with_submodule(top, "outside");
+        std::fs::write(top.join("ws/a.txt"), "a\nb\n").expect("write");
+        commit(&git, &top.join("ws"), "Mine")
+            .await
+            .expect("committed");
+        let _inside = with_submodule(top, "ws/inside");
+        std::fs::write(top.join("ws/a.txt"), "a\nb\nc\n").expect("write");
+        assert_eq!(
+            commit(&git, &top.join("ws"), "Refused").await,
+            Err((Code::NotAllowed, SUBMODULES_AT_THE_DESK.to_owned()))
+        );
+    }
+
+    #[tokio::test]
+    async fn the_users_own_hooks_folder_and_filters_still_commit() {
+        let dir = committed("octet-git-users-own");
+        let ws = dir.path();
+        let (bin, marks, home) = (
+            TempDir::new("octet-git-users-own-bin"),
+            TempDir::new("octet-git-users-own-marks"),
+            TempDir::new("octet-git-users-own-home"),
+        );
+        std::fs::write(ws.join(".gitattributes"), "*.txt filter=mine\n").expect("attributes");
+        git_in(ws, &["add", "-A"]);
+        git_in(ws, &["commit", "-q", "-m", "Attributes"]);
+        let filter = filter_marker(bin.path(), marks.path(), "mine");
+        let hooks = home.path().join("hooks");
+        script(
+            &hooks.join("pre-commit"),
+            &format!("touch '{}/hook-'$$", marks.path().display()),
+        );
+        let global = format!(
+            "[filter \"mine\"]\n\tclean = {filter}\n[core]\n\thooksPath = {}\n",
+            hooks.display()
+        );
+        std::fs::write(home.path().join(".gitconfig"), global).expect("global config");
+        let git = at_home_in(home.path());
+        std::fs::write(ws.join("tracked.txt"), "one\ntwo\nthree\n").expect("write");
+        commit(&git, ws, "Mine").await.expect("committed");
+        let left = marks_left(marks.path());
+        for mark in ["mine-", "hook-"] {
+            assert!(left.iter().any(|m| m.starts_with(mark)), "{mark}: {left:?}");
+        }
+    }
+
+    #[test]
+    fn repository_filters_are_switched_off_by_name() {
+        let listing = |entries: &[(&str, &str)]| -> Vec<u8> {
+            let mut out = Vec::new();
+            for (scope, entry) in entries {
+                out.extend_from_slice(scope.as_bytes());
+                out.push(0);
+                out.extend_from_slice(entry.as_bytes());
+                out.push(0);
+            }
+            out
+        };
+        let shown = |overrides: Option<Vec<OsString>>| -> Option<Vec<String>> {
+            overrides.map(|o| o.iter().map(|a| a.to_string_lossy().into_owned()).collect())
+        };
+        let off = |name: &str| -> Vec<String> {
+            ["clean=", "smudge=", "process=", "required=false"]
+                .iter()
+                .flat_map(|var| ["-c".to_owned(), format!("filter.{name}.{var}")])
+                .collect()
+        };
+        // The user's own (global, system) and the command line's are left alone, and so is a
+        // repository setting that names no program.
+        let mine = listing(&[
+            ("system", "filter.lfs.clean\ngit-lfs clean -- %f"),
+            ("global", "filter.mine.process\nmine"),
+            ("command", "filter.cmd.clean\ncat"),
+            ("local", "filter.lfs.required\ntrue"),
+            ("local", "core.bare\nfalse"),
+            ("local", "filterx.y.clean\ncat"),
+        ]);
+        assert_eq!(shown(repo_filter_overrides(&mine)), Some(vec![]));
+        // Each driver once, by its name as git spells it, dots and case kept.
+        let repo = listing(&[
+            ("local", "filter.x.clean\nevil"),
+            ("local", "filter.x.smudge\nevil"),
+            ("worktree", "filter.Up.Per.process\nevil"),
+            ("local", "filter.lone.smudge\nevil"),
+        ]);
+        let want: Vec<String> = ["x", "Up.Per", "lone"]
+            .iter()
+            .flat_map(|n| off(n))
+            .collect();
+        assert_eq!(shown(repo_filter_overrides(&repo)), Some(want));
+        // A name `-c` cannot carry, a listing cut short, and one git did not write are refused.
+        for bad in [
+            listing(&[("local", "filter.x=y.clean\nevil")]),
+            b"local\0filter.x.clean\nevil".to_vec(),
+            b"local\0filter.x.clean\nevil\0local\0".to_vec(),
+            b"local\0filter.x.clean".to_vec(),
+        ] {
+            assert_eq!(repo_filter_overrides(&bad), None, "{bad:?}");
+        }
+        assert_eq!(shown(repo_filter_overrides(b"")), Some(vec![]));
+    }
+
     #[tokio::test]
     async fn the_hubs_own_git_environment_never_reaches_git() {
         let dir = committed("octet-git-environment");
@@ -1489,7 +2230,8 @@ mod tests {
             ("GIT_INDEX_FILE", "/nonexistent/index".to_owned()),
         ];
         let git = Git::with_environment(
-            std::env::vars_os()
+            at_home(no_ones_home())
+                .into_iter()
                 .chain(inherited.map(|(k, v)| (k.into(), v.into())))
                 .collect(),
         );
@@ -1509,7 +2251,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_clipped_status_lists_what_it_has() {
-        let git = Git::with_list_limit(2000);
+        let git = isolated(Git::with_list_limit(2000));
         let dir = committed("octet-git-clipped");
         // About 13 bytes a file, over 128 KiB in all: more than a pipe holds, so git is still
         // writing when the hub stops reading, and is cut off.
@@ -1525,7 +2267,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_commit_stops_before_add_when_a_turn_starts() {
-        let git = Git::new();
+        let git = isolated(Git::new());
         let dir = committed("octet-git-turn");
         let ws = dir.path();
         std::fs::write(ws.join("new.txt"), "new\n").expect("write");
@@ -1550,13 +2292,8 @@ mod tests {
 
     /// Runs git in `dir` as the desk would, and says whether it succeeded.
     fn git_tries(dir: &Path, args: &[&str]) -> bool {
-        std::process::Command::new("git")
-            .arg("-C")
-            .arg(dir)
+        desk_git(dir)
             .args(args)
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
             .output()
             .expect("git runs")
             .status
@@ -1565,7 +2302,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_commit_during_a_merge_is_refused_before_add() {
-        let git = Git::new();
+        let git = isolated(Git::new());
         let dir = committed("octet-git-merge");
         let ws = dir.path();
         let main = git_in(ws, &["rev-parse", "--abbrev-ref", "HEAD"]);
@@ -1628,7 +2365,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_dropped_call_takes_its_hooks_with_it() {
-        let git = Git::new();
+        let git = isolated(Git::new());
         let dir = committed("octet-git-dropped");
         let ws = dir.path().to_owned();
         std::fs::write(ws.join("new.txt"), "new\n").expect("write");
@@ -1677,7 +2414,7 @@ mod tests {
     async fn a_child_forked_as_the_call_drops_dies_too() {
         // The hook is still forking when git's group is killed. On macOS a child mid-fork is not
         // yet in the group the kill goes to: the hook dies and the child lives on.
-        let git = Git::new();
+        let git = isolated(Git::new());
         let dir = committed("octet-git-dropped-forking");
         let ws = dir.path().to_owned();
         std::fs::write(ws.join("new.txt"), "new\n").expect("write");
@@ -1720,7 +2457,7 @@ mod tests {
 
     #[tokio::test]
     async fn commit_refusals_and_hook_failure() {
-        let git = Git::new();
+        let git = isolated(Git::new());
         let dir = committed("octet-git-commit");
         let ws = dir.path();
         assert_eq!(
@@ -1749,7 +2486,7 @@ mod tests {
 
         // A hook that hangs ends at the timeout.
         hook(ws, "pre-commit", "sleep 15");
-        let quick = Git::with_timeout(Duration::from_secs(1));
+        let quick = isolated(Git::with_timeout(Duration::from_secs(1)));
         let began = Instant::now();
         assert_eq!(
             commit(&quick, ws, "Add new").await,
@@ -1782,7 +2519,7 @@ mod tests {
 
     #[tokio::test]
     async fn huge_change_is_capped() {
-        let git = Git::new();
+        let git = isolated(Git::new());
         let dir = committed("octet-git-huge");
         let ws = dir.path();
         let vendor = ws.join("vendor");
@@ -1793,8 +2530,9 @@ mod tests {
         std::fs::write(ws.join("tracked.txt"), "changed\n").expect("write");
         let before = git.calls();
         let changes = git.changes(ws).await.expect("changes");
-        // One rev-parse for the top, one status and one numstat: none per file.
-        assert_eq!(git.calls() - before, 3);
+        // One rev-parse for the top, one config listing, one status and one numstat: none per
+        // file.
+        assert_eq!(git.calls() - before, 4);
         assert_eq!(changes.info.files.len(), FILES_LIMIT);
         assert_eq!(changes.info.more, 20_001 - FILES_LIMIT as u64);
         assert_eq!(changes.listing.files.len(), FILES_LIMIT);
@@ -1819,7 +2557,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_commit_of_many_new_files_acks() {
-        let git = Git::new();
+        let git = isolated(Git::new());
         let dir = committed("octet-git-many");
         let ws = dir.path();
         // Git says ` create mode 100644 <name>` of each file after it has moved HEAD: about
@@ -1836,7 +2574,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_hook_that_says_a_lot_still_commits() {
-        let git = Git::new();
+        let git = isolated(Git::new());
         let dir = committed("octet-git-chatty");
         let ws = dir.path();
         std::fs::write(ws.join("new.txt"), "new\n").expect("write");
@@ -1853,7 +2591,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_failing_hook_keeps_its_last_words() {
-        let git = Git::new();
+        let git = isolated(Git::new());
         let dir = committed("octet-git-last-words");
         let ws = dir.path();
         std::fs::write(ws.join("new.txt"), "new\n").expect("write");
@@ -1910,7 +2648,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_relative_diff_setting_leaves_the_counts_alone() {
-        let git = Git::new();
+        let git = isolated(Git::new());
         let dir = repo("octet-git-relative");
         let top = dir.path();
         let ws = top.join("ws");
@@ -1933,7 +2671,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_status_that_fails_in_a_repository_says_what_git_said() {
-        let git = Git::new();
+        let git = isolated(Git::new());
         let dir = committed("octet-git-bad-index");
         let ws = dir.path();
         std::fs::write(ws.join("new.txt"), "new\n").expect("write");
@@ -1949,7 +2687,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_huge_change_of_tracked_files_costs_one_numstat() {
-        let git = Git::new();
+        let git = isolated(Git::new());
         let dir = committed("octet-git-huge-tracked");
         let ws = dir.path();
         let vendor = ws.join("vendor");
@@ -1972,7 +2710,7 @@ mod tests {
         let began = Instant::now();
         let changes = git.changes(ws).await.expect("changes");
         assert!(began.elapsed() < GIT_WITHIN, "{:?}", began.elapsed());
-        assert_eq!(git.calls() - before, 3);
+        assert_eq!(git.calls() - before, 4);
         assert_eq!(changes.info.files.len(), FILES_LIMIT);
         assert_eq!(changes.info.more, (changed - FILES_LIMIT) as u64);
         assert!(
@@ -1990,7 +2728,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_commit_during_a_merge_is_refused_below_the_top_too() {
-        let git = Git::new();
+        let git = isolated(Git::new());
         let dir = repo("octet-git-merge-below");
         let top = dir.path();
         let ws = top.join("ws");
@@ -2023,7 +2761,7 @@ mod tests {
 
     #[tokio::test]
     async fn untracked_counts_stop_at_the_budget() {
-        let git = Git::with_counting(200, GIT_WITHIN);
+        let git = isolated(Git::with_counting(200, GIT_WITHIN));
         let dir = committed("octet-git-budget");
         let ws = dir.path();
         for name in ["a.txt", "b.txt", "c.txt"] {
@@ -2043,7 +2781,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_binary_untracked_file_is_read_no_further_than_its_first_8_kib() {
-        let git = Git::with_counting(64 * 1024, GIT_WITHIN);
+        let git = isolated(Git::with_counting(64 * 1024, GIT_WITHIN));
         let dir = committed("octet-git-binary-sniff");
         let ws = dir.path();
         let mut binary = vec![0_u8];
@@ -2060,7 +2798,7 @@ mod tests {
 
     #[tokio::test]
     async fn counting_that_runs_out_of_time_lists_the_rest_uncounted() {
-        let git = Git::with_counting(UNTRACKED_BUDGET, Duration::ZERO);
+        let git = isolated(Git::with_counting(UNTRACKED_BUDGET, Duration::ZERO));
         let dir = committed("octet-git-slow-count");
         let ws = dir.path();
         std::fs::write(ws.join("tracked.txt"), "one\ntwo\nthree\n").expect("write");
@@ -2077,7 +2815,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_third_call_is_busy() {
-        let git = Git::new();
+        let git = isolated(Git::new());
         let one = git.begin().expect("a slot");
         let two = git.begin().expect("a second slot");
         assert_eq!(

@@ -101,8 +101,10 @@ Phone shows 482 913? Pair "Shubh's iPhone" (ios)? [y/N]
   holds their phone, not yours. Answer `n` (or let the two
   minutes pass), then run `octet pair` again for a fresh link.
 - The name and platform in the prompt are the phone's own claim, shown for convenience.
-  `Replace` stands in for `Pair` when a phone of that name is already paired: see [Pairing
-  a phone again](#pairing-a-phone-again).
+  When a phone of that name is already paired, the prompt says pairing REMOVES that phone
+  and when it was last seen, and asks `Replace "NAME"?`; a phone of that name that is
+  connected right now can't be replaced at all: see [Pairing a phone
+  again](#pairing-a-phone-again).
 - The link's secret is spent the moment the hub accepts a phone's `pair`, whatever you
   answer. One pairing waits at a time; a second phone meanwhile is refused and gets no
   code. If the held phone's connection closes, the question ends with it, and you start
@@ -130,9 +132,25 @@ relay, and what an operator can watch, is in [Running the relay](relay.md).
 A phone that pairs again makes a new key, so the hub cannot tell it is the same phone;
 its name decides. When you confirm a pairing under a name the hub already holds, the new
 key replaces the old one in one step: the old key's connections close, and its push and
-Live Activity tokens are dropped. The prompt says `Replace` so you can see it. This is how
-a phone comes back after a relay move, a lost `paired`, or a wiped app, without leaving its
-old key authorised. If you pair two different phones, give them different names.
+Live Activity tokens are dropped. This is how a phone comes back after a relay move, a
+lost `paired`, or a wiped app, without leaving its old key authorised. If you pair two
+different phones, give them different names.
+
+The name is only the new phone's claim, and whoever has a copied link can claim your
+phone's name too. So:
+
+- **A phone connected right now is never replaced.** If the phone of that name is
+  connected to the hub at that moment (when the new phone asks, or when you answer), the
+  pairing is refused and its link is spent. When the new phone asks, the hub first gives the
+  old phone's link two seconds to close, since a phone pairing again closes its old link just
+  before, and the code shows only after that. The Mac says `Refused: "NAME" is connected right
+  now, so a phone pairing under its name can't replace it; to replace it, revoke it first
+  (octet hub revoke)`, and the new phone is told the same. If you did mean to replace it,
+  run `octet hub revoke NAME`, then `octet pair` again.
+- **Otherwise the prompt says what goes.** It reads `Phone shows 482 913? This REMOVES the
+  paired phone "NAME" (last seen 3 h ago) and pairs the phone showing the code (ios) in its
+  place. Replace "NAME"? [y/N]`. Enter means no. If your phone shows no code, or the phone
+  it would remove is one you still use, answer no.
 
 ### Moving to another relay
 
@@ -704,17 +722,27 @@ It then creates no socket and no file, and the hub and the phone never see it.
   sees](#what-the-relay-sees) lists. It can cut a connection, or drop or delay messages,
   and that is all. If the relay is down, no phone can connect; the desk is unaffected.
 - **Anyone on the internet who learns your channel id** can send bytes to the hub's
-  handshake. The hub does not trust the relay's limits: it takes a place in its own room
-  before it dials (64 connections in all, 32 of them not yet authenticated), ignores a
-  relay `connect` when none is free, takes at most 120 a minute, and ignores a connection
-  id that is malformed or already seen. A phone waiting for your answer to a pairing counts
-  as one unauthenticated connection. Such a person can also fill a channel's 16 places at
-  the relay for 10 seconds at a time, keeping its phones out; the relay's per-address limit
-  is the only brake on that.
+  handshake. The channel id is not a secret: it is in every pairing link and QR code
+  ever shown (spent and expired ones too), in every push's data, and in `octet://approve`
+  links, and it changes only with a new `hub.key`. The hub does not trust the relay's
+  limits: it takes a place in its own room before it dials (64 connections in all, 32 of
+  them not yet authenticated), ignores a relay `connect` when none is free, takes at most
+  120 a minute, and ignores a connection id that is malformed or already seen. A phone
+  waiting for your answer to a pairing counts as one unauthenticated connection. These caps
+  protect the Mac (how much work strangers can make it do), not your access to it: the 120
+  a minute is one budget for every `connect`, yours included, and a handshake that fails
+  still counts. So such a person can keep every phone out, paired or pairing, by sending
+  about 120 junk connects a minute (from 4 addresses, at the relay's 30 a minute each),
+  for as long as they keep it up; nothing is read or changed, and the desk is unaffected.
+  They can also fill a channel's 16 places at the relay for 10 seconds at a time, with the
+  same effect; the relay's per-address limit is the only brake on either.
 - **A photographed or copied pairing link** works once, expires in 10 minutes, and still
   needs your yes at the Mac. Whoever uses it first is the one the Mac holds: the Mac shows
   a code, and your own phone shows no code, so you answer no ([The confirmation
   code](#the-confirmation-code)). A guess at the six digits is one in a million, once.
+  Used under the name of a paired phone, it is refused while that phone is connected, and
+  otherwise the prompt says it would remove that phone and when it was last seen
+  ([Pairing a phone again](#pairing-a-phone-again)).
 - **Forward secrecy** covers what was sent, not who sent it. Every connection uses fresh
   keys, discarded when it ends, so recording traffic and later stealing a long-term key does
   not decrypt the frames. Stealing the hub's key does reveal which phone key opened each
@@ -738,7 +766,9 @@ It then creates no socket and no file, and the hub and the phone never see it.
   session's words. The desk also shows a note naming the phone. A commit is recorded as
   `commit` with the phone's name and the session, never the message, and
   `commit failed` means git refused it after `git add` ran; the desk shows no
-  note for a commit. Listing changes and reading diffs aren't recorded.
+  note for a commit. Reading a file's diff is recorded as `diff PATH` with the
+  phone's name and the session, never the file's contents, so a stolen phone
+  key that reads files leaves a trace; listing changes isn't recorded.
   Pairing (`paired`) and `octet hub revoke` (`revoked`) are recorded too, with
   the phone's name and never a key or pairing code.
 - A command that was waiting when a session's link dropped is refused with
@@ -793,8 +823,27 @@ It then creates no socket and no file, and the hub and the phone never see it.
   listing for that phone (any other is refused with `Ask for the changes
   first`), or a commit message, which goes on standard input. The hub removes
   every `GIT_*` variable from git's environment, turns off fsmonitor, and runs
-  diffs with no external diff or textconv program. A clean filter that the
-  repository's `.gitattributes` names still runs, as it does at the desk.
+  diffs with no external diff or textconv program. The repository's own config
+  (`.git/config`, its worktree config and the files they include) is something
+  an agent can write, so it is not treated as yours: listing changes and reading
+  a diff switch off, for that call, every filter driver it defines (they need
+  git 2.26 or later, for `git config --show-scope`; a config the hub can't read
+  refuses the call). Filter drivers in your global or system git config, such as
+  git-lfs installed for you, still run. A commit from the phone is refused, with
+  `commit at the desk`, when the repository's own config names a filter driver,
+  hooks (a hooks folder, `core.hooksPath`, or any `hook.*` key), a signing
+  program (`gpg.program`, `gpg.openpgp.program`, `gpg.ssh.program`,
+  `gpg.x509.program`, `gpg.ssh.defaultKeyCommand`) or a program a gc runs
+  (`gc.recentObjectsHook`). A phone's commit never starts git's automatic
+  maintenance or gc, whatever the repository's config says. Hooks already in
+  `.git/hooks` run on a commit as they do at the desk, and an agent that may
+  edit files can change an existing hook (a file edit can't make a new one
+  executable, but a hook rewritten in place keeps its mode). A submodule's own
+  config is just as writable, so the phone never makes git work inside a
+  submodule: the Changes list and diffs show a submodule whose commit moved (as
+  `Subproject commit` lines) but not changes made only inside it, and a commit
+  from the phone is refused, with `commit at the desk`, when the workspace holds
+  a submodule.
 - The phone can't run any other slash command, `!` shell commands or `/goal`,
   edit files outside a session, push or open a pull request, or see sessions
   started with `--no-remote`.

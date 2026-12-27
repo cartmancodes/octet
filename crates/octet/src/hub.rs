@@ -2,6 +2,7 @@
 //! installing it as a service.
 use crate::args::CliError;
 use octet_hub::{Device, Hub, Store, plain};
+use octet_tui::pairing::ago;
 use std::{
     io::Write as _,
     path::{Path, PathBuf},
@@ -141,17 +142,6 @@ fn device_line(device: &Device, now: SystemTime) -> String {
         date(device.created),
         ago(now, at(device.last_seen)),
     )
-}
-
-/// How long ago `then` was, in the largest whole unit; a time ahead of the clock is "just now".
-fn ago(now: SystemTime, then: SystemTime) -> String {
-    let seconds = now.duration_since(then).map_or(0, |age| age.as_secs());
-    match seconds {
-        0..60 => "just now".into(),
-        60..3_600 => format!("{} min ago", seconds / 60),
-        3_600..86_400 => format!("{} h ago", seconds / 3_600),
-        _ => format!("{} d ago", seconds / 86_400),
-    }
 }
 
 /// `YYYY-MM-DD` (UTC) of `seconds` since the epoch.
