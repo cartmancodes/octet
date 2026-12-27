@@ -60,6 +60,7 @@ fn roomy_limits() -> Limits {
     Limits {
         connects_per_minute: 10_000,
         registrations_per_minute: 10_000,
+        handshakes_per_address: 10_000,
         channels_per_address: 10_000,
         sockets_per_address: 10_000,
         channels_per_ipv6_48: 10_000,
@@ -1673,4 +1674,51 @@ async fn one_address_holds_at_most_two_of_a_channels_waiting_places() {
     next_connect(&mut control).await;
     let mut third = phone_from("198.51.100.2").await;
     assert_eq!(closed_with(&mut third).await, Some(4429));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_peer_holds_at_most_its_handshakes_when_no_header_is_set() {
+    let relay = start(with_limits(Limits {
+        handshakes_per_address: 2,
+        ..roomy_limits()
+    }))
+    .await;
+    // Two connections from 127.0.0.1 that never send their request hold its two places; the
+    // relay-wide ceiling (2,000) is far off.
+    let mut slow = Vec::new();
+    for _ in 0..2 {
+        slow.push(TcpStream::connect(relay.addr).await.expect("connect"));
+    }
+    for _ in 0..2 {
+        let mut more = TcpStream::connect(relay.addr).await.expect("connect");
+        assert!(closed_at_once(&mut more).await, "a third was held");
+    }
+    drop(slow);
+    let no_hub = phone_path(&channel_of(&new_key()));
+    let started = Instant::now();
+    while status_or_closed(relay.addr, &no_hub).await != Some(101) {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the places were not given back"
+        );
+        sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn behind_a_proxy_the_peer_has_no_handshake_cap() {
+    let relay = by_header(Limits {
+        handshakes_per_address: 2,
+        ..roomy_limits()
+    })
+    .await;
+    let mut slow = Vec::new();
+    for _ in 0..2 {
+        slow.push(TcpStream::connect(relay.addr).await.expect("connect"));
+    }
+    let mut third = TcpStream::connect(relay.addr).await.expect("connect");
+    assert!(
+        !closed_at_once(&mut third).await,
+        "the proxy's third was refused"
+    );
 }

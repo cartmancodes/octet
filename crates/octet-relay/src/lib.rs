@@ -183,7 +183,7 @@ pub async fn serve(
         tokio::select! {
             () = &mut shutdown => break,
             accepted = listener.accept() => match accepted {
-                Ok((stream, peer)) => match Handshake::take(&shared) {
+                Ok((stream, peer)) => match Handshake::take(&shared, peer) {
                     Some(handshake) => {
                         tasks.spawn(connection(Arc::clone(&shared), stream, peer, handshake));
                     }
@@ -261,6 +261,9 @@ struct State {
     sockets: usize,
     /// Connections still sending their HTTP request.
     handshakes: usize,
+    /// Connections still sending their HTTP request, by peer address key, when no
+    /// client-address header is set; a key with none has no entry.
+    handshaking: HashMap<String, usize>,
     /// The registered hubs, by channel id.
     channels: HashMap<String, Registration>,
     /// Phone sockets per client address.
@@ -464,6 +467,7 @@ impl Shared {
         let state = State {
             sockets: 0,
             handshakes: 0,
+            handshaking: HashMap::new(),
             channels: HashMap::new(),
             connects: Addresses::new(config.limits.connects_per_minute),
             registrations: Addresses::new(config.limits.registrations_per_minute),
@@ -747,26 +751,54 @@ impl Drop for Seat {
     }
 }
 
-/// A connection still sending its HTTP request, counted against [`Limits::handshakes`] until
-/// dropped.
-struct Handshake(Arc<Shared>);
+/// A connection still sending its HTTP request, counted against [`Limits::handshakes`], and
+/// against [`Limits::handshakes_per_address`] under its peer's key when no client-address header
+/// is set, until dropped.
+struct Handshake {
+    shared: Arc<Shared>,
+    peer: Option<String>,
+}
 
 impl Handshake {
-    fn take(shared: &Arc<Shared>) -> Option<Self> {
+    fn take(shared: &Arc<Shared>, peer: SocketAddr) -> Option<Self> {
+        // Behind a proxy every peer is the proxy, and the client's address is not read yet.
+        let peer = shared
+            .address_header
+            .is_none()
+            .then(|| address_key(peer.ip()));
         let mut state = shared.state();
         if state.handshakes >= shared.limits.handshakes {
             state.counts.crowded += 1;
             return None;
         }
+        if let Some(peer) = &peer {
+            let held = state.handshaking.get(peer).copied().unwrap_or(0);
+            if held >= shared.limits.handshakes_per_address {
+                state.counts.limited += 1;
+                return None;
+            }
+            state.handshaking.insert(peer.clone(), held + 1);
+        }
         state.handshakes += 1;
-        Some(Self(Arc::clone(shared)))
+        Some(Self {
+            shared: Arc::clone(shared),
+            peer,
+        })
     }
 }
 
 impl Drop for Handshake {
     fn drop(&mut self) {
-        let mut state = self.0.state();
+        let mut state = self.shared.state();
         state.handshakes = state.handshakes.saturating_sub(1);
+        if let Some(peer) = &self.peer
+            && let Some(held) = state.handshaking.get_mut(peer)
+        {
+            *held = held.saturating_sub(1);
+            if *held == 0 {
+                state.handshaking.remove(peer);
+            }
+        }
     }
 }
 

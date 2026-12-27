@@ -55,6 +55,7 @@ pub fn roomy() -> Limits {
     Limits {
         connects_per_minute: 1_000_000,
         registrations_per_minute: 1_000_000,
+        handshakes_per_address: 1_000_000,
         channels_per_address: 1_000_000,
         sockets_per_address: 1_000_000,
         channels_per_ipv6_48: 1_000_000,

@@ -22,6 +22,10 @@ pub struct Limits {
     /// is accepted, unread. A connection gives its place back once its request is read (or it
     /// sent none within [`Limits::unspliced`]), before it takes a socket.
     pub handshakes: usize,
+    /// Connections still sending their HTTP request from one peer address (an IPv4 address, or
+    /// an IPv6 /64); one more is closed as it is accepted, unread. Only when no client-address
+    /// header is set: behind a proxy every peer is the proxy, which must absorb slow requests.
+    pub handshakes_per_address: usize,
     /// Registered channels one client address (an IPv4 address, or an IPv6 /64) holds at once,
     /// counted under the address each registration came from for as long as it lasts; one more
     /// is closed with 4429 (one that replaces a channel this address already holds adds none).
@@ -67,6 +71,7 @@ impl Default for Limits {
             channels: 5_000,
             sockets: 20_000,
             handshakes: 2_000,
+            handshakes_per_address: 32,
             channels_per_address: 8,
             sockets_per_address: 64,
             channels_per_ipv6_48: 64,

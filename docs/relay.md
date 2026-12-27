@@ -70,6 +70,11 @@ expects the platform's proxy to terminate TLS for it. Set up the proxy so that:
     shares, so they are throttled together. Use a header the outer proxy sets on its own (a CDN's
     client-address header) and have the inner proxy pass it unchanged.
 
+With the header set, the relay does not cap connections still sending their request per peer,
+because every peer is the proxy: **the proxy must absorb slow requests**, opening its connection
+to the relay only once it holds a whole request head (most do), so that one client sending
+slowly cannot take the relay's 2,000 places for connections still sending their request.
+
 Once the header is set, **the relay's port must be reachable only through the proxy**: anyone
 who can reach the port directly can write the header and pick the address they are counted
 under. Do not publish the container's port to the internet beside the proxy.
@@ -136,7 +141,9 @@ paired through: phones paired before the change must pair again, and `octet pair
 
 The defaults (`crates/octet-relay/src/limits.rs`): messages up to 66,560 bytes; 16 phone sockets
 per channel, waiting and spliced alike; 5,000 channels and 20,000 sockets across the relay; 2,000
-connections still sending their request (one more is closed as it is accepted, unread); 30
+connections still sending their request (one more is closed as it is accepted, unread), and,
+when no client-address header is set, 32 of them from one peer address (an IPv6 address counts
+by its /64); 30
 phone connections and 10 registration attempts a minute per client address (an IPv6 address
 counts by its /64); what one client address holds at once: 8 registered channels and 64 open
 sockets (control, phone and data alike) for an IPv4 address or an IPv6 /64, and 64 channels and
