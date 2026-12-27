@@ -865,8 +865,13 @@ octet auth clear-key             # remove the stored key
   does it go in an owner-only (0600) file in the data folder. Octet runs the
   keychain tool by its absolute path, never through `PATH`: macOS's
   `/usr/bin/security`, and Linux's `secret-tool` from the first of `/usr/bin`,
-  `/bin`, `/usr/local/bin` and `/run/current-system/sw/bin` that has it; a
-  `secret-tool` found in none of them counts as no keychain. It is shown
+  `/bin`, `/usr/local/bin`, `/run/current-system/sw/bin`, then
+  `/etc/profiles/per-user/<you>/bin` (your name looked up from your user id,
+  not `$USER`) and `/nix/var/nix/profiles/default/bin`, those two only when
+  root owns them. A `secret-tool` found in none of them counts as no keychain
+  when the store is chosen; if the keychain was chosen before, Octet says
+  `secret-tool` is in none of those folders and points to the
+  `"key_store": "file"` setting below. It is shown
   only redacted, such as `sk-ant-usr…abcd`, and is masked in everything a
   session journals or sends. Octet hands it only to the `claude` process, in
   its environment. The commands, hooks and MCP servers Claude runs inherit
