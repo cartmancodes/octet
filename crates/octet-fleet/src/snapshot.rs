@@ -10,10 +10,14 @@
 //! Every git command here turns `core.fsmonitor`, `core.untrackedCache` and
 //! `core.ignoreStat` off, so no stat cache can hide a change, and
 //! `core.splitIndex` off, so no index write leaves a file in the user's git
-//! directory; it points `core.hooksPath` at `/dev/null`, so no hook runs,
-//! whether the repository's config names its folder or it sits in the git
-//! directory's; and it runs without the `GIT_*` variables a hook may have
-//! exported, so the repository is the one named by the working directory.
+//! directory; it points `core.hooksPath` at `/dev/null`, so git runs no hook
+//! from the repository's hooks folder or from a folder `core.hooksPath`
+//! names; and it runs without the `GIT_*` variables a hook may have exported,
+//! so the repository is the one named by the working directory. A `hook.*`
+//! key in the repository's own config stops the snapshot (see
+//! [`SnapshotError::RepositoryHook`]); one in the user's global config is
+//! theirs and is left alone, and a git that supports hooks defined in config
+//! runs it.
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
@@ -26,9 +30,9 @@ use tokio::process::Command;
 
 /// The config every git command runs with: no cache may hide a change, the
 /// scratch index is written whole (a split index would write a
-/// `sharedindex.*` file into the user's git directory), and no hook runs (a
-/// step that can write `.git/config` or `.git/hooks` must not get a command
-/// run by Octet's own git).
+/// `sharedindex.*` file into the user's git directory), and no hook runs
+/// from a hooks folder (a step that can write `.git/config` or `.git/hooks`
+/// must not get a command run by Octet's own git).
 const CONFIG: [&str; 10] = [
     "-c",
     "core.fsmonitor=false",
@@ -116,10 +120,12 @@ pub enum SnapshotError {
     )]
     UnswitchableFilter(String),
     /// The repository's own config sets a `hook.*` key, which defines a hook
-    /// that `core.hooksPath` does not switch off. The key, as git listed it.
+    /// that `core.hooksPath` does not switch off. The key, as git listed it;
+    /// its value is never shown.
     #[error(
         "the repository's git config sets {0:?}, which defines a hook git would run during \
-         Octet's snapshots; move it to your global git config"
+         Octet's snapshots; if you did not set it, remove it (git config --local --unset-all \
+         {0:?} in that repository); a hook of your own belongs in your global git config"
     )]
     RepositoryHook(String),
     /// Git could not be run, or a file could not be copied.

@@ -10,7 +10,7 @@ use octet_fleet::record::{Accepted, AttemptId, CandidateId, Origin, PauseReason,
 use serde_json::json;
 
 use crate::common::{
-    Bench, SHORT, alive, await_exited, await_gone, await_path, git_tripwire, last_attempt_of,
+    Bench, SHORT, alive, await_exited, await_gone, await_path, git, git_tripwire, last_attempt_of,
     last_pause, last_phase, lines_of, logged, observations, origin_of, pause_at, pause_env,
     played_turn, registered, sleep_hold, small, small_turns, started,
 };
@@ -647,6 +647,37 @@ fn a_stop_suggests_a_discard_command_only_for_a_record_its_binding_vouches_for()
         "{}",
         stopped.stdout
     );
+    assert!(matches!(bench.records().last(), Some(Record::Stopped)));
+    assert!(bench.listed_runs().is_empty(), "{:?}", bench.listed_runs());
+}
+
+/// While the repository's own config sets a `hook.*` key, `stop` of a run
+/// whose binding vouches for it is refused with the same message as the run:
+/// the run stays paused and listed. With the key removed, it stops.
+#[test]
+fn a_repository_hook_key_refuses_stop_until_it_is_removed() {
+    let (bench, _) = interrupted_tester("octet-fleet-stop-hook-key");
+    let run = bench.run_id();
+    let key = "hook.lint.command";
+    git(&bench.work, &["config", key, "true"]);
+    let refused = bench.stop_run(&run).finish();
+    assert_ne!(refused.code, Some(0), "{}", refused.stderr);
+    assert!(
+        refused
+            .stderr
+            .contains(&format!("git config --local --unset-all {key:?}")),
+        "{}",
+        refused.stderr
+    );
+    assert!(!matches!(bench.records().last(), Some(Record::Stopped)));
+    assert!(
+        bench.listed_runs().contains(&run),
+        "{:?}",
+        bench.listed_runs()
+    );
+
+    git(&bench.work, &["config", "--local", "--unset-all", key]);
+    bench.stop_run(&run).finish().expect_code(0);
     assert!(matches!(bench.records().last(), Some(Record::Stopped)));
     assert!(bench.listed_runs().is_empty(), "{:?}", bench.listed_runs());
 }

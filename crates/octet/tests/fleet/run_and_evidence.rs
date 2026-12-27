@@ -1186,22 +1186,33 @@ fn no_hook_runs_in_a_snapshot() {
 
 /// A hook the repository's own config defines with a `hook.*` key, which
 /// `core.hooksPath` does not switch off, stops the run before any step:
-/// the message names the key and says to move it to the global config.
+/// the message names the key, says how to remove it, and never shows its
+/// value.
 #[test]
 fn a_repository_hook_key_stops_the_run() {
+    const VALUE: &str = "octet-hook-value-not-shown";
     for key in ["hook.lint.command", "hook.Up.Per.event"] {
         let bench = Bench::new("octet-fleet-repo-hook-key");
-        git(&bench.work, &["config", key, "true"]);
+        git(&bench.work, &["config", key, VALUE]);
         let workflow = bench.workflow(&small(&["test -f feature.txt"], 1));
         bench.script(&small_turns());
         let ended = bench.run(&workflow, &[]).finish();
         assert_ne!(ended.code, Some(0), "{key}: {}", ended.stderr);
         // Git keeps a subsection's case (`Up.Per`) as written.
         assert!(
-            ended.stderr.contains(key) && ended.stderr.contains("global git config"),
+            ended.stderr.contains(key)
+                && ended.stderr.contains("if you did not set it, remove it")
+                && ended
+                    .stderr
+                    .contains(&format!("git config --local --unset-all {key:?}"))
+                && ended
+                    .stderr
+                    .contains("a hook of your own belongs in your global git config")
+                && !ended.stderr.contains("move it to"),
             "{key}: {}",
             ended.stderr
         );
+        assert!(!ended.stderr.contains(VALUE), "{key}: {}", ended.stderr);
         assert!(bench.played().is_empty(), "{key}");
     }
 }
