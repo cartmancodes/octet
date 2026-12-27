@@ -121,7 +121,7 @@ pub enum SnapshotError {
     UnswitchableFilter(String),
     /// The repository's own config sets a `hook.*` key, which defines a hook
     /// that `core.hooksPath` does not switch off. The key, as git listed it;
-    /// its value is never shown. See [`repository_hook`] for the words.
+    /// its value is never shown. See `repository_hook` for the words.
     #[error("{}", repository_hook(.0))]
     RepositoryHook(String),
     /// Git could not be run, or a file could not be copied.
