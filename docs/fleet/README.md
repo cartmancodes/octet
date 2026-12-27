@@ -351,7 +351,10 @@ workflow must hash to that hash, which must have a trust record in this data dir
 must still be a work tree's top level. Otherwise `resume` refuses (exit 2) and runs nothing. A
 run started by an older Octet has no binding record and cannot be resumed: start it again.
 (`stop`, which launches nothing, needs neither record.) Tree and commit IDs read back from the
-run's records reach git only as full object IDs, after `--end-of-options`. Wherever `cwd_rel` is joined to a
+run's records reach git only as full object IDs, after `--end-of-options`; a vendor session ID
+read back from the log reaches the vendor (`--resume <id>`) only when it looks like one (letters,
+digits, `-`, `_`, `.` and `:`, starting with a letter or digit), else the step fails on this
+machine before anything is launched. Wherever `cwd_rel` is joined to a
 folder, it is checked again.
 
 What this binds, and what it cannot: the binding and trust records keep a `run.json` edited on

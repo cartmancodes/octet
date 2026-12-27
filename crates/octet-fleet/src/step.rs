@@ -267,10 +267,30 @@ fn settings(step: &Step) -> Result<(Engine, Mode), String> {
     Ok((engine, mode))
 }
 
+/// Whether `id`, a vendor session ID read back from the run's log, looks
+/// like one: 1 to 200 ASCII letters, digits, `-`, `_`, `.` or `:`, starting
+/// with a letter or digit (UUIDs, `ses_…`). It goes on the vendor's command
+/// line (`--resume <id>`), where one starting with `-` would be an option.
+fn is_session_id(id: &str) -> bool {
+    id.len() <= 200
+        && id.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+}
+
 /// Writes the gate and opens the session with the gate as its binary. The
 /// session returns before the vendor's handshake, so the held gate cannot
 /// block it.
 async fn open(plan: &AttemptPlan<'_>, engine: Engine, mode: Mode) -> Result<Session, String> {
+    if let Some(id) = &plan.dispatch.resume_session
+        && !is_session_id(id)
+    {
+        return Err(format!(
+            "The vendor session {id:?} recorded in the run's log is not a session ID, so it was \
+             not resumed and nothing was launched"
+        ));
+    }
     let dir = &plan.attempt_dir;
     octet_store::create_private_dir(dir)
         .await
@@ -742,6 +762,18 @@ mod tests {
             id,
             detail: String::new(),
             summary: ApprovalSummary::new("Run a shell command"),
+        }
+    }
+
+    #[test]
+    fn vendor_session_ids_are_accepted_in_their_real_forms() {
+        for id in [
+            "0b6c4a52-8f0e-4c2e-9a77-1f2d3c4b5a69",
+            "019a3f2e-7c1d-7b8e-9f00-123456789abc",
+            "ses_01JD8ZQ3XK4M5N6P7R8S9T0V1W",
+            "conv:3",
+        ] {
+            assert!(super::is_session_id(id), "{id}");
         }
     }
 

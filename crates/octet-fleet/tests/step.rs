@@ -493,6 +493,52 @@ async fn a_relative_binary_is_a_config_error() {
     assert!(!bench.attempt_dir().join("go").exists());
 }
 
+/// A vendor session ID read back from the run's log reaches the vendor's
+/// command line (`--resume <id>`) only when it looks like a session ID:
+/// never one that a CLI would take for an option, nor one with spaces,
+/// line breaks or other punctuation. Such a turn fails locally before the
+/// gate is written, so nothing runs.
+#[tokio::test]
+async fn a_recorded_session_that_is_no_session_id_never_reaches_the_vendor() {
+    for engine in ["claude", "codex"] {
+        for id in [
+            "--dangerously-skip-permissions",
+            "-p",
+            "a b",
+            "a\nb",
+            "abc;rm",
+            "",
+            &"a".repeat(300),
+        ] {
+            let (bench, mut log) = Bench::new(&json!({"work#1": {"reply": "ok"}})).await;
+            let step = bench.step(engine, Kind::Document);
+            let mut dispatch = dispatch();
+            dispatch.resume_session = Some(id.to_owned());
+            let (mut approve, _) = approver(true);
+            let plan = bench.plan(&step, &dispatch, &fleet_prompt());
+            let (end, _) = attempt(plan, &mut log, &mut approve).await;
+            match end.unwrap() {
+                TurnEnd::Failed(FailureClass::LocalFailure, detail) => {
+                    assert!(
+                        detail.contains("not a session ID"),
+                        "{engine} {id:?}: {detail}"
+                    );
+                }
+                other => panic!("{engine} {id:?}: {other:?}"),
+            }
+            assert!(bench.records().is_empty(), "{engine} {id:?}");
+            assert!(
+                !bench.attempt_dir().join("gate").exists(),
+                "{engine} {id:?}"
+            );
+            assert!(
+                !bench.marker().exists(),
+                "{engine} {id:?}: the vendor started"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn background_work_is_waited_for() {
     // Claude's background script: the turn ends with a task running, and when
