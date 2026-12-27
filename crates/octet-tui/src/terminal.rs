@@ -1,7 +1,10 @@
 //! The terminal itself: raw mode and the alternate screen, the key reader
 //! thread, and control bytes written outside a frame.
 use crossterm::{
-    event::{DisableBracketedPaste, EnableBracketedPaste, Event as Input},
+    event::{
+        DisableBracketedPaste, DisableFocusChange, EnableBracketedPaste, EnableFocusChange,
+        Event as Input,
+    },
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
@@ -69,7 +72,14 @@ pub(crate) struct TerminalGuard;
 impl TerminalGuard {
     pub(crate) fn enter() -> io::Result<Self> {
         enable_raw_mode()?;
-        if let Err(e) = execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste) {
+        // Focus reports (CSI I, CSI O) let a dialog count as unseen while the window is away;
+        // crossterm reads them as events, so they never reach the prompt.
+        if let Err(e) = execute!(
+            io::stdout(),
+            EnterAlternateScreen,
+            EnableBracketedPaste,
+            EnableFocusChange
+        ) {
             Self::restore();
             return Err(e);
         }
@@ -78,6 +88,7 @@ impl TerminalGuard {
     pub(crate) fn restore() {
         let _ = execute!(
             io::stdout(),
+            DisableFocusChange,
             DisableBracketedPaste,
             LeaveAlternateScreen,
             crossterm::cursor::Show
@@ -90,7 +101,12 @@ impl TerminalGuard {
     )]
     pub(crate) fn resume(&self) -> io::Result<()> {
         enable_raw_mode()?;
-        execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste)
+        execute!(
+            io::stdout(),
+            EnterAlternateScreen,
+            EnableBracketedPaste,
+            EnableFocusChange
+        )
     }
     pub(crate) fn suspend(&self) -> io::Result<()> {
         Self::restore();

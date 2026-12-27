@@ -447,6 +447,19 @@ pub(crate) fn paste(app: &mut App, value: &str) {
     }
     refresh_completion(app);
 }
+/// The terminal window lost (`gained` false) or regained focus.
+/// Out of focus, a dialog counts as hidden; back in focus, its next draw is a fresh first view.
+pub(crate) fn focus(app: &mut App, gained: bool) {
+    app.focused = gained;
+    let pairing = app.pairing.as_mut().map(|wait| &mut wait.guard);
+    for guard in std::iter::once(&mut app.overlay.approval_guard).chain(pairing) {
+        if gained {
+            guard.focus_gained();
+        } else {
+            guard.hidden();
+        }
+    }
+}
 /// One key. Dialogs take keys first (help, an approval, the pairing question,
 /// the palette, a popup); otherwise the key edits or sends the draft.
 pub(crate) async fn key_action(app: &mut App, vendor: &dyn Vendor, key: KeyEvent) -> Action {

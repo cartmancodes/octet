@@ -396,6 +396,10 @@ pub(crate) struct Guard {
     typed_at: Option<std::time::Instant>,
     /// The dialog has been drawn at least once.
     seen: bool,
+    /// The dialog was drawn while the terminal window was out of focus.
+    drawn_away: bool,
+    /// When the terminal window last regained focus.
+    focus_at: Option<std::time::Instant>,
 }
 impl Guard {
     /// A guard for the dialog that replaces the one `previous` guarded: typed-into when that one
@@ -426,6 +430,21 @@ impl Guard {
             self.typed(now);
         }
     }
+    /// The dialog was drawn while the terminal window was out of focus: not seen.
+    pub(crate) fn drawn_away(&mut self) {
+        self.hidden();
+        self.drawn_away = true;
+    }
+    /// The terminal window regained focus: the next draw is a fresh first view, typed-into when
+    /// the dialog was drawn while away; a key within [`APPROVAL_ARM`] of now is typing too.
+    pub(crate) fn focus_gained(&mut self) {
+        let now = crate::clock::now();
+        self.hidden();
+        self.focus_at = Some(now);
+        if std::mem::take(&mut self.drawn_away) {
+            self.typed(now);
+        }
+    }
     /// Typing reached the dialog at `now`.
     fn typed(&mut self, now: std::time::Instant) {
         self.stray = true;
@@ -453,6 +472,13 @@ impl Guard {
         let now = crate::clock::now();
         if self.quiet_from.is_some() {
             self.quiet_from = Some(now);
+        }
+        // A key straight after the window regained focus was typed before the dialog was seen.
+        if self
+            .focus_at
+            .is_some_and(|at| now.saturating_duration_since(at) < APPROVAL_ARM)
+        {
+            self.typed(now);
         }
         match press {
             Press::Stray => {
@@ -516,6 +542,9 @@ pub(crate) struct App {
     /// When the latest key press of any kind reached the interface (the prompt's included), on
     /// the guards' clock: typing just before a dialog appears counts as typing at it.
     pub(crate) last_key: Option<std::time::Instant>,
+    /// The terminal window has focus, as far as the terminal says: true until it reports
+    /// otherwise (a terminal that sends no focus events always looks focused).
+    pub(crate) focused: bool,
     pub(crate) goals: octet_core::goal::GoalRunner,
     /// The one job running off the loop.
     pub(crate) job: Option<crate::jobs::Running>,
@@ -610,6 +639,7 @@ impl App {
             status_kind: StatusKind::Plain,
             quit_armed: None,
             last_key: None,
+            focused: true,
             goals: octet_core::goal::GoalRunner::default(),
             job: None,
             shell: None,

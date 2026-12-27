@@ -176,7 +176,12 @@ prompt cannot answer it. An answer key carries no Control or Alt (Ctrl+A, Alt+A 
 Ctrl+Y is typing). Once any key other than an answer key, PgUp/PgDn or Ctrl+C,
 or an answer key refused because the keyboard was not quiet, has reached the dialog, it says "Keys were typed here: Allow needs A twice in a
 row", and Allow then takes `A` twice with no other key between, each after the
-quiet wait. A key of any kind in the two seconds before a dialog is first drawn
+quiet wait. Octet asks the terminal for focus reports: while the window is out
+of focus a dialog counts as unseen, and when focus returns its next draw is a
+fresh first view, typed into if the dialog first appeared while the window was
+away or a key comes within 0.4 seconds of the return. A terminal that sends no
+focus reports (tmux forwards them only with `set -g focus-events on`) works as
+if the window always had focus. A key of any kind in the two seconds before a dialog is first drawn
 (a prompt you were typing, or the key that answered the approval before it)
 counts the same way, and so does typing at the approval it replaces in its last
 two seconds; `D` and Esc still deny with one key. The pairing question asks the

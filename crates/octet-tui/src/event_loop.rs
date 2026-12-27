@@ -325,6 +325,10 @@ impl Loop<'_> {
                 fit(self.terminal)?;
                 Action::Continue
             }
+            Input::FocusGained | Input::FocusLost => {
+                crate::input::focus(app, matches!(input, Input::FocusGained));
+                Action::Continue
+            }
             _ => Action::Continue,
         };
         let exit = self.apply(action, app)?;

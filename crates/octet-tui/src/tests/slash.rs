@@ -608,6 +608,31 @@ mod remote_control {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn the_pairing_question_seen_again_after_focus_returns_is_a_fresh_view() {
+        let quiet = crate::app::APPROVAL_ARM + std::time::Duration::from_millis(50);
+        let hub = Hub::new(vec![question(HELD, false)]);
+        let mut app = app();
+        open(&mut app, &hub).await;
+        told(&mut app).await;
+        screen(&mut app);
+        crate::clock::advance(std::time::Duration::from_secs(3));
+        crate::input::focus(&mut app, false);
+        screen(&mut app);
+        crate::clock::advance(std::time::Duration::from_secs(3));
+        crate::input::focus(&mut app, true);
+        screen(&mut app);
+        press(&mut app, KeyCode::Char('y')).await;
+        assert_eq!(
+            asking(&app).as_deref(),
+            Some(ASKS),
+            "the first key on return said yes"
+        );
+        crate::clock::advance(quiet);
+        press(&mut app, KeyCode::Char('y')).await;
+        assert_eq!(asking(&app).as_deref(), Some(ASKS), "one Y said yes");
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_pairing_that_replaces_asks_replace() {
         let hub = Hub::new(vec![question(HELD, true)]);
         let mut app = app();
