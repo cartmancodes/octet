@@ -174,7 +174,10 @@ or a scroll key too, starts the wait again, so a sentence you were typing for th
 prompt cannot answer it. Once any key other than an answer key, PgUp/PgDn or Ctrl+C,
 or an answer key refused because the keyboard was not quiet, has reached the dialog, it says "Keys were typed here: Allow needs A twice in a
 row", and Allow then takes `A` twice with no other key between, each after the
-quiet wait; `D` and Esc still deny with one key. The pairing question asks the
+quiet wait. A key of any kind in the two seconds before a dialog is first drawn
+(a prompt you were typing, or the key that answered the approval before it)
+counts the same way, and so does typing at the approval it replaces in its last
+two seconds; `D` and Esc still deny with one key. The pairing question asks the
 same way: `Y` twice after typing, `N`, Enter or Esc once. Answers from the phone
 keep their own guard. Approval expiration (120 seconds by default; `--approval-timeout SECONDS`
 sets 10–3600), cancellation and unknown request types fail closed; requests too large to display completely are denied explicitly.

@@ -402,6 +402,8 @@ fn overlays(frame: &mut Frame, area: Rect, app: &mut App, cursor: (u16, u16)) {
         );
     } else if let Some(asked) = app.overlay.approvals.front() {
         let count = app.overlay.approvals.len();
+        // Seen from this frame on; the guard first, so the frame says whether it was typed into.
+        app.overlay.approval_guard.drawn(app.last_key);
         let typed_into = app.overlay.approval_guard.typed_into();
         let shown = approval(
             frame,
@@ -413,12 +415,11 @@ fn overlays(frame: &mut Frame, area: Rect, app: &mut App, cursor: (u16, u16)) {
         );
         app.overlay.approval_page = shown.page;
         app.overlay.approval_read |= shown.end;
-        app.overlay.approval_drawn();
     } else if let Some(wait) = app.pairing.as_mut()
         && let Some(question) = &wait.question
     {
+        wait.guard.drawn(app.last_key);
         pair_question(frame, area, &question.prompt(), wait.guard.typed_into());
-        wait.drawn();
     } else {
         frame.set_cursor_position(cursor);
     }

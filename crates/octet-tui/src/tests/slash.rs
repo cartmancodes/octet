@@ -549,6 +549,24 @@ mod remote_control {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn typing_just_before_the_question_appears_counts_as_typing_at_it() {
+        let quiet = crate::app::APPROVAL_ARM + std::time::Duration::from_millis(50);
+        let hub = Hub::new(vec![question(HELD, false)]);
+        let mut app = app();
+        open(&mut app, &hub).await;
+        // A word typed into the prompt, the question drawn 0.2 s later.
+        for c in "hey".chars() {
+            press(&mut app, KeyCode::Char(c)).await;
+        }
+        crate::clock::advance(std::time::Duration::from_millis(200));
+        told(&mut app).await;
+        assert!(screen(&mut app).contains("Yes needs Y twice"));
+        crate::clock::advance(quiet);
+        press(&mut app, KeyCode::Char('y')).await;
+        assert_eq!(asking(&app).as_deref(), Some(ASKS), "one Y said yes");
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_pairing_that_replaces_asks_replace() {
         let hub = Hub::new(vec![question(HELD, true)]);
         let mut app = app();

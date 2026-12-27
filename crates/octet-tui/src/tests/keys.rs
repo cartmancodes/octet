@@ -1922,3 +1922,81 @@ async fn an_answer_key_refused_as_too_soon_counts_as_typing() {
         assert_eq!(vendor.sent.borrow().len(), 1, "{early}");
     }
 }
+/// The interface's screen, 100 by 30, as text.
+fn screen_text(app: &mut crate::app::App) -> String {
+    use ratatui::{Terminal, backend::TestBackend};
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    terminal
+        .draw(|frame| crate::view::draw(frame, app))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    (0..30)
+        .map(|y| {
+            (0..100)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+#[tokio::test]
+async fn typing_just_before_the_dialog_appears_counts_as_typing_at_it() {
+    let gap = Duration::from_millis(125);
+    let mut app = app();
+    let vendor = RecordingVendor::default();
+    // "please " into the prompt, then a one-second pause, 0.2 s into which the approval is drawn.
+    // (`type_slowly` already waited 125 ms after the last key.)
+    type_slowly(&mut app, &vendor, "please ", gap).await;
+    crate::clock::advance(Duration::from_millis(75));
+    app.event(crate::test_support::approval(7, "rm -rf build"));
+    let text = screen_text(&mut app);
+    assert!(text.contains("Allow needs A twice"), "{text}");
+    crate::clock::advance(Duration::from_millis(800));
+    type_slowly(&mut app, &vendor, "add a cache", gap).await;
+    assert!(
+        vendor.sent.borrow().is_empty(),
+        "{:?}",
+        vendor.sent.borrow()
+    );
+    // With no key in the two seconds before it is drawn, a dialog is not typed into.
+    let mut quiet = super::app();
+    type_slowly(&mut quiet, &vendor, "please", gap).await;
+    crate::clock::advance(Duration::from_secs(2));
+    quiet.event(crate::test_support::approval(8, "rm -rf build"));
+    assert!(!screen_text(&mut quiet).contains("Allow needs A twice"));
+    crate::clock::advance(Duration::from_millis(450));
+    key_action(&mut quiet, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(matches!(
+        vendor.sent.borrow().as_slice(),
+        [Command::Answer { id: 8, allow: true }]
+    ));
+}
+#[tokio::test]
+async fn the_next_approval_keeps_the_evidence_of_typing_at_the_last() {
+    let quiet = crate::app::APPROVAL_ARM + Duration::from_millis(50);
+    let mut app = app();
+    let vendor = RecordingVendor::default();
+    app.event(crate::test_support::approval(1, "rm -rf build"));
+    app.event(crate::test_support::approval(2, "rm -rf dist"));
+    drawn(&mut app);
+    // Typed into approval 1, which then expires (or the phone answers it) 1.5 s later.
+    key_action(&mut app, &vendor, key(KeyCode::Char('x'))).await;
+    crate::clock::advance(Duration::from_millis(1500));
+    app.event(octet_core::Event::ApprovalClosed(1));
+    // Approval 2 is in front; even first drawn a second later, it was typed into.
+    crate::clock::advance(Duration::from_secs(1));
+    drawn(&mut app);
+    crate::clock::advance(quiet);
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(
+        vendor.sent.borrow().is_empty(),
+        "{:?}",
+        vendor.sent.borrow()
+    );
+    crate::clock::advance(quiet);
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(matches!(
+        vendor.sent.borrow().as_slice(),
+        [Command::Answer { id: 2, allow: true }]
+    ));
+}

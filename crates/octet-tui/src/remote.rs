@@ -172,11 +172,6 @@ impl PairWait {
         }
     }
 
-    /// The question was drawn: its answer keys wait from now, unless it was on screen already.
-    pub(crate) fn drawn(&mut self) {
-        self.guard.drawn();
-    }
-
     /// Something covers the question: it must be seen again before a key answers it.
     pub(crate) fn hidden(&mut self) {
         self.guard.hidden();
@@ -254,8 +249,8 @@ pub(crate) fn apply(app: &mut App, told: Option<Told>) {
             let prompt = question.prompt();
             if let Some(wait) = app.pairing.as_mut() {
                 wait.question = Some(question);
-                // A new question: unseen and untyped into.
-                wait.guard = Guard::default();
+                // A new question: unseen, and typed-into only if the last one was just now.
+                wait.guard = Guard::after(&wait.guard);
                 // Keys reach the question before the palette, so it must not open under one: the
                 // palette closes, and (taking no keys while the question is open) stays closed.
                 app.overlay.palette = false;

@@ -442,6 +442,7 @@ pub(crate) fn paste(app: &mut App, value: &str) {
 /// One key. Dialogs take keys first (help, an approval, the pairing question,
 /// the palette, a popup); otherwise the key edits or sends the draft.
 pub(crate) async fn key_action(app: &mut App, vendor: &dyn Vendor, key: KeyEvent) -> Action {
+    app.last_key = Some(crate::clock::now());
     // Any key ends a pending quit; only a second Ctrl+C in time completes it.
     let quit_armed = app.quit_armed.take();
     if quit_armed.is_some() {
