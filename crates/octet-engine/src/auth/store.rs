@@ -216,12 +216,10 @@ fn only_root_writes(uid: u32, mode: u32) -> bool {
 }
 
 /// `<base>/<name>/bin`, the NixOS per-user profile's folder, when `name` is
-/// a plain file name and root owns the folder.
+/// a plain file name (its own last component, so `a/.`, `a/` and `..` are
+/// not) and root owns the folder.
 fn per_user_bin(base: &Path, name: &std::ffi::OsStr) -> Option<PathBuf> {
-    let plain = matches!(
-        Path::new(name).components().collect::<Vec<_>>().as_slice(),
-        [std::path::Component::Normal(_)]
-    );
+    let plain = Path::new(name).file_name() == Some(name);
     let folder = base.join(name).join("bin");
     (plain && root_owned(&folder)).then_some(folder)
 }
@@ -906,7 +904,7 @@ mod tests {
             assert_eq!(per_user_bin(mine.path(), std::ffi::OsStr::new("me")), None);
         }
         // A name that would leave the folder is refused.
-        for name in ["", ".", "..", "../usr", "a/b"] {
+        for name in ["", ".", "..", "../usr", "a/b", "usr/.", "usr/", "/usr"] {
             assert_eq!(
                 per_user_bin(Path::new("/"), std::ffi::OsStr::new(name)),
                 None
