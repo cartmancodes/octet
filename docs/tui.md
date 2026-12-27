@@ -646,10 +646,11 @@ checked up to, but not including, the home folder, whose own `.agents/` is
 yours, as long as the home folder is your own: owned by you, with no write
 permission for its group or others (with `HOME=/tmp`, say, the walk goes
 on to the root). Starting in the home folder itself checks it and walks on
-to the root. A folder above whose configuration cannot be read (a folder where a
-file belongs, no permission) cannot be trusted, so Antigravity does not
-start below it: the refusal names it, and you make it readable or start
-Octet in a folder outside it. Each folder is trusted on its own: a refusal
+to the root. A folder above whose configuration Octet cannot check (a
+file it cannot read, or past the limits below) cannot be trusted, so
+Antigravity does not start below it: the refusal names the folder and the
+reason, and you start Octet in a folder outside it or bring that folder's
+`.agents/` within the limits. Each folder is trusted on its own: a refusal
 for a folder above names it, and you trust it by starting Octet in that
 folder and typing `/trust` there; `--trust-workspace-config` covers every
 checked folder as it was at the start. `/trust` records the workspace (its

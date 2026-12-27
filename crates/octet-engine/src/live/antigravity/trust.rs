@@ -196,17 +196,7 @@ fn configurations(cwd: &Path) -> Result<Vec<(Option<PathBuf>, WorkspaceConfig)>,
         found.push((None, own));
     }
     for folder in above(cwd) {
-        // Still a refusal, as for the workspace's own: what cannot be read
-        // cannot be fingerprinted, so it cannot be trusted either.
-        let config = antigravity_workspace_config(&folder).map_err(|error| {
-            format!(
-                "In {}, a folder above this workspace, {}. A folder whose .agents \
-                 configuration cannot be read cannot be trusted, so Antigravity cannot \
-                 start below it: make it readable, or start Octet in a folder outside it",
-                shown(&folder),
-                error.replacen("this workspace's ", "", 1)
-            )
-        })?;
+        let config = workspace_config(&folder).map_err(|why| why.in_folder_above(&folder))?;
         if let Some(config) = config {
             found.push((Some(folder), config));
         }
@@ -281,30 +271,78 @@ fn show(path: &[u8]) -> String {
         .collect()
 }
 
-/// What Octet says when `rel` cannot be read.
-fn cannot_read(rel: &[u8], reason: impl Display) -> String {
-    format!("Octet cannot read this workspace's {}: {reason}", show(rel))
+/// Why a folder's `.agents` configuration cannot be checked. Said one way
+/// for the workspace itself ([`Unchecked::in_workspace`]) and another for a
+/// folder above it ([`Unchecked::in_folder_above`]).
+#[derive(Debug)]
+enum Unchecked {
+    /// `path`, relative to the folder, cannot be read, for `reason`.
+    Unreadable { path: Vec<u8>, reason: String },
+    /// The plugins folder has more than `MAX_FILES` entries, or folders
+    /// nested deeper than `MAX_DEPTH`.
+    TooMany,
+    /// More than `MAX_BYTES` of configuration in all.
+    TooBig,
 }
 
-/// The error for a plugins folder past `MAX_FILES` or `MAX_DEPTH`.
-fn too_many() -> String {
-    format!(
-        "Octet cannot check this workspace's {PLUGINS}: more than {MAX_FILES} files, \
-         or folders nested deeper than {MAX_DEPTH}"
-    )
+impl Unchecked {
+    /// What Octet says when the workspace's own configuration cannot be
+    /// checked.
+    fn in_workspace(&self) -> String {
+        match self {
+            Self::Unreadable { path, reason } => {
+                format!(
+                    "Octet cannot read this workspace's {}: {reason}",
+                    show(path)
+                )
+            }
+            Self::TooMany => format!(
+                "Octet cannot check this workspace's {PLUGINS}: more than {MAX_FILES} files, \
+                 or folders nested deeper than {MAX_DEPTH}"
+            ),
+            Self::TooBig => format!(
+                "Octet cannot check this workspace's .agents configuration: \
+                 more than {} MiB of files",
+                MAX_BYTES / (1024 * 1024)
+            ),
+        }
+    }
+
+    /// The refusal when a folder above the workspace cannot be checked: it
+    /// cannot be fingerprinted, so it cannot be trusted either.
+    fn in_folder_above(&self, folder: &Path) -> String {
+        let mib = MAX_BYTES / (1024 * 1024);
+        let what = match self {
+            Self::Unreadable { path, reason } => {
+                format!("Octet cannot read {}: {reason}", show(path))
+            }
+            Self::TooMany => format!(
+                "{PLUGINS} has more than {MAX_FILES} entries, or folders nested deeper than \
+                 {MAX_DEPTH}"
+            ),
+            Self::TooBig => format!("its .agents configuration is more than {mib} MiB"),
+        };
+        format!(
+            "In {}, a folder above this workspace, {what}. A folder whose .agents \
+             configuration Octet cannot check cannot be trusted, so Antigravity cannot start \
+             below it: start Octet in a folder outside it, or keep that folder's .agents \
+             readable, within {MAX_FILES} entries and {MAX_DEPTH} levels under plugins/ and \
+             {mib} MiB in all",
+            shown(folder)
+        )
+    }
 }
 
-/// The error for configuration past `MAX_BYTES`.
-fn too_big() -> String {
-    format!(
-        "Octet cannot check this workspace's .agents configuration: \
-         more than {} MiB of files",
-        MAX_BYTES / (1024 * 1024)
-    )
+/// `rel` cannot be read, for `reason`.
+fn cannot_read(rel: &[u8], reason: impl Display) -> Unchecked {
+    Unchecked::Unreadable {
+        path: rel.to_vec(),
+        reason: reason.to_string(),
+    }
 }
 
 /// What `rel` is under `cwd`.
-fn kind(cwd: &Path, rel: &[u8]) -> Result<Kind, String> {
+fn kind(cwd: &Path, rel: &[u8]) -> Result<Kind, Unchecked> {
     match std::fs::metadata(cwd.join(OsStr::from_bytes(rel))) {
         Ok(meta) if meta.is_file() => Ok(Kind::File),
         Ok(meta) if meta.is_dir() => Ok(Kind::Folder),
@@ -324,9 +362,9 @@ fn walk(
     depth: usize,
     seen: &mut usize,
     found: &mut Vec<Vec<u8>>,
-) -> Result<(), String> {
+) -> Result<(), Unchecked> {
     if depth > MAX_DEPTH {
-        return Err(too_many());
+        return Err(Unchecked::TooMany);
     }
     let entries = std::fs::read_dir(cwd.join(OsStr::from_bytes(rel)))
         .map_err(|error| cannot_read(rel, error))?;
@@ -336,7 +374,7 @@ fn walk(
         // endless or exponential.
         *seen += 1;
         if *seen > MAX_FILES {
-            return Err(too_many());
+            return Err(Unchecked::TooMany);
         }
         let mut child = rel.to_vec();
         child.push(b'/');
@@ -352,7 +390,7 @@ fn walk(
 }
 
 /// The paths of the configuration files in `cwd`, relative to it and sorted.
-fn collect(cwd: &Path) -> Result<Vec<Vec<u8>>, String> {
+fn collect(cwd: &Path) -> Result<Vec<Vec<u8>>, Unchecked> {
     let mut found = Vec::new();
     for rel in FIXED {
         match kind(cwd, rel.as_bytes())? {
@@ -384,6 +422,12 @@ fn collect(cwd: &Path) -> Result<Vec<Vec<u8>>, String> {
 /// file, or the system refuses), or there are more than 2000 entries, folders
 /// nested deeper than 16, or more than 64 MiB of files.
 pub fn antigravity_workspace_config(cwd: &Path) -> Result<Option<WorkspaceConfig>, String> {
+    workspace_config(cwd).map_err(|unchecked| unchecked.in_workspace())
+}
+
+/// [`antigravity_workspace_config`], saying why it cannot be checked as an
+/// [`Unchecked`].
+fn workspace_config(cwd: &Path) -> Result<Option<WorkspaceConfig>, Unchecked> {
     let found = collect(cwd)?;
     if found.is_empty() {
         return Ok(None);
@@ -402,7 +446,7 @@ pub fn antigravity_workspace_config(cwd: &Path) -> Result<Option<WorkspaceConfig
             .map_err(|error| cannot_read(rel, error))?;
         let len = bytes.len() as u64;
         if len > remaining {
-            return Err(too_big());
+            return Err(Unchecked::TooBig);
         }
         remaining -= len;
         hasher.update((rel.len() as u64).to_le_bytes());
@@ -879,37 +923,54 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_above_that_cannot_be_read_refuses_and_says_what_to_do() {
-        let root = TempDir::new("octet-agy-trust-above-unreadable");
+    fn a_folder_above_that_cannot_be_checked_refuses_and_says_what_to_do() {
+        let root = TempDir::new("octet-agy-trust-above-unchecked");
         let data = root.path().join("data");
         let repo = root.path().join("repo");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         let cwd = repo.join("ws");
         std::fs::create_dir_all(&cwd).unwrap();
-        for (made, what) in [
-            (
-                ".agents/hooks.json",
-                ".agents/hooks.json: not a regular file",
-            ),
-            (".agents/plugins/", ".agents/plugins: not a folder"),
-        ] {
-            std::fs::remove_dir_all(repo.join(".agents")).ok();
-            if let Some(folder) = made.strip_suffix('/') {
-                put(&repo, folder, "a file where a folder belongs");
-            } else {
-                std::fs::create_dir_all(repo.join(made)).unwrap();
-            }
+        let refused = |lead: &str| {
             let expected = format!(
-                "In {}, a folder above this workspace, Octet cannot read {what}. \
-                 A folder whose .agents configuration cannot be read cannot be trusted, \
-                 so Antigravity cannot start below it: make it readable, or start Octet \
-                 in a folder outside it",
+                "In {}, a folder above this workspace, {lead}. A folder whose .agents \
+                 configuration Octet cannot check cannot be trusted, so Antigravity cannot \
+                 start below it: start Octet in a folder outside it, or keep that folder's \
+                 .agents readable, within 2000 entries and 16 levels under plugins/ and \
+                 64 MiB in all",
                 named(&repo)
             );
             assert_eq!(check(&config(&cwd, false), &data).unwrap_err(), expected);
             assert_eq!(check(&config(&cwd, true), &data).unwrap_err(), expected);
             assert_eq!(unchanged(&cwd, None).unwrap_err(), expected);
+        };
+        // Cannot be read: a folder where a file belongs, and the reverse.
+        std::fs::create_dir_all(repo.join(".agents/hooks.json")).unwrap();
+        refused("Octet cannot read .agents/hooks.json: not a regular file");
+        std::fs::remove_dir_all(repo.join(".agents")).unwrap();
+        put(&repo, ".agents/plugins", "a file where a folder belongs");
+        refused("Octet cannot read .agents/plugins: not a folder");
+        // Too many entries under plugins/.
+        std::fs::remove_dir_all(repo.join(".agents")).unwrap();
+        std::fs::create_dir_all(repo.join(".agents/plugins")).unwrap();
+        for n in 0..=MAX_FILES {
+            std::fs::write(repo.join(format!(".agents/plugins/f{n}")), "x").unwrap();
         }
+        refused(".agents/plugins has more than 2000 entries, or folders nested deeper than 16");
+        // Too many bytes.
+        std::fs::remove_dir_all(repo.join(".agents")).unwrap();
+        put(&repo, ".agents/plugins/big", "");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(repo.join(".agents/plugins/big"))
+            .unwrap()
+            .set_len(MAX_BYTES + 1)
+            .unwrap();
+        refused("its .agents configuration is more than 64 MiB");
+        // The workspace's own messages are as before.
+        assert_eq!(
+            antigravity_workspace_config(&repo).unwrap_err(),
+            "Octet cannot check this workspace's .agents configuration: more than 64 MiB of files"
+        );
     }
 
     #[test]
