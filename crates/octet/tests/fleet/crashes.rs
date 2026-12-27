@@ -667,7 +667,7 @@ fn a_stop_on_an_edited_record_runs_no_git_in_its_top_and_suggests_nothing() {
         );
         let other = bench.side("other-repo");
         std::fs::create_dir_all(&other).unwrap();
-        crate::common::git(&other, &["init", "--quiet"]);
+        crate::common::init_repo(&other);
         std::fs::write(other.join("kept.txt"), "kept\n").unwrap();
         crate::common::git(&other, &["add", "-A"]);
         crate::common::git(&other, &["commit", "--quiet", "-m", "other"]);

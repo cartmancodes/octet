@@ -421,7 +421,7 @@ fn resume_refuses_a_run_json_that_is_not_what_was_trusted() {
     let climbing = field("cwd_rel", json!("../outside"));
     let other = bench.side("other-repo");
     std::fs::create_dir_all(&other).unwrap();
-    git(&other, &["init", "--quiet"]);
+    crate::common::init_repo(&other);
     std::fs::write(other.join("fixture.txt"), "other\n").unwrap();
     git(&other, &["add", "-A"]);
     git(&other, &["commit", "--quiet", "-m", "other"]);
