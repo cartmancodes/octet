@@ -567,6 +567,25 @@ mod remote_control {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_paste_at_the_pairing_question_counts_as_typing() {
+        let hub = Hub::new(vec![question(HELD, false)]);
+        let mut app = app();
+        open(&mut app, &hub).await;
+        told(&mut app).await;
+        screen(&mut app);
+        crate::clock::advance(std::time::Duration::from_secs(3));
+        crate::input::paste(&mut app, "y");
+        crate::clock::advance(std::time::Duration::from_secs(3));
+        press(&mut app, KeyCode::Char('y')).await;
+        assert_eq!(
+            asking(&app).as_deref(),
+            Some(ASKS),
+            "one Y after a paste said yes"
+        );
+        assert!(screen(&mut app).contains("Yes needs Y twice"));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_pairing_that_replaces_asks_replace() {
         let hub = Hub::new(vec![question(HELD, true)]);
         let mut app = app();

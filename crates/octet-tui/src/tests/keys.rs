@@ -2000,3 +2000,38 @@ async fn the_next_approval_keeps_the_evidence_of_typing_at_the_last() {
         [Command::Answer { id: 2, allow: true }]
     ));
 }
+#[tokio::test]
+async fn a_paste_at_an_approval_counts_as_typing() {
+    let quiet = crate::app::APPROVAL_ARM + Duration::from_millis(50);
+    let mut app = app();
+    let vendor = RecordingVendor::default();
+    app.event(crate::test_support::approval(7, "rm -rf build"));
+    drawn(&mut app);
+    crate::clock::advance(Duration::from_secs(3));
+    crate::input::paste(&mut app, "pasted words");
+    // The paste restarted the quiet period: an A straight after waits.
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(vendor.sent.borrow().is_empty());
+    crate::clock::advance(quiet);
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(
+        vendor.sent.borrow().is_empty(),
+        "one A after a paste allowed"
+    );
+    crate::clock::advance(quiet);
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    assert_eq!(vendor.sent.borrow().len(), 1);
+    // Marked typed-into by the paste alone, and quiet again: one A only primes.
+    let mut pasted = super::app();
+    let vendor = RecordingVendor::default();
+    pasted.event(crate::test_support::approval(8, "rm -rf build"));
+    drawn(&mut pasted);
+    crate::clock::advance(Duration::from_secs(3));
+    crate::input::paste(&mut pasted, "x");
+    crate::clock::advance(Duration::from_secs(3));
+    key_action(&mut pasted, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(
+        vendor.sent.borrow().is_empty(),
+        "one A after a paste allowed"
+    );
+}

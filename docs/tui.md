@@ -166,7 +166,8 @@ respected. The minimum usable size is 38 columns by 12 rows.
 Bracketed paste preserves newlines and tabs without submitting them (a tab
 shows as spaces to the next stop of four, and is sent as a tab). A rejected
 oversized paste leaves the draft intact; a paste while a dialog is open is
-dropped, with a hint. Approval requests are never answered by pasted text, and
+dropped, with a hint. Approval requests are never answered by pasted text (a paste at
+an approval or the pairing question counts as typing at it, below), and
 answer keys count only once the keyboard has been quiet for 0.4 seconds with the
 dialog on screen: the wait starts when it appears (again, after help, the palette
 or Ctrl+G's editor covered it), and every key that reaches it, a refused answer key

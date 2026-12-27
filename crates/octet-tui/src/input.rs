@@ -416,6 +416,14 @@ pub(crate) fn size_label(bytes: usize) -> String {
 /// Pasted text goes into the draft, tabs and all, unless a dialog has
 /// focus; then it is dropped with a hint.
 pub(crate) fn paste(app: &mut App, value: &str) {
+    // A paste is typing: at an approval or the pairing question it restarts the quiet period and
+    // marks the dialog typed-into, as a stray key does.
+    app.last_key = Some(crate::clock::now());
+    if !app.overlay.approvals.is_empty() {
+        app.overlay.approval_guard.press(crate::app::Press::Stray);
+    } else if let Some(wait) = app.pairing.as_mut().filter(|wait| wait.question.is_some()) {
+        wait.guard.press(crate::app::Press::Stray);
+    }
     let dialog = !app.overlay.approvals.is_empty()
         || app.overlay.help
         || app.overlay.palette
