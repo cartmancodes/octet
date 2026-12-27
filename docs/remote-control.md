@@ -589,7 +589,9 @@ A paired phone is sent the list of live sessions, one row each: what it is
 doing, its workspace, mode and model, how many approvals wait (with a short
 gist of the first), its goal, the NOW line, a usage line, and whether its turn
 ended on a question. It is sent the transcript, state and catalog only of the
-sessions it opens.
+sessions it opens. For a session hosted in the terminal interface, the approval
+text the phone receives already carries the escaped tokens the terminal shows
+(such as `\u{202e}` for an invisible or control character), not the raw characters.
 
 - **When.** The list goes when a row changes, at most four times a second: a
   change after a quiet spell goes at once, and the changes after it within a
