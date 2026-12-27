@@ -312,22 +312,29 @@ impl Unchecked {
     /// cannot be fingerprinted, so it cannot be trusted either.
     fn in_folder_above(&self, folder: &Path) -> String {
         let mib = MAX_BYTES / (1024 * 1024);
-        let what = match self {
-            Self::Unreadable { path, reason } => {
-                format!("Octet cannot read {}: {reason}", show(path))
-            }
-            Self::TooMany => format!(
-                "{PLUGINS} has more than {MAX_FILES} entries, or folders nested deeper than \
-                 {MAX_DEPTH}"
+        let (what, remedy) = match self {
+            Self::Unreadable { path, reason } => (
+                format!("Octet cannot read {}: {reason}", show(path)),
+                format!("make {} readable or remove it", show(path)),
             ),
-            Self::TooBig => format!("its .agents configuration is more than {mib} MiB"),
+            Self::TooMany => (
+                format!(
+                    "{PLUGINS} has more than {MAX_FILES} entries, or folders nested deeper \
+                     than {MAX_DEPTH}"
+                ),
+                format!(
+                    "keep its {PLUGINS} within {MAX_FILES} entries and {MAX_DEPTH} levels deep"
+                ),
+            ),
+            Self::TooBig => (
+                format!("its .agents configuration is more than {mib} MiB"),
+                format!("keep its .agents files within {mib} MiB in all"),
+            ),
         };
         format!(
             "In {}, a folder above this workspace, {what}. A folder whose .agents \
              configuration Octet cannot check cannot be trusted, so Antigravity cannot start \
-             below it: start Octet in a folder outside it, or keep that folder's .agents \
-             readable, within {MAX_FILES} entries and {MAX_DEPTH} levels under plugins/ and \
-             {mib} MiB in all",
+             below it: {remedy}, or start Octet in a folder outside it",
             shown(folder)
         )
     }
@@ -815,6 +822,7 @@ mod tests {
 
     #[test]
     fn a_home_folder_that_is_not_the_users_own_does_not_stop_the_walk() {
+        let uid = Some(me());
         let root = TempDir::new("octet-agy-trust-home-owner");
         let home = root.path().join("home");
         let start = home.join("a/b");
@@ -828,27 +836,24 @@ mod tests {
         };
         // The user's own, writable only by them: the walk stops below it.
         mode(0o755);
-        assert_eq!(above_in(&start, Some(&home), Some(me())).len(), 1);
+        assert_eq!(above_in(&start, Some(&home), uid).len(), 1);
         mode(0o700);
-        assert_eq!(above_in(&start, Some(&home), Some(me())).len(), 1);
+        assert_eq!(above_in(&start, Some(&home), uid).len(), 1);
         // Anyone, or the group, may write in it (`HOME=/tmp`): to `/`.
         for bits in [0o777, 0o1777, 0o775, 0o757] {
             mode(bits);
-            assert!(
-                to_root(above_in(&start, Some(&home), Some(me()))),
-                "{bits:o}"
-            );
+            assert!(to_root(above_in(&start, Some(&home), uid)), "{bits:o}");
         }
         mode(0o755);
         // Another user's (a test cannot chown without root, so the process
         // is told another uid instead), or no uid known: to `/`.
-        let other = Some(me() + 1);
+        let other = uid.map(|uid| uid + 1);
         assert!(to_root(above_in(&start, Some(&home), other)));
         assert!(to_root(above_in(&start, Some(&home), None)));
         // A home folder that cannot be looked at: to `/`.
         let gone = root.path().join("gone");
         assert_eq!(
-            above_in(&start, Some(&gone), Some(me()))
+            above_in(&start, Some(&gone), uid)
                 .last()
                 .map(PathBuf::as_path),
             Some(Path::new("/"))
@@ -857,6 +862,7 @@ mod tests {
 
     #[test]
     fn outside_a_repository_the_walk_stops_below_the_home_folder() {
+        let uid = Some(me());
         let root = TempDir::new("octet-agy-trust-home");
         let home = root.path().join("home");
         let start = home.join("a/b");
@@ -865,28 +871,28 @@ mod tests {
         let resolved = |path: &Path| path.canonicalize().unwrap();
         // Inside the home folder: up to, not including, the home folder.
         assert_eq!(
-            above_in(&start, Some(&home), Some(me())),
+            above_in(&start, Some(&home), uid),
             [resolved(&home.join("a"))]
         );
         assert_eq!(
-            above_in(&home.join("a"), Some(&home), Some(me())),
+            above_in(&home.join("a"), Some(&home), uid),
             Vec::<PathBuf>::new()
         );
         // The same, with the home folder named through a link.
         let link = root.path().join("home-link");
         symlink(&home, &link).unwrap();
         assert_eq!(
-            above_in(&start, Some(&link), Some(me())),
+            above_in(&start, Some(&link), uid),
             [resolved(&home.join("a"))]
         );
         // Starting in the home folder itself: every folder above, to `/`.
-        let from_home = above_in(&home, Some(&home), Some(me()));
+        let from_home = above_in(&home, Some(&home), uid);
         assert_eq!(from_home.first(), Some(&resolved(root.path())));
         assert_eq!(from_home.last().map(PathBuf::as_path), Some(Path::new("/")));
         // Outside the home folder: to `/`.
         let elsewhere = root.path().join("elsewhere/x");
         std::fs::create_dir_all(&elsewhere).unwrap();
-        let walked = above_in(&elsewhere, Some(&home), Some(me()));
+        let walked = above_in(&elsewhere, Some(&home), uid);
         assert_eq!(
             walked.first(),
             Some(&resolved(&root.path().join("elsewhere")))
@@ -894,15 +900,14 @@ mod tests {
         assert_eq!(walked.last().map(PathBuf::as_path), Some(Path::new("/")));
         // No home folder known: to `/`.
         assert_eq!(
-            above_in(&start, None, Some(me()))
-                .last()
-                .map(PathBuf::as_path),
+            above_in(&start, None, uid).last().map(PathBuf::as_path),
             Some(Path::new("/"))
         );
     }
 
     #[test]
     fn inside_a_repository_the_home_folder_changes_nothing() {
+        let uid = Some(me());
         let root = TempDir::new("octet-agy-trust-home-repo");
         let home = root.path().join("home");
         let resolved = |path: &Path| path.canonicalize().unwrap();
@@ -910,14 +915,14 @@ mod tests {
         std::fs::create_dir_all(home.join("repo/.git")).unwrap();
         std::fs::create_dir_all(home.join("repo/sub")).unwrap();
         assert_eq!(
-            above_in(&home.join("repo/sub"), Some(&home), Some(me())),
+            above_in(&home.join("repo/sub"), Some(&home), uid),
             [resolved(&home.join("repo"))]
         );
         // The home folder is itself a repository's top: it is looked at.
         std::fs::create_dir_all(home.join(".git")).unwrap();
         std::fs::create_dir_all(home.join("notes/day")).unwrap();
         assert_eq!(
-            above_in(&home.join("notes/day"), Some(&home), Some(me())),
+            above_in(&home.join("notes/day"), Some(&home), uid),
             [resolved(&home.join("notes")), resolved(&home)]
         );
     }
@@ -930,13 +935,11 @@ mod tests {
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         let cwd = repo.join("ws");
         std::fs::create_dir_all(&cwd).unwrap();
-        let refused = |lead: &str| {
+        let refused = |why: &str, remedy: &str| {
             let expected = format!(
-                "In {}, a folder above this workspace, {lead}. A folder whose .agents \
+                "In {}, a folder above this workspace, {why}. A folder whose .agents \
                  configuration Octet cannot check cannot be trusted, so Antigravity cannot \
-                 start below it: start Octet in a folder outside it, or keep that folder's \
-                 .agents readable, within 2000 entries and 16 levels under plugins/ and \
-                 64 MiB in all",
+                 start below it: {remedy}, or start Octet in a folder outside it",
                 named(&repo)
             );
             assert_eq!(check(&config(&cwd, false), &data).unwrap_err(), expected);
@@ -945,17 +948,26 @@ mod tests {
         };
         // Cannot be read: a folder where a file belongs, and the reverse.
         std::fs::create_dir_all(repo.join(".agents/hooks.json")).unwrap();
-        refused("Octet cannot read .agents/hooks.json: not a regular file");
+        refused(
+            "Octet cannot read .agents/hooks.json: not a regular file",
+            "make .agents/hooks.json readable or remove it",
+        );
         std::fs::remove_dir_all(repo.join(".agents")).unwrap();
         put(&repo, ".agents/plugins", "a file where a folder belongs");
-        refused("Octet cannot read .agents/plugins: not a folder");
+        refused(
+            "Octet cannot read .agents/plugins: not a folder",
+            "make .agents/plugins readable or remove it",
+        );
         // Too many entries under plugins/.
         std::fs::remove_dir_all(repo.join(".agents")).unwrap();
         std::fs::create_dir_all(repo.join(".agents/plugins")).unwrap();
         for n in 0..=MAX_FILES {
             std::fs::write(repo.join(format!(".agents/plugins/f{n}")), "x").unwrap();
         }
-        refused(".agents/plugins has more than 2000 entries, or folders nested deeper than 16");
+        refused(
+            ".agents/plugins has more than 2000 entries, or folders nested deeper than 16",
+            "keep its .agents/plugins within 2000 entries and 16 levels deep",
+        );
         // Too many bytes.
         std::fs::remove_dir_all(repo.join(".agents")).unwrap();
         put(&repo, ".agents/plugins/big", "");
@@ -965,7 +977,10 @@ mod tests {
             .unwrap()
             .set_len(MAX_BYTES + 1)
             .unwrap();
-        refused("its .agents configuration is more than 64 MiB");
+        refused(
+            "its .agents configuration is more than 64 MiB",
+            "keep its .agents files within 64 MiB in all",
+        );
         // The workspace's own messages are as before.
         assert_eq!(
             antigravity_workspace_config(&repo).unwrap_err(),

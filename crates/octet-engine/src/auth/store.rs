@@ -895,11 +895,14 @@ mod tests {
         );
         assert_eq!(user_named(passwd, 7), None, "a line with no name");
         assert_eq!(user_named(passwd, 4242), None);
-        // A root-owned folder counts; `/` holds `usr/bin` on every system.
-        assert_eq!(
-            per_user_bin(Path::new("/"), std::ffi::OsStr::new("usr")),
-            Some(PathBuf::from("/usr/bin"))
-        );
+        // A folder that is root's alone counts: `/usr/bin`, where there is one.
+        let usr_bin = Path::new("/usr/bin").is_dir();
+        if usr_bin {
+            assert_eq!(
+                per_user_bin(Path::new("/"), std::ffi::OsStr::new("usr")),
+                Some(PathBuf::from("/usr/bin"))
+            );
+        }
         // One the user (or anyone else but root) owns does not; run as root
         // (a container), the test's own folder is root's, so that half is moot.
         let mine = octet_testkit::TempDir::new("octet-store-per-user");
@@ -917,7 +920,9 @@ mod tests {
         // Root's alone: no group or other write bit either. `/tmp` is root's
         // but anyone may write in it.
         assert!(!root_owned(Path::new("/tmp")));
-        assert!(root_owned(Path::new("/usr/bin")));
+        if usr_bin {
+            assert!(root_owned(Path::new("/usr/bin")));
+        }
         for (uid, mode, alone) in [
             (0, 0o40755, true),
             (0, 0o40555, true),
