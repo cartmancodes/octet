@@ -84,7 +84,10 @@ under. Do not publish the container's port to the internet beside the proxy.
 
 ## Running it
 
-Build the image from the repository root, tagged with the commit it was built from:
+Build the image from the repository root, tagged with the commit it was built from. The two
+base images are pinned by digest in `Dockerfile.relay` (the tag each digest was read for is in a
+comment beside it), and `.dockerignore` sends the builder only the workspace manifests and
+`crates/`:
 
 ```sh
 docker build -f Dockerfile.relay -t octet-relay:$(git rev-parse --short HEAD) .
