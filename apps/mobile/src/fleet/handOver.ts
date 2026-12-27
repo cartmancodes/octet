@@ -1,6 +1,6 @@
 // Background sends: one command to one Mac over a connection of its own, for the app in the
 // background (its links are closed), and the stop of every one under way to a Mac that goes.
-import { Refusal, type HubClient, type RequestBody } from "../client/HubClient";
+import { CLOSE_WAIT_MS, Refusal, type HubClient, type RequestBody } from "../client/HubClient";
 import type { Schedule } from "../util/schedule";
 import { settleOnce } from "../util/settle";
 import type { MacLink } from "./macLink";
@@ -38,8 +38,8 @@ const refusedByMac = (error: unknown): boolean => error instanceof Refusal && TH
 
 /** The background sends under way, by Mac. */
 export class HandOvers {
-  /** Each send under way, by Mac: its stop. */
-  private readonly handing = new Map<string, Set<() => void>>();
+  /** Each send under way, by Mac: its stop, which resolves once its socket's close is over. */
+  private readonly handing = new Map<string, Set<() => Promise<void>>>();
 
   constructor(private readonly schedule: Schedule) {}
 
@@ -52,10 +52,15 @@ export class HandOvers {
     return settleOnce<HandOverResult>(this.schedule, HAND_OVER_MS, "lost", (finish) => {
       const client = connect();
       let asked = false;
-      const stops = this.handing.get(link.id) ?? new Set<() => void>();
+      const stops = this.handing.get(link.id) ?? new Set<() => Promise<void>>();
       this.handing.set(link.id, stops);
       const ended = (result: HandOverResult) => finish(link.gone ? "lost" : result);
-      const stop = () => ended("lost");
+      let closed = (): void => undefined;
+      const over = new Promise<void>((resolve) => (closed = resolve));
+      const stop = (): Promise<void> => {
+        ended("lost");
+        return over;
+      };
       stops.add(stop);
       const off = client.onState((state) => {
         if (state === "unpaired") ended("lost");
@@ -71,13 +76,24 @@ export class HandOvers {
         stops.delete(stop);
         if (stops.size === 0 && this.handing.get(link.id) === stops) this.handing.delete(link.id);
         off();
-        client.stop();
+        client.stop(closed);
       };
     });
   }
 
   /** Stops every background send to Mac `mac` that is under way: each resolves `lost`. */
   stop(mac: string): void {
-    for (const stop of [...(this.handing.get(mac) ?? [])]) stop();
+    for (const stop of [...(this.handing.get(mac) ?? [])]) void stop();
+  }
+
+  /** Stops as `stop` does, and resolves once the socket of every send it stopped has closed (the
+   * hub no longer counts the phone connected through it), or after `limitMs` at most. */
+  stopClosed(mac: string, limitMs = CLOSE_WAIT_MS): Promise<void> {
+    const closing = [...(this.handing.get(mac) ?? [])].map((stop) => stop());
+    if (closing.length === 0) return Promise.resolve();
+    return settleOnce<void>(this.schedule, limitMs, undefined, (finish) => {
+      void Promise.all(closing).then(() => finish());
+      return () => undefined;
+    });
   }
 }

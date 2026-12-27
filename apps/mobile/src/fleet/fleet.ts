@@ -298,8 +298,10 @@ export class Fleet {
    * name the Mac knows it by whatever `name` says, what the store holds of its sessions and their
    * cursors kept) once the hub has answered `paired`; until
    * then the pairing already held is left as it is, but its link is closed (the hub refuses a
-   * pairing under the name of a phone connected to it): `pair` is sent once that close is over
-   * (`stopClosed`), and a pairing that fails or is cancelled connects that link again. `onCode` is handed the hub's six digits when
+   * pairing under the name of a phone connected to it), and so is any background send to that Mac
+   * under way (it comes back `lost`, which its caller holds for the link): `pair` is sent once
+   * those closes are over (`stopClosed`), no background send to that Mac is made until the
+   * pairing ends, and a pairing that fails or is cancelled connects that link again. `onCode` is handed the hub's six digits when
    * the Mac holds this phone for its owner's answer, and only then. On success the private key is
    * in its keychain entry, the pairing in settings, and the link connects again and says hello
    * (the hub closes the connection it paired on). A 5th channel, or a channel already paired
@@ -334,7 +336,7 @@ export class Fleet {
     if (this.current.notice !== null) this.emit({ notice: null });
     try {
       if (holding) {
-        await holding.client.stopClosed();
+        await Promise.all([holding.client.stopClosed(), this.handOvers.stopClosed(id)]);
         if (attempt.cancelled) return CANCELLED;
       }
       const paired = await client.pair(parsed.secret, deviceName, this.platform, onCode);
@@ -590,11 +592,12 @@ export class Fleet {
    * new token, or a Deny tapped on the Island. `refused` only when the Mac answered a no it would
    * give again; `lost` for no answer in time, a dropped link, an unpaired phone, a Mac with no
    * link, a command that could not be written, and a "not now" (see handOver.ts). Unpairing a Mac stops any send to it that is under way.
+   * While that Mac is paired again (`pair`), none is made: `lost`.
    */
   sendInBackground(mac: string, body: RequestBody): Promise<HandOverResult> {
     const link = this.all.find((l) => l.id === mac);
     const key = link?.client.key ?? null;
-    if (!link || key === null) return Promise.resolve("lost");
+    if (!link || key === null || this.attempt?.holding === link) return Promise.resolve("lost");
     return this.handOvers.send(link, () => this.clientFor(link.pairing, key, { background: true }), body);
   }
 

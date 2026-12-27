@@ -156,8 +156,10 @@ run:android`. The same rule applies: never pair that build with your everyday Ma
    check, so a stranger's link pairs the phone with a stranger's "Mac". Give the phone a name under **Device name** (the Mac lists it in `octet hub
    devices`; pairing again under a name the Mac already has replaces that phone) and tap **Pair**.
    Pairing a Mac this phone is paired with already first closes the phone's own link to it (the Mac
-   shows offline meanwhile: its hub refuses a pairing under the name of a phone connected to it) and
-   sends the pairing once that close is over, or after 3 seconds at most; if the pairing fails or is
+   shows offline meanwhile: its hub refuses a pairing under the name of a phone connected to it),
+   and any background send to it under way (a Deny from the Island, a Live Activity's token, which
+   then waits for the link), and sends the pairing once those closes are over, or after 3 seconds at
+   most; no background send to that Mac is made until the pairing ends. If the pairing fails or is
    cancelled, that link connects again.
 3. The app shows a six-digit code under **Check this code on your Mac**, and the Mac asks `Phone
    shows 482 913? Pair "<name>" (<platform>)? [y/N]`. If the digits match, answer `y` at the Mac. A

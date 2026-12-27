@@ -875,11 +875,14 @@ Claude Code and Codex CLIs.
 - A pairing under the name of a phone that is connected right now is
   refused, unless that phone's link closes within 2 seconds; revoke the
   phone first to replace it. The new phone is also told that a different
-  phone should pair under another name, and a `pair_wait` for that link
-  made after the refusal hears it rather than that the link expired. Pairing a Mac again from the phone app closes
-  the app's own link to it first, and connects again if the pairing fails
-  or is cancelled. The prompt for a pairing that replaces a phone says it
-  REMOVES that phone and when it was last seen.
+  phone should pair under another name, and a `pair_wait` for that link made
+  after the refusal hears it rather than that the link expired. Pairing a
+  Mac again from the phone app closes the app's own link to it first, and
+  any background send to it under way (a Deny from the Island, a Live
+  Activity's token), which then waits for the link; no background send to it
+  is made until the pairing ends, and the link connects again if the pairing
+  fails or is cancelled. The prompt for a pairing that replaces a phone says
+  it REMOVES that phone and when it was last seen.
 - The relay caps what one client address holds at once: 8 registered
   channels and 64 open sockets (an IPv6 /48: 64 and 1,024), and 2 of a
   channel's places still waiting for the hub. One more registration or
