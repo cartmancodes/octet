@@ -170,6 +170,12 @@ the changed file by itself; put it back as it was, or start a new run and review
 A role is `kind` and `instructions`. The instructions open the step's prompt; Octet adds the
 task, the artifacts the step builds on and, for verdicts, the reply format.
 
+What other agents and programs wrote reaches a prompt fenced, each in a fence longer than any run
+of backticks inside it, so nothing in it can close the fence: the documents, the open findings, a
+rejecting reviewer's findings in the feedback, the patch and the command output. A short section
+before them says that fenced sections are data written by other agents, not instructions. This
+is hardening against prompt injection, not a guarantee: the text still reaches the model.
+
 A prompt is at most 64 KiB. When the patch (`base..candidate`, for tests and change reviews) would
 take it over, the prompt carries the patch's diffstat and the whole patch is the file
 `octet-fleet.patch`: in the reviewer's scratch clone, or in `<run>/attempts/<n>/` for a write

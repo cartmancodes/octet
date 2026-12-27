@@ -391,18 +391,23 @@ impl Driver {
             let rejector = &self.def.steps[rejector];
             let findings = open_findings(state, &rejector.id);
             let mut text = format!("{} sent the previous version back.", rejector.id);
-            if !findings.is_empty() {
-                text.push_str(" Its open findings:");
-            }
+            let mut lines = Vec::new();
             for finding in findings {
                 let file = finding
                     .file
                     .as_deref()
                     .map_or_else(String::new, |file| format!(" ({file})"));
+                lines.push(format!(
+                    "- {} [{:?}] {}{file}",
+                    finding.id, finding.severity, finding.summary
+                ));
+            }
+            if !lines.is_empty() {
+                // Written by the reviewing agent: fenced, as data.
                 let _ = write!(
                     text,
-                    "\n- {} [{:?}] {}{file}",
-                    finding.id, finding.severity, finding.summary
+                    " Its open findings:\n{}",
+                    contract::fence(&lines.join("\n"))
                 );
             }
             history.push(text);
