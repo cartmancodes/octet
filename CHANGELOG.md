@@ -813,9 +813,11 @@ Claude Code and Codex CLIs.
   first drawn while you were away needs `A` twice. Ctrl+A, Alt+A, Ctrl+D
   and Alt+D no longer answer an approval, and Ctrl+Y and Alt+Y no longer
   answer the pairing question.
-- `octet pair` drops input typed before its question is on screen, such as
-  a `y` typed while it waits for a phone: only a line typed after the
-  question answers it.
+- `octet pair` drops whole lines of input written before its question is on
+  screen, typed or piped, so a `y` and Enter typed while it waits for a
+  phone, or a pipe such as `echo y | octet pair`, no longer answers it. On a
+  terminal, characters typed without Enter stay in the terminal's line and
+  are sent with the Enter pressed after the question.
 - The headless denial warning names the whole command on one line, with
   tokens, not only its first line.
 - Approval text clipped for the phone (the state the terminal interface
