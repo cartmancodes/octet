@@ -359,9 +359,9 @@ describe("the Pair screen", () => {
     await fireEvent.press(screen.getByRole("button", { name: "Pair" }));
     await accept(rig);
     await waitFor(() => expect(mockRouter.replace).toHaveBeenCalledWith("/"));
-    // A link the app cannot take still lands on Pair, which says why.
+    // A link the app cannot take is the Inbox, before the router parses it; pasted, Pair says why.
     const bad = "octet://pair/AAAA";
-    expect(redirectSystemPath({ path: bad, initial: true })).toBe(`/pair?add=1&link=${encodeURIComponent(bad)}`);
+    expect(redirectSystemPath({ path: bad, initial: true })).toBe("/");
     mockParams = { link: bad };
     await open();
     expect(screen.getByText("That isn't an Octet pairing link")).toBeTruthy();

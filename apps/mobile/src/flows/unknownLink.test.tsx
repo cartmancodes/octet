@@ -80,7 +80,7 @@ describe("a link the app does not know", () => {
     expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
   });
 
-  it("is left to the router by the link rewrite, as the links the app knows are", () => {
-    expect(redirectSystemPath({ path: "octet://nowhere", initial: true })).toBe("octet://nowhere");
+  it("is turned into the Inbox by the link rewrite, before the router parses it", () => {
+    expect(redirectSystemPath({ path: "octet://nowhere", initial: true })).toBe("/");
   });
 });

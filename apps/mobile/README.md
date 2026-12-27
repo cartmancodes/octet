@@ -263,9 +263,11 @@ that was cut stays cut until the app is reopened.
   approval newly arrives for a session other than the one you are in (its Conversation, Changes
   or Usage), and you are not on the Inbox, `<name> needs approval` appears with **View**, which
   opens it.
-- **Links.** A pairing link (`octet://pair/…`) opens Pair with the link filled in; the Live
-  Activity's links are under [Live Activity](#live-activity-dynamic-island). Any other `octet://` link the app has
-  no screen for opens the Inbox, or Pair on a phone with no Mac.
+- **Links.** A well-formed pairing link (`octet://pair/…`) opens Pair with the link filled in; the
+  Live Activity's links are under [Live Activity](#live-activity-dynamic-island). Any other link the
+  system opens into the app (a pairing link that is not one, a path, a query, malformed
+  percent-encoding) opens the Inbox, or Pair on a phone with no Mac, before the router reads it: the
+  router's query parser can hang on malformed percent-encoding.
 
 ## Notifications
 
