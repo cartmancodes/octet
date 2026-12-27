@@ -205,7 +205,10 @@ removes them. `cd` and `export` do not carry over between commands.
 The file list comes from `git ls-files` (tracked and untracked, not
 ignored) or, outside git, a walk that skips hidden folders, `target` and
 `node_modules`, up to 50,000 files and folders. A `git` that hangs is
-stopped after 10 seconds and the walk used instead. Ctrl+G's draft is written
+stopped after 10 seconds and the walk used instead. That `git ls-files` runs
+no program the workspace's `.git/config` names (`core.fsmonitor=false`),
+takes no optional lock, and gets none of Octet's own `GIT_*` variables, as
+the hub's git calls do. Ctrl+G's draft is written
 to a file in a private (0700) folder of its own, removed with it. While the
 editor is open, Octet keeps receiving the vendor's output and repaints when
 you return; an approval that arrives meanwhile rings the bell and its timer
