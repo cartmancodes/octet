@@ -1,8 +1,10 @@
 name: release
-# A pushed tag v* that matches crates/octet's version is checked, built on
-# each platform's native runner, and its archives, with SHA-256 files, are
-# attached to a GitHub release. A tag with a "-" (v0.2.0-rc1) is a
-# pre-release. Re-running adds archives a release lacks; it never replaces one.
+# A pushed tag v* that matches crates/octet's version, on a commit that is on
+# origin/master, is checked, built on each platform's native runner, and its
+# archives, with SHA-256 files, are attached to a GitHub release. A tag with a
+# "-" (v0.2.0-rc1) is a pre-release. A re-run never replaces an archive: the
+# publish step stops at the first archive name the release already has, before
+# uploading anything, so a release left half-uploaded is completed by hand.
 on:
   push:
     tags: ["v*"]

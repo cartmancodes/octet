@@ -32,14 +32,18 @@ scripts/rust-env.sh cargo install --locked --path crates/octet --root "$HOME/.lo
 "$HOME/.local/bin/octet" --engine demo
 ```
 
-The install command deliberately omits `--force`: resolve any existing `octet`
-binary before replacing it. The optimized executable can also be run directly.
-A pushed `v*` tag builds archives for `aarch64-apple-darwin`,
+The install command deliberately omits `--force`: resolve any existing
+`octet` binary before replacing it. The optimized executable can also be run
+directly. A pushed `v*` tag builds archives for `aarch64-apple-darwin`,
 `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`, each with a
 SHA-256 file, and attaches them to a GitHub release
 (`.github/workflows/release.yml`). The tag must name `crates/octet`'s
-version, the full checks run first, a tag with a `-` (`v0.2.0-rc1`) is
-published as a pre-release, and re-running replaces the archives.
+version and its commit must be on `origin/master`
+(`scripts/release-tag-check.sh`), the full checks run first, and a tag with
+a `-` (`v0.2.0-rc1`) is published as a pre-release. A re-run never replaces
+an archive: `scripts/release-publish.sh` stops at the first archive name the
+release already has, before uploading anything, so a release left
+half-uploaded is completed by hand.
 
 `--effort LEVEL` sets the reasoning effort (see below). `--no-plugins` and
 `--no-plugin-hooks` turn the vendors' plugins, or only their hooks, off (see
@@ -178,10 +182,13 @@ small to draw it hid it), and every key that reaches it, a refused answer key
 or a scroll key too, starts the wait again, so a sentence you were typing for the
 prompt cannot answer it. An answer key carries no Control or Alt (Ctrl+A, Alt+A or
 Ctrl+Y is typing). Once any key other than an answer key, PgUp/PgDn or Ctrl+C,
-or an answer key refused because the keyboard was not quiet (an `A` at a request not yet
-read to its end included), has reached the dialog, it says "Keys were typed here: Allow needs A twice in a
-row", and Allow then takes `A` twice with no other key between, each after the
-quiet wait. Octet asks the terminal for focus reports: while the window is out
+or an answer key refused because the keyboard was not quiet (an `A` at a request
+not yet read to its end among them), has reached the dialog, it says "Keys were
+typed here: Allow needs A twice in a row", and Allow then takes `A` twice with no
+other key between, each after the quiet wait. With the keyboard quiet, an `A` at
+a request not yet read to its end only shows "Read the whole request first"; it
+does not mark the dialog typed into, so one `A` allows once you have read to its
+end. Octet asks the terminal for focus reports: while the window is out
 of focus a dialog counts as unseen, and when focus returns its next draw is a
 fresh first view. Octet draws a frame at most one frame time (33 ms) after losing focus, and a dialog
 drawn while the window is away is typed into once focus returns, so every dialog
