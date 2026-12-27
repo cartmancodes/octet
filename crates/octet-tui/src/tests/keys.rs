@@ -497,10 +497,17 @@ async fn an_answer_key_right_after_an_approval_is_ignored() {
         vendor.sent.borrow()
     );
     assert_eq!(app.overlay.approvals.len(), 1);
-    // Once the dialog has been up a moment, the same key answers.
+    // Once the dialog has been up a moment, the same key answers; that early letter was typing,
+    // so it takes two.
     // Shown on screen a moment ago, its one-line request whole.
     app.overlay.approval_guard.age();
     app.overlay.approval_read = true;
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(
+        vendor.sent.borrow().is_empty(),
+        "the early letter was typing"
+    );
+    app.overlay.approval_guard.age();
     key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
     assert!(matches!(
         vendor.sent.borrow().as_slice(),
@@ -2277,4 +2284,46 @@ async fn a_key_after_focus_lost_with_no_focus_regained_counts_as_regaining_it() 
     drawn(&mut app);
     crate::input::paste(&mut app, "x");
     assert!(app.focused);
+}
+/// An `A` at a request not read to its end, while the keyboard is not quiet, is typing (as an
+/// answer key refused as too soon is): after reading, Allow needs `A` twice. Once the keyboard
+/// was quiet, the same `A` only asks for the reading.
+#[tokio::test]
+async fn an_a_too_soon_at_an_unread_request_counts_as_typing() {
+    use ratatui::{Terminal, backend::TestBackend};
+    let quiet = crate::app::APPROVAL_ARM + Duration::from_millis(50);
+    let draw = |app: &mut crate::app::App| {
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|frame| crate::view::draw(frame, app))
+            .unwrap();
+    };
+    let detail = (0..60)
+        .map(|n| format!("L{n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for armed in [false, true] {
+        let mut app = app();
+        let vendor = RecordingVendor::default();
+        app.event(crate::test_support::approval(7, &detail));
+        crate::clock::advance(Duration::from_secs(3));
+        draw(&mut app);
+        if armed {
+            crate::clock::advance(quiet);
+        }
+        key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+        assert_eq!(
+            app.overlay.approval_guard.typed_into(),
+            !armed,
+            "armed: {armed}"
+        );
+        for _ in 0..20 {
+            key_action(&mut app, &vendor, key(KeyCode::PageDown)).await;
+            draw(&mut app);
+        }
+        assert!(app.overlay.approval_read);
+        crate::clock::advance(quiet);
+        key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+        assert_eq!(vendor.sent.borrow().is_empty(), !armed, "armed: {armed}");
+    }
 }

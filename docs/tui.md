@@ -175,7 +175,8 @@ small to draw it hid it), and every key that reaches it, a refused answer key
 or a scroll key too, starts the wait again, so a sentence you were typing for the
 prompt cannot answer it. An answer key carries no Control or Alt (Ctrl+A, Alt+A or
 Ctrl+Y is typing). Once any key other than an answer key, PgUp/PgDn or Ctrl+C,
-or an answer key refused because the keyboard was not quiet, has reached the dialog, it says "Keys were typed here: Allow needs A twice in a
+or an answer key refused because the keyboard was not quiet (an `A` at a request not yet
+read to its end included), has reached the dialog, it says "Keys were typed here: Allow needs A twice in a
 row", and Allow then takes `A` twice with no other key between, each after the
 quiet wait. Octet asks the terminal for focus reports: while the window is out
 of focus a dialog counts as unseen, and when focus returns its next draw is a

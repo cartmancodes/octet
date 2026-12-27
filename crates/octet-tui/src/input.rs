@@ -558,12 +558,17 @@ async fn approval_key(app: &mut App, vendor: &dyn Vendor, key: KeyEvent, id: u64
         _ if !plain => Press::Stray,
         KeyCode::Char('a' | 'A') if app.overlay.approval_read => Press::Allow,
         // What Allow runs must have been on screen, to its last line: until then `A` only
-        // restarts the quiet period.
+        // restarts the quiet period, and while the keyboard is not quiet it is typing, as an
+        // answer key refused as too soon is.
         KeyCode::Char('a' | 'A') => {
             app.hint(
                 "Read the whole request first: PgDn to its end (a larger window shows more), then A",
             );
-            Press::Neutral
+            if app.overlay.approval_guard.armed() {
+                Press::Neutral
+            } else {
+                Press::Stray
+            }
         }
         KeyCode::Char('d' | 'D') | KeyCode::Esc => Press::Deny,
         KeyCode::PageDown | KeyCode::PageUp => Press::Neutral,
