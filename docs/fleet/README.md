@@ -504,22 +504,28 @@ since), removes untracked files that are not in that snapshot (ignored files are
 the index unstaged. Octet never runs it for you. `stop` is refused (exit 3) while a verified
 process of the run is alive or an unverified one has not been released.
 
-Apart from that refusal, `stop` stops the run even when its `run.json` was edited, but it trusts the
-record only as far as the run's binding record vouches for it. When the binding record is missing (a
-run an older Octet started), differs, or cannot be read, the run is still stopped and its claims on
-work trees released (found from the ownership records that list the run; one whose work tree another
-run holds is left, and dropped when a run next starts or resumes there), but no git runs in the work
-tree the record names, the tree is not snapshotted, and no discard command is printed: one line says
-that the record could not be checked, so Octet suggests no command built from it.
+Apart from that refusal, `stop` stops the run when its `run.json` was edited but still reads as a
+run record whose workflow agrees with the run's log, and it trusts the record only as far as the
+run's binding record vouches for it. When the binding record is missing (a run an older Octet
+started), differs, or cannot be read, the run is still stopped and its claims on work trees released
+(found from the ownership records that list the run; one whose work tree another run holds is left,
+and dropped when a run next starts or resumes there), but no git runs in the work tree the record
+names, the tree is not snapshotted, and no discard command is printed: one line says that the record
+could not be checked, so Octet suggests no command built from it. An edit to the workflow alone,
+with every field the binding record holds left as it was (the workflow's recorded hash among them),
+is refused as a changed workflow, as `resume` refuses it.
 
-A run whose `run.json` no longer parses as JSON (cut short, or a slip in a hand edit) cannot be
-stopped: `stop` needs the record's workflow to read the run's log and find the run's processes, so
-it fails with the parse error. If the run holds a claim on the work tree, the claim stays, and
-every run that later starts or resumes in that work tree fails with the same error. To clear such
-a run, check that no process of it is alive (they carry `OCTET_FLEET_ATTEMPT=<run-id>/<attempt>`
-in their environment; see [the process rules](#process-ownership) for the ones `ps` does not
-show it on), then remove the run's folder, `<data_dir>/fleet/<run-id>/`, by hand. A run whose
-folder is gone no longer holds the work tree once no process it recorded is alive.
+`stop` fails with the error when `run.json` cannot be read as a run record (cut short, not JSON, a
+field missing or of the wrong type), and when its workflow contradicts the run's log: `stop` needs
+that workflow to read the log and find the run's processes. The run then keeps any claim it holds on
+the work tree; when `run.json` cannot be read as a run record, every run that later starts or
+resumes in that work tree fails with the same error. To clear such a run, check that no process of
+it is alive: the `octet fleet` that drove it (the first number in the run folder's `lock` file is
+its process id; the file stays after that process ends, so check the number does not now belong to
+another program) and the processes that carry `OCTET_FLEET_ATTEMPT=<run-id>/<attempt>` in their
+environment (see [the process rules](#process-ownership) for the ones `ps` does not show it on).
+Then remove the run's folder, `<data_dir>/fleet/<run-id>/`, by hand. A run whose folder is gone no
+longer holds the work tree once no process it recorded is alive.
 
 ## Failures and retries
 

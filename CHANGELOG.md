@@ -924,14 +924,17 @@ Claude Code and Codex CLIs.
   records), no longer hashes to what was trusted, or was never trusted in
   this data folder. Paused runs started by an older Octet cannot be resumed:
   stop them and start again.
-- `octet fleet stop` now stops a run even when its `run.json` cannot be
-  checked against its binding record (missing, different or unreadable):
-  it releases the run's claims on work trees (one on a work tree another
-  run holds is dropped when a run next starts or resumes there), runs no
-  git in the work tree the record names and prints no discard command. As
-  before, `stop` is refused while a process of the run is alive or has not
-  been released. A `run.json` that does not parse as JSON still fails
-  `stop`; the fleet guide says how to clear such a run by hand.
+- `octet fleet stop` now stops a run whose `run.json` was edited but still
+  reads as a run record whose workflow agrees with the run's log, even when
+  it cannot be checked against its binding record (missing, different or
+  unreadable): it releases the run's claims on work trees (one on a work
+  tree another run holds is dropped when a run next starts or resumes
+  there), runs no git in the work tree the record names and prints no
+  discard command. As before, `stop` is refused while a process of the run
+  is alive or has not been released. A `run.json` that cannot be read as a
+  run record (cut short, not JSON, a field missing or of the wrong type), or
+  whose workflow contradicts the log, still fails `stop`; the fleet guide
+  says how to clear such a run by hand.
 - Fleet's snapshots switch off the filter drivers that the repository's own
   git config defines (local, worktree, included), naming each by the exact
   bytes git lists, so a name that is not UTF-8 is switched off too. A
