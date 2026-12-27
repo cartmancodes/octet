@@ -498,12 +498,27 @@ fn visible(text: &str) -> String {
         .collect()
 }
 
+/// A warning for a data directory inside the work tree `repo_top` (ignored by
+/// git, or under `.git`, or `run` would have refused it): a step that can
+/// write there could change the run's records and state.
+fn data_dir_in_tree(data_dir: &Path, repo_top: &Path) -> Option<String> {
+    let data = std::fs::canonicalize(data_dir).ok()?;
+    let top = std::fs::canonicalize(repo_top).ok()?;
+    data.starts_with(&top).then(|| {
+        format!(
+            "the data directory {} is inside the work tree {}: a step that can write there could \
+             change this run's records, which later decisions trust; keep it outside the work \
+             tree when a write step runs with mode auto or full-access",
+            plain(&data.display().to_string()),
+            plain(&top.display().to_string())
+        )
+    })
+}
+
 /// Where the trust record of workflow `hash` is.
 fn trust_path(data_dir: &Path, hash: &str) -> Result<PathBuf, CliError> {
-    if hash.is_empty() || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(CliError::Run(format!("Unexpected workflow hash {hash:?}")));
-    }
-    Ok(data_dir.join("fleet").join("trusted").join(hash))
+    store::trust_record(data_dir, hash)
+        .ok_or_else(|| CliError::Run(format!("Unexpected workflow hash {hash:?}")))
 }
 
 /// Records that the workflow with `hash` may run, owner-only.
@@ -1386,12 +1401,23 @@ fn completed_text(
         {
             let _ = write!(
                 text,
-                "  candidate {}\n  tree {tree}\n  evidence artifact {}\n  approval artifact {}\n  observed tree {observed_tree}\n",
-                candidate.0, evidence.0, approval.0
+                "  candidate {}\n  tree {}\n  evidence artifact {}\n  approval artifact {}\n  observed tree {}\n",
+                candidate.0,
+                plain(tree),
+                evidence.0,
+                approval.0,
+                plain(observed_tree)
             );
-            let diff =
-                diff_command.map_or_else(|| format!("git diff {base_tree} {tree}"), str::to_owned);
-            let _ = writeln!(text, "  {}", plain(&diff));
+            // Trees read back from the run's records become a command only
+            // when they are object IDs.
+            let ids = snapshot::is_object_id(base_tree) && snapshot::is_object_id(tree);
+            let diff = diff_command.map_or_else(
+                || ids.then(|| format!("git diff {base_tree} {tree}")),
+                |command| Some(command.to_owned()),
+            );
+            if let Some(diff) = diff {
+                let _ = writeln!(text, "  {}", plain(&diff));
+            }
         }
     }
     open_findings_text(&mut text, open);
@@ -1506,6 +1532,9 @@ async fn run_command(
         .await
         .map_err(snapshot_error)?;
     let data_dir = crate::make_data_dir(&data_dir)?;
+    if let Some(warning) = data_dir_in_tree(&data_dir, &repo.top) {
+        warn(&warning);
+    }
     let journal_dir = journal_dir.map(|_| data_dir.clone());
     // A binary a step could rewrite is trusted by its content too.
     store::pin_binaries(&mut resolved, &repo.top, &data_dir)
@@ -1980,15 +2009,26 @@ mod tests {
                 file: None,
             },
         ];
-        let records = [Record::Completed {
-            candidate: CandidateId(3),
-            tree: "t3".into(),
-            evidence: octet_fleet::record::ArtifactId(5),
-            approval: octet_fleet::record::ArtifactId(6),
-            observed_tree: "t3".into(),
-        }];
-        let text = completed_text("f1-0001", "t0", &records, None, &open);
-        assert!(text.contains("  git diff t0 t3\n"), "{text}");
+        let (t0, t3) = ("0".repeat(40), "3".repeat(40));
+        let completed = |tree: &str| {
+            [Record::Completed {
+                candidate: CandidateId(3),
+                tree: tree.into(),
+                evidence: octet_fleet::record::ArtifactId(5),
+                approval: octet_fleet::record::ArtifactId(6),
+                observed_tree: tree.into(),
+            }]
+        };
+        let records = completed(&t3);
+        let text = completed_text("f1-0001", &t0, &records, None, &open);
+        assert!(text.contains(&format!("  git diff {t0} {t3}\n")), "{text}");
+        // A tree read back that is not an object ID never becomes a command.
+        for tree in ["--output=/x", "t3", "HEAD"] {
+            let text = completed_text("f1-0001", &t0, &completed(tree), None, &[]);
+            assert!(!text.contains("git diff"), "{text}");
+        }
+        let bad_base = completed_text("f1-0001", "--x", &records, None, &[]);
+        assert!(!bad_base.contains("git diff"), "{bad_base}");
         assert!(
             text.ends_with(
                 "open findings (2):\n  review_change/F2 [minor] Name the constant.\n    \
@@ -1996,7 +2036,7 @@ mod tests {
             ),
             "{text}"
         );
-        assert!(!completed_text("f1-0001", "t0", &records, None, &[]).contains("open findings"));
+        assert!(!completed_text("f1-0001", &t0, &records, None, &[]).contains("open findings"));
         let event = FleetEvent::Completed {
             tree: "t3".into(),
             diff_command: "git diff t0 t3".into(),

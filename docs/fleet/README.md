@@ -335,7 +335,11 @@ workflow's `name` is the author's choice too: it is not a sign of where the work
 On a terminal you answer y or n. Otherwise `--trust` is required (a refusal exits 2 and starts
 nothing). The answer is stored under `<data_dir>/fleet/trusted/<hash>`, keyed by the hash of the
 resolved content, so a changed workflow asks again. `resume` runs the content frozen in the run's
-`run.json`, which was already trusted.
+`run.json`, and checks it first: the workflow there must hash to the hash the run was started
+with, that hash must have a trust record in this data directory, and the base tree must be a git
+object ID; otherwise `resume` refuses (exit 2) and runs nothing. (`stop`, which launches nothing,
+needs no trust record.) Tree and commit IDs read back from the run's records reach git only as
+full object IDs, after `--end-of-options`.
 
 ## Watching a run, and write steps' approvals
 
@@ -560,7 +564,11 @@ Each snapshot is kept alive by a ref, `refs/octet-fleet/<run>/<seq>`.
 
 The run's own state lives in `<data_dir>`, which never reaches a snapshot: `run` refuses a data
 directory inside the work tree unless git ignores it, or it is in the git directory or inside a
-submodule.
+submodule. Such a data directory is allowed but `run` warns about it as it starts: the run's
+records (`run.json`, the log, the evidence) are what later decisions trust, and a step that can
+write there (one in mode `auto` or `full-access`, or any write step when the folder is not under
+`.git`) could change them. Keep the data directory outside the work tree when a write step runs
+with a broad mode.
 
 > A dirty start is fine: the base candidate includes it, and the patch is relative to it.
 > Submodules are captured as their recorded gitlink; content changes inside a submodule are not

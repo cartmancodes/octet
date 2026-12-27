@@ -453,6 +453,15 @@ pub fn attempt_dir(dir: &RunDir, attempt: AttemptId) -> PathBuf {
     dir.root.join("attempts").join(attempt.0.to_string())
 }
 
+/// Where the record that the workflow with trust hash `hash` was trusted is:
+/// `<data_dir>/fleet/trusted/<hash>`. `None` for a hash that is not
+/// hexadecimal, which names no record.
+#[must_use]
+pub fn trust_record(data_dir: &Path, hash: &str) -> Option<PathBuf> {
+    (!hash.is_empty() && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| data_dir.join("fleet").join("trusted").join(hash))
+}
+
 /// The git hash of `resolved_json`, as `git hash-object --stdin` prints it.
 ///
 /// # Errors

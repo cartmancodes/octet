@@ -217,10 +217,16 @@ impl Bench {
         workflow
     }
 
+    /// A start of `workflow`, trusted as `octet fleet run` records it: its
+    /// real trust hash, with a trust record, so a resume finds both.
     fn start(&self, workflow: Resolved) -> Start {
+        let hash = trust_hash(&self.work, &workflow);
+        let trusted = self.data.join("fleet").join("trusted");
+        std::fs::create_dir_all(&trusted).unwrap();
+        std::fs::write(trusted.join(&hash), "trusted by the test\n").unwrap();
         Start {
             workflow,
-            hash: "0123456789abcdef".into(),
+            hash,
             task: "Add the feature.".into(),
             cwd: self.work.clone(),
             data_dir: self.data.clone(),
@@ -256,6 +262,28 @@ impl Bench {
             .filter(|r| matches!(r, Record::AttemptStarted { step: s, .. } if s == step))
             .count()
     }
+}
+
+/// The trust hash of `workflow`: `git hash-object --stdin` of its JSON, in
+/// `dir`, with no inherited git settings.
+fn trust_hash(dir: &Path, workflow: &Resolved) -> String {
+    use std::io::Write as _;
+    let mut cmd = std::process::Command::new("git");
+    cmd.args(["hash-object", "--stdin"])
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped());
+    for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
+        cmd.env_remove(name);
+    }
+    let mut child = cmd.spawn().unwrap();
+    let json = serde_json::to_vec(workflow).unwrap();
+    child.stdin.take().unwrap().write_all(&json).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }
 
 fn git(dir: &Path, args: &[&str]) {

@@ -92,9 +92,31 @@ pub enum SnapshotError {
         /// The work tree's top level.
         top: PathBuf,
     },
+    /// A tree or commit ID read from the run's records is not a full
+    /// hexadecimal object ID, so it is never given to git.
+    #[error("{0:?} is not a git object ID")]
+    NotAnObjectId(String),
     /// Git could not be run, or a file could not be copied.
     #[error("snapshot I/O: {0}")]
     Io(#[from] std::io::Error),
+}
+
+/// Whether `id` is a full git object ID: 40 (SHA-1) or 64 (SHA-256)
+/// lowercase hexadecimal digits, as git prints them. Only such an ID read
+/// from the run's records reaches git or a printed command, so none can be
+/// taken for an option or a revision expression.
+#[must_use]
+pub fn is_object_id(id: &str) -> bool {
+    matches!(id.len(), 40 | 64) && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// `id` if it [`is_object_id`].
+fn object_id(id: &str) -> Result<&str, SnapshotError> {
+    if is_object_id(id) {
+        Ok(id)
+    } else {
+        Err(SnapshotError::NotAnObjectId(id.to_owned()))
+    }
 }
 
 /// A git work tree.
@@ -359,12 +381,21 @@ async fn copy_index(top: &Path, scratch: &Path) -> Result<(), SnapshotError> {
 /// A [`SnapshotError`] when git cannot make the commit or the ref.
 pub async fn keep(repo: &Repo, run: &str, seq: u32, tree: &str) -> Result<String, SnapshotError> {
     let message = format!("octet-fleet {run} {seq}");
+    let tree = object_id(tree)?;
     let mut commit = command(
         &repo.top,
-        ["commit-tree", tree, "--no-gpg-sign", "-m", &message],
+        [
+            "commit-tree",
+            "--no-gpg-sign",
+            "-m",
+            &message,
+            "--end-of-options",
+            tree,
+        ],
     );
     commit.envs(IDENTITY);
     let commit = line(&exec(commit, &[]).await?);
+    let commit = object_id(&commit)?.to_owned();
     let name = format!("refs/octet-fleet/{run}/{seq}");
     git(&repo.top, ["update-ref", &name, &commit]).await?;
     Ok(commit)
@@ -378,7 +409,7 @@ pub async fn keep(repo: &Repo, run: &str, seq: u32, tree: &str) -> Result<String
 pub async fn kept(repo: &Repo, run: &str, seq: u32) -> Result<String, SnapshotError> {
     let name = format!("refs/octet-fleet/{run}/{seq}^{{commit}}");
     let out = git(&repo.top, ["rev-parse", "--verify", "--quiet", &name]).await?;
-    Ok(line(&out))
+    Ok(object_id(&line(&out))?.to_owned())
 }
 
 /// The patch from tree or commit `from` to `to`: binary-safe, or a `--stat`
@@ -395,8 +426,9 @@ pub async fn diff(repo: &Repo, from: &str, to: &str, stat: bool) -> Result<Strin
         "--no-ext-diff",
         "--no-textconv",
         format,
-        from,
-        to,
+        "--end-of-options",
+        object_id(from)?,
+        object_id(to)?,
     ];
     let out = git(&repo.top, args).await?;
     Ok(String::from_utf8_lossy(&out).into_owned())
@@ -553,7 +585,14 @@ async fn clone_with_env(
         no_hooks.into_iter().chain(["remote", "remove", "origin"]),
     )
     .await?;
-    let checkout = ["checkout", "--quiet", "--detach", commit, "--"];
+    let checkout = [
+        "checkout",
+        "--quiet",
+        "--detach",
+        "--end-of-options",
+        object_id(commit)?,
+        "--",
+    ];
     git(&target, no_hooks.into_iter().chain(checkout)).await?;
     let mut cwd = into.to_path_buf();
     if !repo.cwd_rel.as_os_str().is_empty() {
@@ -1197,13 +1236,68 @@ mod tests {
             stat.contains("a.txt") && stat.contains("2 files changed"),
             "{stat}"
         );
-        let err = diff(&repo, &from, "nonsense", false)
+        let missing = "0".repeat(from.len());
+        let err = diff(&repo, &from, &missing, false)
             .await
             .expect_err("fails");
         assert!(
             matches!(&err, SnapshotError::Git { stderr, .. } if !stderr.is_empty()),
             "{err}"
         );
+    }
+
+    /// A tree or commit ID that is not a full hexadecimal object ID (an
+    /// option, a revision expression, an abbreviation) never reaches git:
+    /// nothing it would make git do happens.
+    #[tokio::test]
+    async fn ids_from_records_must_be_object_ids() {
+        let dir = init();
+        write(dir.path(), "a.txt", "one\n");
+        let scratch = TempDir::new("octet-fleet-scratch");
+        let (repo, tree) = snap(&dir, &scratch).await;
+        let written = scratch.path().join("written.patch");
+        let option = format!("--output={}", written.display());
+        let upper = tree.to_uppercase();
+        let bad = [
+            option.as_str(),
+            "nonsense",
+            "HEAD",
+            "HEAD~1",
+            &tree[..12],
+            upper.as_str(),
+            "",
+        ];
+        for id in bad {
+            for (from, to) in [(id, tree.as_str()), (tree.as_str(), id)] {
+                let err = diff(&repo, from, to, false).await.expect_err("refused");
+                assert!(
+                    matches!(err, SnapshotError::NotAnObjectId(_)),
+                    "{id}: {err}"
+                );
+            }
+            let err = keep(&repo, "r", 1, id).await.expect_err("refused");
+            assert!(
+                matches!(err, SnapshotError::NotAnObjectId(_)),
+                "{id}: {err}"
+            );
+            let into = scratch.path().join("clone");
+            let err = scratch_clone(&repo, id, &into).await.expect_err("refused");
+            assert!(
+                matches!(err, SnapshotError::NotAnObjectId(_)),
+                "{id}: {err}"
+            );
+            let _ = fs::remove_dir_all(&into);
+        }
+        assert!(!written.exists());
+        assert!(is_object_id(&tree));
+        assert!(is_object_id(&"a".repeat(64)));
+        assert!(!is_object_id(&"a".repeat(41)));
+        // A good ID still works, through `--end-of-options`.
+        let commit = keep(&repo, "r", 1, &tree).await.expect("kept");
+        assert_eq!(kept(&repo, "r", 1).await.expect("found"), commit);
+        let into = scratch.path().join("clone");
+        scratch_clone(&repo, &commit, &into).await.expect("cloned");
+        assert_eq!(fs::read_to_string(into.join("a.txt")).expect("a"), "one\n");
     }
 
     #[tokio::test]

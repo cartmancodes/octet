@@ -263,6 +263,7 @@ pub async fn resume(
     io: RunnerIo,
 ) -> Result<RunEnd, RunnerError> {
     let (dir, file) = store::open(data_dir, run).await?;
+    check_trusted(data_dir, run, &file, decision == Some(Decision::Stop)).await?;
     let mut repo = snapshot::open_repo(&file.top).await?;
     repo.cwd_rel.clone_from(&file.cwd_rel);
     let hash = ownership::worktree_hash(&file.top).await?;
@@ -282,6 +283,47 @@ pub async fn resume(
         driver.admit().await?;
     }
     Box::pin(driver.drive(decision)).await
+}
+
+/// Refuses to resume run `run` from a `run.json` that is not what was
+/// trusted: its workflow must hash to the hash it records, that hash must
+/// have a trust record in `data_dir` (a `stop`, which launches nothing, needs
+/// none), and its base tree must be an object ID.
+async fn check_trusted(
+    data_dir: &Path,
+    run: &str,
+    file: &RunFile,
+    stopping: bool,
+) -> Result<(), RunnerError> {
+    let json = serde_json::to_vec(&file.workflow).map_err(StoreError::from)?;
+    let hash = store::workflow_hash(&file.top, &json).await?;
+    if hash != file.hash {
+        return Err(RunnerError::Refused(format!(
+            "run {run} cannot be resumed: the workflow in its run.json hashes to {hash}, not to \
+             the {} it was started and trusted with, so it was changed",
+            file.hash
+        )));
+    }
+    if !snapshot::is_object_id(&file.base_tree) {
+        return Err(RunnerError::Refused(format!(
+            "run {run} cannot be resumed: its run.json's base tree {:?} is not a git object ID",
+            file.base_tree
+        )));
+    }
+    if stopping {
+        return Ok(());
+    }
+    let trusted = match store::trust_record(data_dir, &hash) {
+        Some(path) => tokio::fs::try_exists(path).await.unwrap_or(false),
+        None => false,
+    };
+    if !trusted {
+        return Err(RunnerError::Refused(format!(
+            "run {run} cannot be resumed: its workflow ({hash}) was never trusted in this data \
+             directory; start it with `octet fleet run` to review and trust it"
+        )));
+    }
+    Ok(())
 }
 
 /// Stops run `run`: `resume` with [`Decision::Stop`]. Refused while a

@@ -639,11 +639,24 @@ fn a_data_directory_in_the_tree_must_be_ignored() {
     std::fs::write(bench.work.join(".gitignore"), "/.octet/data/\n").unwrap();
     git(&bench.work, &["add", ".gitignore"]);
     git(&bench.work, &["commit", "--quiet", "-m", "ignore the data"]);
-    bench
-        .run_with_data(&workflow, &[], &inside)
-        .finish()
-        .expect_code(0);
+    let ran = bench.run_with_data(&workflow, &[], &inside).finish();
+    ran.expect_code(0);
     assert_eq!(runs_in(&inside).len(), 1);
+    // Allowed, but a step that can write there could change the run's
+    // records: the run says so as it starts.
+    assert!(
+        ran.stderr.contains("is inside the work tree")
+            && ran.stderr.contains("could change this run's records"),
+        "{}",
+        ran.stderr
+    );
+    let outside = bench.run(&workflow, &[]).finish();
+    outside.expect_code(0);
+    assert!(
+        !outside.stderr.contains("is inside the work tree"),
+        "{}",
+        outside.stderr
+    );
 }
 
 // ---- prompt files and symlinks ------------------------------------------
