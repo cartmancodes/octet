@@ -889,10 +889,13 @@ mod tests {
             per_user_bin(Path::new("/"), std::ffi::OsStr::new("usr")),
             Some(PathBuf::from("/usr/bin"))
         );
-        // One the user (or anyone else but root) owns does not.
+        // One the user (or anyone else but root) owns does not; run as root
+        // (a container), the test's own folder is root's, so that half is moot.
         let mine = octet_testkit::TempDir::new("octet-store-per-user");
         std::fs::create_dir_all(mine.path().join("me/bin")).unwrap();
-        assert_eq!(per_user_bin(mine.path(), std::ffi::OsStr::new("me")), None);
+        if std::fs::metadata(mine.path()).unwrap().uid() != 0 {
+            assert_eq!(per_user_bin(mine.path(), std::ffi::OsStr::new("me")), None);
+        }
         // A name that would leave the folder is refused.
         for name in ["", ".", "..", "../usr", "a/b"] {
             assert_eq!(
