@@ -145,7 +145,8 @@ phone's name too. So:
   connected to the hub at that moment (when the new phone asks, or when you answer), the
   pairing is refused and its link is spent. When the new phone asks, the hub first gives the
   old phone's link two seconds to close, since a phone pairing again closes its old link just
-  before, and the code shows only after that. The Mac says `Refused: "NAME" is connected right
+  before, and the code shows as soon as the old link has closed, within those two seconds,
+  not after the full wait. The Mac says `Refused: "NAME" is connected right
   now, so a phone pairing under its name can't replace it; to replace it, revoke it first
   (octet hub revoke)`, and the new phone is told the same. If you did mean to replace it,
   run `octet hub revoke NAME`, then `octet pair` again.
@@ -738,8 +739,12 @@ It then creates no socket and no file, and the hub and the phone never see it.
   still counts. So such a person can keep every phone out, paired or pairing, by sending
   about 120 junk connects a minute (from 4 addresses, at the relay's 30 a minute each),
   for as long as they keep it up; nothing is read or changed, and the desk is unaffected.
-  They can also fill a channel's 16 places at the relay for 10 seconds at a time, with the
-  same effect; the relay's per-address limit is the only brake on either.
+  They can also hold a channel's 16 places at the relay, each for about 10 seconds, and by
+  coming back keep its phones out for as long as they like. The relay caps, per address, the
+  channels and sockets held, the places still waiting for the hub, and the handshakes under
+  way, and answers a socket past its cap with HTTP 429 before the upgrade. With the connect
+  rate, that makes holding the 16 places take 4 to 8 addresses at once; it raises the cost and
+  does not end it.
 - **A photographed or copied pairing link** works once, expires in 10 minutes, and still
   needs your yes at the Mac. Whoever uses it first is the one the Mac holds: the Mac shows
   a code, and your own phone shows no code, so you answer no ([The confirmation
@@ -847,7 +852,9 @@ It then creates no socket and no file, and the hub and the phone never see it.
   submodule: the Changes list and diffs show a submodule whose commit moved (as
   `Subproject commit` lines) but not changes made only inside it, and a commit
   from the phone is refused, with `commit at the desk`, when the workspace holds
-  a submodule.
+  a submodule. These checks (the repository's config, and the submodules) are made once, just
+  before `status` and `add`: a change to `.git/config`, or a submodule staged, in that short
+  window is not seen.
 - The phone can't run any other slash command, `!` shell commands or `/goal`,
   edit files outside a session, push or open a pull request, or see sessions
   started with `--no-remote`.

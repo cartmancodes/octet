@@ -19,8 +19,8 @@
 //! and again at the owner's yes. As the phone is held, a device still connected is first given
 //! two seconds to go (a phone pairing again closes its old link first, and the relay tells the
 //! hub of that close after the new `pair` may have come): meanwhile the pairing holds the one
-//! pairing place, with no code sent and no question put. The question for one that replaces a device says when that
-//! device was last seen (`replaces_last_seen`, seconds since the epoch).
+//! pairing place, with no code sent and no question put. The question for one that replaces a
+//! device says when that device was last seen (`replaces_last_seen`, seconds since the epoch).
 use super::{AfterSave, Hub};
 use crate::{
     link::{pair_link, split_relay},
@@ -288,9 +288,9 @@ impl Hub {
     }
 
     /// `pair_wait` for `attempt`: `expired` for any attempt but the newest, or a phone held
-    /// through another; else the held phone's question at once (once any device it would replace
-    /// has gone); `expired` with no pairing open;
-    /// another waiter's refusal; or else, `reply` kept, the question once a phone is held.
+    /// through another; else the held phone's question at once (once any device it would
+    /// replace has gone); `expired` with no pairing open; another waiter's refusal; or else,
+    /// `reply` kept, the question once a phone is held.
     pub(super) fn wait_for_phone(&mut self, attempt: &str, reply: oneshot::Sender<Value>) {
         let held_elsewhere = self
             .pairings

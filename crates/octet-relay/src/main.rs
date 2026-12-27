@@ -117,7 +117,7 @@ fn raise_open_files() -> Option<u64> {
         current: limit.maximum,
         maximum: limit.maximum,
     };
-    // Read back: macOS takes an unlimited soft limit and clamps it to its own ceiling.
+    // Read back: some platforms clamp or refuse the limit asked for; the limit logged is read back.
     if let Err(error) = setrlimit(Resource::Nofile, raised) {
         eprintln!("octet-relay: could not raise the open-file limit: {error}");
     }
@@ -173,7 +173,7 @@ mod tests {
             (Some(limit), Some(than)) => limit >= than,
         };
         assert!(at_least(after, before.current), "{after:?} < {before:?}");
-        // Raised to the hard limit, unless that is unlimited (which macOS clamps).
+        // Raised to the hard limit, unless that is unlimited (which some platforms clamp or refuse).
         assert!(after == before.maximum || before.maximum.is_none());
     }
 }
