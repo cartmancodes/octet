@@ -130,6 +130,17 @@ pub fn write_event_line(event: &Event, out: &mut Vec<u8>) {
     text::escape_json_controls(out, start);
     out.push(b'\n');
 }
+/// Appends `value` to `out` as one JSON line, as [`write_event_line`] writes
+/// an event's: U+0080–U+009F, the bidirectional controls and U+2028/U+2029
+/// as `\uXXXX` escapes ([`text::escape_json_controls`]), then a newline. The
+/// value read back is the same.
+pub fn write_json_line(value: &Value, out: &mut Vec<u8>) {
+    let start = out.len();
+    // Serialising to memory cannot fail: a JSON value has only string keys.
+    let _ = serde_json::to_writer(&mut *out, value);
+    text::escape_json_controls(out, start);
+    out.push(b'\n');
+}
 /// How long the interface may take to accept one event.
 const DELIVERY: Duration = Duration::from_secs(2);
 /// How long one journal write may take.

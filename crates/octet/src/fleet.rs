@@ -8,7 +8,7 @@
 //! error, 3 paused (or a `stop` the run refuses), 130 SIGINT, 143 SIGTERM.
 use crate::args::{CliError, FleetAction, TaskSource, check_prompt, workspace};
 use crate::headless::{INTERRUPTED, TERMINATED, denied, invisible, plain, prompt_text, warn};
-use octet_core::{ApprovalSummary, Event, event_json};
+use octet_core::{ApprovalSummary, Event, event_json, write_json_line};
 use octet_fleet::{
     Approver, FleetEvent, RunEnd, RunnerError, RunnerIo, Signals, Start,
     definition::{self, Kind, SessionPolicy, Workflow},
@@ -1018,7 +1018,10 @@ impl Renderer {
             {
                 value["step"] = json!(step);
             }
-            self.line(&value.to_string());
+            let mut line = Vec::new();
+            write_json_line(&value, &mut line);
+            self.end_line();
+            self.out(&String::from_utf8_lossy(&line));
         } else {
             self.show_text(event);
         }
@@ -2173,6 +2176,83 @@ mod tests {
             shown,
             "It may not exist.\noctet: It may not exist.\nNext\noctet: a notice\n"
         );
+    }
+
+    /// Every JSON line fleet prints carries a C1 control, a bidirectional
+    /// control or a line separator from a task, an agent or a finding only
+    /// as a `\uXXXX` escape, and parses back to the very value.
+    #[test]
+    fn json_lines_carry_no_raw_control_or_bidi_characters() {
+        use octet_fleet::record::Severity;
+        let hostile = "a\u{9b}31m b\u{202e}c\u{85}d\u{2028}e\u{2067}f\u{61c}g\u{200f}h";
+        let session = |event| FleetEvent::Session {
+            attempt: AttemptId(1),
+            event,
+        };
+        let events = [
+            FleetEvent::RunStarted {
+                run: "f1-0001".into(),
+            },
+            FleetEvent::AttemptStarted {
+                attempt: AttemptId(1),
+                step: format!("implement {hostile}"),
+                round: 1,
+                engine: "claude".into(),
+                model: Some(hostile.into()),
+            },
+            session(Event::Text(format!("The task: {hostile}"))),
+            session(Event::Error(hostile.into())),
+            FleetEvent::EvidenceCommand {
+                index: 0,
+                command: format!("echo {hostile}"),
+            },
+            FleetEvent::Paused {
+                reason: PauseReason::Reconcile,
+                detail: hostile.into(),
+            },
+            FleetEvent::NeedsDecision {
+                reason: PauseReason::Reconcile,
+                options: vec!["keep", "stop"],
+            },
+            FleetEvent::Completed {
+                tree: "t".into(),
+                diff_command: "git diff".into(),
+                open_findings: vec![Finding {
+                    id: "review/F1".into(),
+                    severity: Severity::Minor,
+                    summary: format!("Finding {hostile}"),
+                    file: Some(hostile.into()),
+                }],
+            },
+        ];
+        let screen = Screen::default();
+        let mut renderer = Renderer::new(
+            true,
+            Console::with_output(Box::new(screen.clone()), Box::new(std::io::sink())),
+        );
+        for event in &events {
+            renderer.show(event);
+        }
+        let shown = String::from_utf8(screen.0.lock().unwrap().clone()).unwrap();
+        let lines: Vec<&str> = shown.lines().collect();
+        assert_eq!(lines.len(), events.len(), "{shown}");
+        let raw = |c: char| {
+            matches!(c, '\u{80}'..='\u{9f}' | '\u{61c}' | '\u{200e}' | '\u{200f}'
+                | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
+        };
+        for (line, event) in lines.iter().zip(&events) {
+            assert!(!line.chars().any(raw), "{line:?}");
+            let mut want = fleet_event_json(event);
+            if matches!(event, FleetEvent::Session { .. }) {
+                want["step"] = json!(format!("implement {hostile}"));
+            }
+            let parsed: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(parsed, want, "{line}");
+        }
+        for (line, field) in [(2, "event"), (5, "detail"), (7, "open_findings")] {
+            assert!(lines[line].contains("\\u009b"), "{field}: {}", lines[line]);
+            assert!(lines[line].contains("\\u202e"), "{field}: {}", lines[line]);
+        }
     }
 
     #[tokio::test]

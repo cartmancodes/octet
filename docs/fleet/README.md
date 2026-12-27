@@ -420,7 +420,10 @@ in the work tree for you.
 `session` with the vendor's own event and the step, `candidate`, `evidence_command`,
 `attempt_finished`, `retrying`, `paused`, `needs_decision`, `completed`); guidance then goes to
 stderr. `completed` carries `tree`, `diff_command` and `open_findings` (each with `id`,
-`severity`, `summary` and `file`).
+`severity`, `summary` and `file`). As in `octet --print --output json`, every line writes
+U+0080–U+009F, the bidirectional controls and U+2028/U+2029 as `\uXXXX` escapes, wherever they
+come from (the task, an agent's text, a finding, a command), so a line shown raw in a terminal
+has no control for it to act on; a JSON parser reads the same string.
 
 **Approvals.** Read-only steps never ask you: every approval they raise is denied. Write steps
 use their profile's mode. On a terminal, `octet fleet` asks y/n on stderr, showing the action,
