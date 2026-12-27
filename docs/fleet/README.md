@@ -343,11 +343,23 @@ workflow's `name` is the author's choice too: it is not a sign of where the work
 On a terminal you answer y or n. Otherwise `--trust` is required (a refusal exits 2 and starts
 nothing). The answer is stored under `<data_dir>/fleet/trusted/<hash>`, keyed by the hash of the
 resolved content, so a changed workflow asks again. `resume` runs the content frozen in the run's
-`run.json`, and checks it first: the workflow there must hash to the hash the run was started
-with, that hash must have a trust record in this data directory, and the base tree must be a git
-object ID; otherwise `resume` refuses (exit 2) and runs nothing. (`stop`, which launches nothing,
-needs no trust record.) Tree and commit IDs read back from the run's records reach git only as
-full object IDs, after `--end-of-options`.
+`run.json`, and checks it first: the base tree must be a git object ID; `cwd_rel` must be a plain
+relative path (no root, no `..`); the task, the work tree (`top`), `cwd_rel`, the hash and every
+other field but the workflow must be what the run's binding record holds, written when the run
+started at `<data_dir>/fleet/trusted/runs/<run>.json` (outside the run's own folder); the
+workflow must hash to that hash, which must have a trust record in this data directory; and `top`
+must still be a work tree's top level. Otherwise `resume` refuses (exit 2) and runs nothing. A
+run started by an older Octet has no binding record and cannot be resumed: start it again.
+(`stop`, which launches nothing, needs neither record.) Tree and commit IDs read back from the
+run's records reach git only as full object IDs, after `--end-of-options`. Wherever `cwd_rel` is joined to a
+folder, it is checked again.
+
+What this binds, and what it cannot: the binding and trust records keep a `run.json` edited on
+its own from being resumed, and nothing in the run's folder can stand in for them. But they are
+files in the same data directory, with no secret: a program that can write anywhere in the data
+directory can write a matching binding record and trust record too, just as it could trust a
+workflow of its own. Keep the data directory out of reach of the agents (outside the work tree:
+`run` warns when it is inside).
 
 ## Watching a run, and write steps' approvals
 

@@ -483,7 +483,7 @@ impl Pass<'_> {
         let child = Command::new("sh")
             .args(["-c", HELD, "sh", command])
             .process_group(0)
-            .current_dir(self.repo.top.join(&self.repo.cwd_rel))
+            .current_dir(self.repo.cwd_in(&self.repo.top)?)
             .env("OCTET_FLEET_ATTEMPT", self.marker)
             .stdin(Stdio::piped())
             .stdout(file)

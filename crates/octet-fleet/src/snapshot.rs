@@ -96,6 +96,11 @@ pub enum SnapshotError {
     /// hexadecimal object ID, so it is never given to git.
     #[error("{0:?} is not a git object ID")]
     NotAnObjectId(String),
+    /// The caller's directory, relative to the work tree's top, is not a
+    /// plain relative path (it has a root, a prefix, `.` or `..`), so it is
+    /// never joined to a folder.
+    #[error("{0:?} is not a plain relative path inside the work tree")]
+    NotRelative(PathBuf),
     /// The repository's own config defines a filter driver whose name `-c`
     /// cannot spell, so it cannot be switched off for Octet's git.
     #[error(
@@ -126,6 +131,14 @@ fn object_id(id: &str) -> Result<&str, SnapshotError> {
     }
 }
 
+/// Whether `path` is relative with only normal components: no root, no
+/// prefix, no `.` and no `..`. The empty path is.
+#[must_use]
+pub fn is_plain_relative(path: &Path) -> bool {
+    path.components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)))
+}
+
 /// A git work tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Repo {
@@ -135,6 +148,26 @@ pub struct Repo {
     pub cwd_rel: PathBuf,
     /// The absolute git directory (of the linked work tree, if it is one).
     pub git_dir: PathBuf,
+}
+
+impl Repo {
+    /// The caller's directory under `root` (the work tree's top, or a clone
+    /// of it): `root` itself, or `root` joined with `cwd_rel`.
+    ///
+    /// # Errors
+    ///
+    /// [`SnapshotError::NotRelative`] when `cwd_rel` is not a plain relative
+    /// path, which could name a folder outside `root`.
+    pub fn cwd_in(&self, root: &Path) -> Result<PathBuf, SnapshotError> {
+        if !is_plain_relative(&self.cwd_rel) {
+            return Err(SnapshotError::NotRelative(self.cwd_rel.clone()));
+        }
+        Ok(if self.cwd_rel.as_os_str().is_empty() {
+            root.to_path_buf()
+        } else {
+            root.join(&self.cwd_rel)
+        })
+    }
 }
 
 /// The one place a git [`Command`] is built: runs in `dir`, with the fixed
@@ -695,10 +728,7 @@ async fn clone_with_env(
         "--",
     ];
     git(&target, no_hooks.into_iter().chain(checkout)).await?;
-    let mut cwd = into.to_path_buf();
-    if !repo.cwd_rel.as_os_str().is_empty() {
-        cwd.push(&repo.cwd_rel);
-    }
+    let cwd = repo.cwd_in(into)?;
     // A directory with nothing tracked in it is not in the checkout.
     tokio::fs::create_dir_all(&cwd).await?;
     Ok(cwd)
@@ -1399,6 +1429,49 @@ mod tests {
         let into = scratch.path().join("clone");
         scratch_clone(&repo, &commit, &into).await.expect("cloned");
         assert_eq!(fs::read_to_string(into.join("a.txt")).expect("a"), "one\n");
+    }
+
+    /// A `cwd_rel` read back from a record is joined to a folder only when
+    /// it is a plain relative path: an absolute one or one with `..` never
+    /// names a folder outside the clone, and the clone creates none there.
+    #[tokio::test]
+    async fn a_cwd_rel_that_is_not_plain_relative_is_never_joined() {
+        let dir = init();
+        write(dir.path(), "a.txt", "a\n");
+        commit_all(dir.path());
+        let scratch = TempDir::new("octet-fleet-scratch");
+        let (mut repo, tree) = snap(&dir, &scratch).await;
+        let commit = keep(&repo, "r", 1, &tree).await.expect("kept");
+        let outside = scratch.path().join("outside");
+        let absolute = outside.join("made");
+        for bad in [
+            absolute.clone(),
+            PathBuf::from("../outside/made"),
+            PathBuf::from("sub/../../outside/made"),
+            PathBuf::from("./sub"),
+        ] {
+            assert!(!is_plain_relative(&bad), "{}", bad.display());
+            repo.cwd_rel.clone_from(&bad);
+            let err = repo.cwd_in(&repo.top).expect_err("refused");
+            assert!(matches!(err, SnapshotError::NotRelative(_)), "{err}");
+            let into = scratch.path().join("clone");
+            let err = scratch_clone(&repo, &commit, &into)
+                .await
+                .expect_err("refused");
+            assert!(matches!(err, SnapshotError::NotRelative(_)), "{err}");
+            assert!(!outside.exists(), "{}", bad.display());
+            let _ = fs::remove_dir_all(&into);
+        }
+        for good in ["", "sub", "sub/deep"] {
+            assert!(is_plain_relative(Path::new(good)), "{good}");
+            repo.cwd_rel = PathBuf::from(good);
+            let want = if good.is_empty() {
+                repo.top.clone()
+            } else {
+                repo.top.join(good)
+            };
+            assert_eq!(repo.cwd_in(&repo.top).expect("joined"), want);
+        }
     }
 
     #[tokio::test]

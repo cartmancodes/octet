@@ -149,10 +149,10 @@ impl Driver {
         } else {
             None
         };
-        let cwd = scratch.as_ref().map_or_else(
-            || self.repo.top.join(&self.repo.cwd_rel),
-            |scratch| scratch.cwd.clone(),
-        );
+        let cwd = match self.step_cwd(scratch.as_ref()) {
+            Ok(cwd) => cwd,
+            Err(detail) => return self.fail(attempt, Failure::LocalFailure { detail }).await,
+        };
         let files = PromptFiles::new(scratch.as_ref(), &attempt_dir);
         let open = open_findings(&view.state, &step.id);
         let prompt = match self
@@ -229,6 +229,19 @@ impl Driver {
                 self.accept(view, step, dispatch, attempt, &text, &open)
                     .await
             }
+        }
+    }
+
+    /// The vendor's working directory: in the scratch clone for a read-only
+    /// step, else in the work tree ([`snapshot::Repo::cwd_in`]). An error is
+    /// a local failure, as text.
+    fn step_cwd(&self, scratch: Option<&Scratch>) -> Result<PathBuf, String> {
+        match scratch {
+            Some(scratch) => Ok(scratch.cwd.clone()),
+            None => self
+                .repo
+                .cwd_in(&self.repo.top)
+                .map_err(|error| format!("cannot find the step's folder: {error}")),
         }
     }
 
