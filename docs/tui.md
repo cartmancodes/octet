@@ -643,8 +643,10 @@ filesystem root outside a repository, since Antigravity may load a parent's
 folder or file, ends the walk, so a submodule's or a linked worktree's top
 is its own top. Outside a repository, a folder inside your home folder is
 checked up to, but not including, the home folder, whose own `.agents/` is
-yours; starting in the home folder itself checks it and walks on to the
-root. A folder above whose configuration cannot be read (a folder where a
+yours, as long as the home folder is your own: owned by you, with no write
+permission for its group or others (with `HOME=/tmp`, say, the walk goes
+on to the root). Starting in the home folder itself checks it and walks on
+to the root. A folder above whose configuration cannot be read (a folder where a
 file belongs, no permission) cannot be trusted, so Antigravity does not
 start below it: the refusal names it, and you make it readable or start
 Octet in a folder outside it. Each folder is trusted on its own: a refusal

@@ -106,16 +106,46 @@ impl TrustedAtStart {
 /// nearest folder, `cwd` included, holding a `.git` entry of any kind, so a
 /// submodule's or linked worktree's top is its own top), or up to the
 /// filesystem root when there is no repository. Outside a repository, a
-/// start inside the home folder stops below it: the home folder's own
-/// `.agents` is the user's, not a workspace's (a start in the home folder
-/// itself still walks to the root). Resolved, links followed; none when `cwd`
+/// start inside the home folder stops below it when that folder is the
+/// user's own (owned by them, writable by no one else): its `.agents` is the
+/// user's, not a workspace's (a start in the home folder itself still walks
+/// to the root). Resolved, links followed; none when `cwd`
 /// cannot be resolved (Antigravity cannot start there).
 fn above(cwd: &Path) -> Vec<PathBuf> {
-    above_in(cwd, crate::live::home_dir().as_deref())
+    above_in(cwd, crate::live::home_dir().as_deref(), own_uid())
 }
 
-/// [`above`] with `home` as the user's home folder.
-fn above_in(cwd: &Path, home: Option<&Path>) -> Vec<PathBuf> {
+/// The process's own uid, found without `unsafe`: the owner of
+/// `/proc/self` (Linux), else of a file this process creates in the
+/// temporary folder and removes at once (read through the open file, so a
+/// path swapped meanwhile changes nothing). Found once; `None` when neither
+/// works.
+fn own_uid() -> Option<u32> {
+    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+    static UID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    *UID.get_or_init(|| {
+        if let Ok(meta) = std::fs::metadata("/proc/self") {
+            return Some(meta.uid());
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos());
+        let probe = std::env::temp_dir().join(format!("octet-uid-{}-{nanos}", std::process::id()));
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&probe)
+            .ok()?;
+        let uid = file.metadata().ok().map(|meta| meta.uid());
+        let _ = std::fs::remove_file(&probe);
+        uid
+    })
+}
+
+/// [`above`] with `home` as the user's home folder and `uid` as the
+/// process's own.
+fn above_in(cwd: &Path, home: Option<&Path>, uid: Option<u32>) -> Vec<PathBuf> {
     let Ok(start) = cwd.canonicalize() else {
         return Vec::new();
     };
@@ -130,12 +160,27 @@ fn above_in(cwd: &Path, home: Option<&Path>) -> Vec<PathBuf> {
             return folders;
         }
     }
-    // No repository: a start below the home folder stops short of it.
-    let home = home.map(|home| home.canonicalize().unwrap_or_else(|_| home.to_path_buf()));
-    if let Some(home) = home.filter(|home| start != *home && start.starts_with(home)) {
+    // No repository: a start below the home folder stops short of it, when
+    // that folder is the user's own (`HOME=/tmp` is not).
+    let home = home
+        .and_then(|home| home.canonicalize().ok())
+        .filter(|home| start != *home && start.starts_with(home) && users_own(home, uid));
+    if let Some(home) = home {
         folders.retain(|folder| folder.starts_with(&home) && *folder != home);
     }
     folders
+}
+
+/// Whether `folder` is owned by `uid` and no one else, its group included,
+/// may write in it. Not when either cannot be found.
+fn users_own(folder: &Path, uid: Option<u32>) -> bool {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    let Some(uid) = uid else {
+        return false;
+    };
+    std::fs::metadata(folder).is_ok_and(|meta| {
+        meta.is_dir() && meta.uid() == uid && meta.permissions().mode() & 0o022 == 0
+    })
 }
 
 /// The configuration found for the workspace `cwd`: its own (folder `None`),
@@ -711,31 +756,93 @@ mod tests {
         assert_eq!(check(&config(&cwd, false), &data), Ok(None));
     }
 
+    /// The test's own uid: the owner of a folder it just made.
+    fn me() -> u32 {
+        use std::os::unix::fs::MetadataExt as _;
+        let made = TempDir::new("octet-agy-trust-uid");
+        std::fs::create_dir_all(made.path()).unwrap();
+        std::fs::metadata(made.path()).unwrap().uid()
+    }
+
+    #[test]
+    fn the_uid_found_without_unsafe_is_the_processes_own() {
+        assert_eq!(own_uid(), Some(me()));
+    }
+
+    #[test]
+    fn a_home_folder_that_is_not_the_users_own_does_not_stop_the_walk() {
+        let root = TempDir::new("octet-agy-trust-home-owner");
+        let home = root.path().join("home");
+        let start = home.join("a/b");
+        std::fs::create_dir_all(&start).unwrap();
+        let to_root = |walked: Vec<PathBuf>| {
+            walked.last().map(PathBuf::as_path) == Some(Path::new("/"))
+                && walked.contains(&home.canonicalize().unwrap())
+        };
+        let mode = |bits| {
+            std::fs::set_permissions(&home, std::fs::Permissions::from_mode(bits)).unwrap();
+        };
+        // The user's own, writable only by them: the walk stops below it.
+        mode(0o755);
+        assert_eq!(above_in(&start, Some(&home), Some(me())).len(), 1);
+        mode(0o700);
+        assert_eq!(above_in(&start, Some(&home), Some(me())).len(), 1);
+        // Anyone, or the group, may write in it (`HOME=/tmp`): to `/`.
+        for bits in [0o777, 0o1777, 0o775, 0o757] {
+            mode(bits);
+            assert!(
+                to_root(above_in(&start, Some(&home), Some(me()))),
+                "{bits:o}"
+            );
+        }
+        mode(0o755);
+        // Another user's (a test cannot chown without root, so the process
+        // is told another uid instead), or no uid known: to `/`.
+        let other = Some(me() + 1);
+        assert!(to_root(above_in(&start, Some(&home), other)));
+        assert!(to_root(above_in(&start, Some(&home), None)));
+        // A home folder that cannot be looked at: to `/`.
+        let gone = root.path().join("gone");
+        assert_eq!(
+            above_in(&start, Some(&gone), Some(me()))
+                .last()
+                .map(PathBuf::as_path),
+            Some(Path::new("/"))
+        );
+    }
+
     #[test]
     fn outside_a_repository_the_walk_stops_below_the_home_folder() {
         let root = TempDir::new("octet-agy-trust-home");
         let home = root.path().join("home");
         let start = home.join("a/b");
         std::fs::create_dir_all(&start).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755)).unwrap();
         let resolved = |path: &Path| path.canonicalize().unwrap();
         // Inside the home folder: up to, not including, the home folder.
-        assert_eq!(above_in(&start, Some(&home)), [resolved(&home.join("a"))]);
         assert_eq!(
-            above_in(&home.join("a"), Some(&home)),
+            above_in(&start, Some(&home), Some(me())),
+            [resolved(&home.join("a"))]
+        );
+        assert_eq!(
+            above_in(&home.join("a"), Some(&home), Some(me())),
             Vec::<PathBuf>::new()
         );
         // The same, with the home folder named through a link.
         let link = root.path().join("home-link");
         symlink(&home, &link).unwrap();
-        assert_eq!(above_in(&start, Some(&link)), [resolved(&home.join("a"))]);
+        assert_eq!(
+            above_in(&start, Some(&link), Some(me())),
+            [resolved(&home.join("a"))]
+        );
         // Starting in the home folder itself: every folder above, to `/`.
-        let from_home = above_in(&home, Some(&home));
+        let from_home = above_in(&home, Some(&home), Some(me()));
         assert_eq!(from_home.first(), Some(&resolved(root.path())));
         assert_eq!(from_home.last().map(PathBuf::as_path), Some(Path::new("/")));
         // Outside the home folder: to `/`.
         let elsewhere = root.path().join("elsewhere/x");
         std::fs::create_dir_all(&elsewhere).unwrap();
-        let walked = above_in(&elsewhere, Some(&home));
+        let walked = above_in(&elsewhere, Some(&home), Some(me()));
         assert_eq!(
             walked.first(),
             Some(&resolved(&root.path().join("elsewhere")))
@@ -743,7 +850,9 @@ mod tests {
         assert_eq!(walked.last().map(PathBuf::as_path), Some(Path::new("/")));
         // No home folder known: to `/`.
         assert_eq!(
-            above_in(&start, None).last().map(PathBuf::as_path),
+            above_in(&start, None, Some(me()))
+                .last()
+                .map(PathBuf::as_path),
             Some(Path::new("/"))
         );
     }
@@ -757,14 +866,14 @@ mod tests {
         std::fs::create_dir_all(home.join("repo/.git")).unwrap();
         std::fs::create_dir_all(home.join("repo/sub")).unwrap();
         assert_eq!(
-            above_in(&home.join("repo/sub"), Some(&home)),
+            above_in(&home.join("repo/sub"), Some(&home), Some(me())),
             [resolved(&home.join("repo"))]
         );
         // The home folder is itself a repository's top: it is looked at.
         std::fs::create_dir_all(home.join(".git")).unwrap();
         std::fs::create_dir_all(home.join("notes/day")).unwrap();
         assert_eq!(
-            above_in(&home.join("notes/day"), Some(&home)),
+            above_in(&home.join("notes/day"), Some(&home), Some(me())),
             [resolved(&home.join("notes")), resolved(&home)]
         );
     }
