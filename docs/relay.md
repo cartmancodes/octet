@@ -42,8 +42,8 @@ unaffected.
 The relay serves plain HTTP and WebSockets on `PORT` (8080 by default) on every interface, and
 expects the platform's proxy to terminate TLS for it. `OCTET_RELAY_HOST` names the one address to
 listen on instead: `127.0.0.1` for a relay behind a proxy on the same machine, so the port is
-reachable only through it. It must be an IP address; anything else stops the relay at start-up.
-In a container leave it unset, or the published port cannot reach the relay. Set up the proxy so that:
+reachable only through it. It must be an IP address; anything else stops the relay at start-up. In a
+container leave it unset, or the published port cannot reach the relay. Set up the proxy so that:
 
 - **It does not log request paths.** Paths hold channel ids (`/v1/hub/<channel>`,
   `/v1/phone/<channel>`). Turn the proxy's request logging off, or strip the path from it.
@@ -138,12 +138,13 @@ paired through: phones paired before the change must pair again, and `octet pair
   process answers, nothing more.
 - **The probe**: `octet-relay probe wss://<host>` after every deploy, and on a schedule (every
   few minutes) from somewhere outside the platform, alerting when it exits non-zero.
-- **Sockets against the ceiling**: the five-minute log line reads `sockets N of 20000,
-  handshakes N of 2000, channels N of 5000`. Near the ceiling, new connections are refused (503
-  before the upgrade, 4429 after it) while established ones carry on; one address over its own
-  caps is refused too (429 before the upgrade, 4429 after it). A climbing `dropped at the
-  handshake ceiling` count means many connections that open and send their request slowly or
-  never: a flood, not phones.
+- **Sockets against the ceiling**: the five-minute log line reads `sockets N of 20000, handshakes N
+  of 2000, channels N of 5000`. Near the ceiling, new connections are refused (503 before the
+  upgrade, 4429 after it) while established ones carry on; one address over its own caps is refused
+  too (429 before the upgrade, 4429 after it). A climbing `dropped at the handshake ceiling` count
+  means many connections that open and send their request slowly or never: a flood, not phones.
+  Connections dropped at accept because one peer address (or its /48) holds all its places count
+  under `refused by a limit`, not on that line.
 - **Open files**: an `accept failed: Too many open files` line means the open-file limit is
   below what the ceilings need (see [Limits](#limits)).
 - **Egress**: the platform's bandwidth graph. Each connection is read at up to 256 KiB a second
@@ -152,53 +153,53 @@ paired through: phones paired before the change must pair again, and `octet pair
 
 ## Limits
 
-The defaults (`crates/octet-relay/src/limits.rs`): messages up to 66,560 bytes, and up to
-1 KiB on a hub's control connection (a longer one is refused from its frame's head, before it
-is read); 16 phone sockets
-per channel, waiting and spliced alike; 5,000 channels and 20,000 sockets across the relay; 2,000
-connections still sending their request (one more is closed as it is accepted, unread), and,
-when no client-address header is set, 32 of them from one peer address (an IPv6 address counts
-by its /64) and 256 from one IPv6 /48, so one subscriber with a /56 cannot take them all; 30
-phone connections and 10 registration attempts a minute per client address (an IPv6 address
-counts by its /64); what one client address holds at once: 8 registered channels and 64 open
-sockets (control, phone and data alike) for an IPv4 address or an IPv6 /64, and 64 channels and
-1,024 sockets for an IPv6 /48 as a whole; of one channel's 16 places, at most 2 still waiting
-for their hub per client address (places already spliced do not count); 256 KiB a second per connection after a 4 MiB burst, every message counting
-(control messages, pings and pongs too); 10 seconds for a phone's hub to connect, for a hub to
-answer its challenge, and for a client to send its request; a ping every 20 seconds, and a
-connection that leaves two unanswered is dropped. Over a limit the newcomer is refused; an
-established splice is never dropped for one.
+The defaults (`crates/octet-relay/src/limits.rs`): messages up to 66,560 bytes, and up to 1 KiB on a
+hub's control connection (a longer one is refused from its frame's head, before it is read); 16
+phone sockets per channel, waiting and spliced alike; 5,000 channels and 20,000 sockets across the
+relay; 2,000 connections still sending their request (one more is closed as it is accepted, unread),
+and, when no client-address header is set, 32 of them from one peer address (an IPv6 address counts
+by its /64) and 256 from one IPv6 /48, so one subscriber with a /56 cannot take them all; 30 phone
+connections and 10 registration attempts a minute per client address (an IPv6 address counts by its
+/64); what one client address holds at once: 8 registered channels and 64 open sockets (control,
+phone and data alike) for an IPv4 address or an IPv6 /64, and 64 channels and 1,024 sockets for an
+IPv6 /48 as a whole; of one channel's 16 places, at most 2 still waiting for their hub per client
+address (places already spliced do not count); 256 KiB a second per connection after a 4 MiB burst,
+every message counting (control messages, pings and pongs too); 10 seconds for a phone's hub to
+connect, for a hub to answer its challenge, and for a client to send its request; a ping every 20
+seconds, and a connection that leaves two unanswered is dropped. Over a limit the newcomer is
+refused; an established splice is never dropped for one.
 
-**What one address holds.** A channel counts against the address its registration came from for
-as long as the registration lasts, and a socket against the address that opened it for as long
-as it is open; both come back the moment it ends, however it ends. There is no idle expiry: a
-hub may wait days for a phone. A socket past its address's cap is answered 429 before the
-upgrade, so it is never upgraded and holds nothing; a registration past it is closed with 4429.
-Both count as refused by a limit. The caps are what keeps one actor from filling the relay-wide ceilings: at the defaults,
+**What one address holds.** A channel counts against the address its registration came from for as
+long as the registration lasts, and a socket against the address that opened it for as long as it is
+open; both come back the moment it ends, however it ends. There is no idle expiry: a hub may wait
+days for a phone. A socket past its address's cap is answered 429 before the upgrade, so it is never
+upgraded and holds nothing; a registration past it is closed with 4429. Both count as refused by a
+limit. The caps are what keeps one actor from filling the relay-wide ceilings: at the defaults,
 filling the 5,000 channels takes 625 IPv4 addresses (or 79 IPv6 /48s), and filling the 20,000
 sockets 313 (or 20 /48s).
 
-The trade-off is people behind one address. Carrier-grade NAT on mobile networks, and offices,
-put many users behind one IPv4 address, and they share its allowance: 64 sockets is about three
-Macs with 16 phones each, or some 60 phones at once, and 8 registered hubs. Past that, the next
-one is refused (429, or 4429 for a registration) and retries on its reconnect schedule. Of one channel's places, one address may hold
-only 2 that still wait for the hub's data connection: three phones of one household that
-connect in the same instant (the hub splices in milliseconds) see the third retry.
+The trade-off is people behind one address. Carrier-grade NAT on mobile networks, and offices, put
+many users behind one IPv4 address, and they share its allowance: 64 sockets is about three Macs
+with 16 phones each, or some 60 phones at once, and 8 registered hubs. Past that, the next one is
+refused (429, or 4429 for a registration) and retries on its reconnect schedule. Of one channel's
+places, one address may hold only 2 that still wait for the hub's data connection: three phones of
+one household that connect in the same instant (the hub splices in milliseconds) see the third
+retry.
 
-**Someone who knows a channel id** (a revoked phone, anyone who saw the pairing QR code) can
-still keep that channel's phones out by holding its 16 places, coming back as each one ends. A
-place the hub has spliced is held until the hub drops a phone that never says hello (10
-seconds), and the per-minute connect rate (30) bounds those to about 5 per address. A place the
-hub has not spliced (it ignores connects past its own rate) waits up to 10 seconds, and the cap
-bounds those to 2 per address. So holding all 16 takes 4 addresses at the least and 8 once the
-hub stops splicing (4 either way before the cap). That raises the number of addresses needed; it
-does not end the problem. The lasting fix is a per-device
-ticket the hub hands out and checks before the relay gives a phone a place: a protocol change,
-left for the owner.
+**Someone who knows a channel id** (a revoked phone, anyone who saw the pairing QR code) can still
+keep that channel's phones out by holding its 16 places, coming back as each one ends. A place the
+hub has spliced is held until the hub drops a phone that never says hello (10 seconds), and the
+per-minute connect rate (30) bounds those to about 5 per address. A place the hub has not spliced
+(it ignores connects past its own rate) waits up to 10 seconds, and the cap bounds those to 2 per
+address. Here an address is an IPv4 address or an IPv6 /64, so holding all 16 takes 4 of them at the
+least and 8 once the hub stops splicing (4 either way before the cap). One IPv6 subscriber is often
+given a /56, which is 256 /64s: enough on its own, so for such a person the cap changes nothing. It
+raises the number of IPv4 addresses needed; it does not end the problem. The lasting fix is a
+per-device ticket the hub hands out and checks before the relay gives a phone a place: a protocol
+change, left for the owner.
 
-If real users meet the caps,
-raise them in `crates/octet-relay/src/limits.rs`, knowing that each raise lowers the number of
-addresses it takes to fill the relay.
+If real users meet the caps, raise them in `crates/octet-relay/src/limits.rs`, knowing that each
+raise lowers the number of addresses it takes to fill the relay.
 
 Memory is what bounds a relay at its ceilings. Each socket keeps an 8 KiB read buffer, which grows
 only for a message longer than that, and keeps the room it grew for its largest message: an idle
