@@ -230,7 +230,9 @@ that was cut stays cut until the app is reopened.
   counted in one line (`1 more arrived or changed since this list opened …`); one that leaves drops
   out and the count follows. Closing and opening it again lists afresh. A request
   the Mac shortened, or one holding a hidden character (see the permission card), offers **Review**
-  in place of Allow, and Allow all leaves it out.
+  in place of Allow, and Allow all leaves it out. The Inbox and the Allow all sheet judge a request
+  by the summary they show: a hidden character that is only in the full request (a written file's
+  content, say) holds it for Review on the session's card, not in the Inbox.
 - **New session / Resume.** Tap the chips for the Mac, folder, engine and model, and mode, write
   the prompt and start; or resume a recent session. The folder chip offers the folders of the
   Mac's sessions and recent sessions, and those in its `hub.json` `workspaces`. The model chip

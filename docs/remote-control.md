@@ -611,8 +611,13 @@ doing, its workspace, mode and model, how many approvals wait (with a short
 gist of the first), its goal, the NOW line, a usage line, and whether its turn
 ended on a question. It is sent the transcript, state and catalog only of the
 sessions it opens. For a session hosted in the terminal interface, the approval
-text the phone receives already carries the escaped tokens the terminal shows
-(such as `\u{202e}` for an invisible or control character), not the raw characters.
+text in the session list's gist and in the state frame the terminal interface
+sends already carries the escaped tokens the terminal shows (such as `\u{202e}`
+for an invisible or control character), not the raw characters. The
+transcript's `approval` record does not: the session journals it before the
+terminal makes the tokens, so it carries the vendor's raw text. A client must
+apply the rule itself to that record, as Octet's app does for every approval it
+shows.
 
 - **When.** The list goes when a row changes, at most four times a second: a
   change after a quiet spell goes at once, and the changes after it within a
