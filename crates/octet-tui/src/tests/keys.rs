@@ -2135,3 +2135,45 @@ async fn a_new_front_approval_starts_with_a_full_page() {
     app.event(crate::test_support::approval(2, "rm -rf dist"));
     assert_eq!(app.overlay.approval_page, crate::app::APPROVAL_PAGE);
 }
+#[tokio::test]
+async fn the_typed_into_keys_row_is_whole_at_the_narrowest_width() {
+    use ratatui::{Terminal, backend::TestBackend};
+    let mut app = app();
+    let vendor = RecordingVendor::default();
+    app.event(crate::test_support::approval(7, "rm -rf build"));
+    drawn(&mut app);
+    key_action(&mut app, &vendor, key(KeyCode::Char('x'))).await;
+    let (width, height) = (38, 16);
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal
+        .draw(|frame| crate::view::draw(frame, &mut app))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let rows: Vec<String> = (0..height)
+        .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
+        .collect();
+    let text = rows.join("\n");
+    // Every word of the warning and the keys is on screen, none cut at the edge.
+    // Borders of the boxes around the dialog are not words.
+    let words: String = rows
+        .join(" ")
+        .chars()
+        .map(|c| {
+            if "│╭╮╰╯─".contains(c) {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let words: Vec<&str> = words.split_whitespace().collect();
+    let shown = words.join(" ");
+    for wanted in [
+        "Keys were typed here: Allow needs A twice in a row",
+        "A A Allow once",
+        "D / Esc Deny",
+        "Ctrl+C Cancel turn",
+    ] {
+        assert!(shown.contains(wanted), "{wanted}\n{text}");
+    }
+}

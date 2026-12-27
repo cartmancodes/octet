@@ -445,23 +445,32 @@ fn pair_question(frame: &mut Frame, area: Rect, prompt: &str, typed_into: bool) 
     let widest = prompt.width().max(TYPED.width());
     let width = cells(widest).saturating_add(4);
     let width = width.min(area.width.saturating_sub(4));
-    let rows = wrapped(&[prompt], usize::from(width.saturating_sub(4)));
-    let area = modal(area, width, cells(rows.len()).saturating_add(5));
+    let inner = usize::from(width.saturating_sub(4));
+    let rows = wrapped(&[prompt], inner);
+    // Typed into, the warning takes the blank row, wrapped to stay whole when narrow.
+    let typed = if typed_into {
+        wrapped(&[TYPED], inner)
+    } else {
+        vec![String::new()]
+    };
+    let keys = wrapped(&[keys], inner);
+    let area = modal(
+        area,
+        width,
+        cells(rows.len() + typed.len() + keys.len()).saturating_add(3),
+    );
     frame.render_widget(Clear, area);
     let mut lines = vec![Line::default()];
     lines.extend(rows.into_iter().map(|row| Line::from(format!(" {row}"))));
-    lines.push(if typed_into {
-        Line::from(Span::styled(
-            format!(" {TYPED}"),
-            Style::default().fg(AMBER),
-        ))
-    } else {
-        Line::default()
-    });
-    lines.push(Line::from(Span::styled(
-        format!(" {keys}"),
-        Style::default().fg(AMBER),
-    )));
+    lines.extend(
+        typed
+            .into_iter()
+            .map(|row| Line::from(Span::styled(format!(" {row}"), Style::default().fg(AMBER)))),
+    );
+    lines.extend(
+        keys.into_iter()
+            .map(|row| Line::from(Span::styled(format!(" {row}"), Style::default().fg(AMBER)))),
+    );
     frame.render_widget(
         Paragraph::new(lines)
             .block(card(" Pair a phone ").border_style(Style::default().fg(AMBER)))
@@ -999,7 +1008,23 @@ fn approval(
     // The heading and the keys keep their rows. The request box keeps a page (its borders and up
     // to `APPROVAL_PAGE` rows) where the screen has room after the lead's first row and the rows
     // that must stay; it never gets less than its borders and one line.
-    let room = area.height.saturating_sub(3);
+    // The keys row; typed into, a warning above it, both wrapped to stay whole when narrow.
+    let keys_rows: Vec<String> = if typed_into {
+        wrapped(
+            &[
+                "Keys were typed here: Allow needs A twice in a row",
+                "A A  Allow once     D / Esc  Deny     Ctrl+C  Cancel turn",
+            ],
+            width,
+        )
+    } else {
+        vec![
+            String::new(),
+            "A  Allow once     D / Esc  Deny     Ctrl+C  Cancel turn".to_owned(),
+        ]
+    };
+    let keys_height = cells(keys_rows.len());
+    let room = area.height.saturating_sub(1 + keys_height);
     let page = REQUEST_ROWS - 1 + cells(rows.len()).clamp(1, crate::app::APPROVAL_PAGE);
     let must = cells(kept + 1).min(room.saturating_sub(REQUEST_ROWS));
     let lead = fit_lead(
@@ -1012,7 +1037,7 @@ fn approval(
         Constraint::Length(1),
         Constraint::Length(cells(lead.len())),
         Constraint::Min(0),
-        Constraint::Length(2),
+        Constraint::Length(keys_height),
     ])
     .areas(area);
     frame.render_widget(
@@ -1050,12 +1075,10 @@ fn approval(
             request,
         );
     }
-    let keys_text = if typed_into {
-        " Keys were typed here: Allow needs A twice in a row\n \
-         A A  Allow once     D / Esc  Deny     Ctrl+C  Cancel turn"
-    } else {
-        "\n A  Allow once     D / Esc  Deny     Ctrl+C  Cancel turn"
-    };
+    let keys_text: Vec<Line> = keys_rows
+        .iter()
+        .map(|row| Line::from(format!(" {row}")))
+        .collect();
     frame.render_widget(
         Paragraph::new(keys_text).style(Style::default().fg(AMBER).bg(PANEL)),
         keys,

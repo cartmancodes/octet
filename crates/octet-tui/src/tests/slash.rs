@@ -633,6 +633,45 @@ mod remote_control {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn the_typed_into_pairing_row_is_whole_at_the_narrowest_width() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let hub = Hub::new(vec![question(HELD, false)]);
+        let mut app = app();
+        open(&mut app, &hub).await;
+        told(&mut app).await;
+        screen(&mut app);
+        press(&mut app, KeyCode::Char('x')).await;
+        let (width, height) = (38, 16);
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| crate::view::draw(frame, &mut app))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let rows: Vec<String> = (0..height)
+            .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect();
+        // Borders of the boxes around the dialog are not words.
+        let joined: String = rows
+            .join(" ")
+            .chars()
+            .map(|c| {
+                if "│╭╮╰╯─".contains(c) {
+                    ' '
+                } else {
+                    c
+                }
+            })
+            .collect();
+        let shown = joined.split_whitespace().collect::<Vec<_>>().join(" ");
+        for wanted in [
+            "Keys were typed here: Yes needs Y twice in a row",
+            "Y Y Yes N / Enter / Esc No",
+        ] {
+            assert!(shown.contains(wanted), "{wanted}\n{}", rows.join("\n"));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_pairing_that_replaces_asks_replace() {
         let hub = Hub::new(vec![question(HELD, true)]);
         let mut app = app();
