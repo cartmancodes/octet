@@ -91,7 +91,8 @@ Phone shows 482 913? Pair "Shubh's iPhone" (ios)? [y/N]
 ```
 
 - The phone shows the same digits under **Check this code on your Mac**. Compare them,
-  and answer `y` only if they match.
+  and answer `y` only if they match. At `octet pair`, only a line typed after the question
+  is on screen answers it: what was typed while it waited for a phone is dropped.
 - The hub picks the digits at random when it accepts a pairing, and sends them to that
   one phone inside the encrypted channel. The phone never works the code out for itself,
   and a hostile relay cannot choose it. A code on the phone's screen therefore means the

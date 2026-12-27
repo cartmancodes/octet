@@ -813,6 +813,9 @@ Claude Code and Codex CLIs.
   first drawn while you were away needs `A` twice. Ctrl+A, Alt+A, Ctrl+D
   and Alt+D no longer answer an approval, and Ctrl+Y and Alt+Y no longer
   answer the pairing question.
+- `octet pair` drops input typed before its question is on screen, such as
+  a `y` typed while it waits for a phone: only a line typed after the
+  question answers it.
 - The headless denial warning names the whole command on one line, with
   tokens, not only its first line.
 - `octet fleet`'s y/n approval question shows its action, command, files,
