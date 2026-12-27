@@ -146,8 +146,13 @@ run:android`. The same rule applies: never pair that build with your everyday Ma
 2. Open the app. Until it is paired it shows **Scan the code from octet pair**: point the
    camera at the code, inside the four corner brackets. Or tap **Enter code instead** and paste the
    link (`octet://pair/…`) into **Paste link** (with the camera off, those fields show at once).
-   Once the link is valid the app says `Pair with this Mac?` and the **Pair** button turns on (it is
-   dimmed until then). Give the phone a name under **Device name** (the Mac lists it in `octet hub
+   Once the link is valid the app asks `Pair with a new Mac?`, says `This adds a new Mac to this
+   phone, reached through the relay <host>`, and the **Pair** button turns on (it is dimmed until
+   then). It warns, in amber, when no paired Mac uses that relay (with none paired, when it is not
+   Octet's default relay), when it is an IP address, and when it is a private or local name
+   (`localhost`, `.local`, `.lan`, `.internal`, one word alone): **pair only if you just ran `octet
+   pair` on your own Mac.** A link can come from anywhere, and the hub it names answers its own code
+   check, so a stranger's link pairs the phone with a stranger's "Mac". Give the phone a name under **Device name** (the Mac lists it in `octet hub
    devices`; pairing again under a name the Mac already has replaces that phone) and tap **Pair**.
 3. The app shows a six-digit code under **Check this code on your Mac**, and the Mac asks `Phone
    shows 482 913? Pair "<name>" (<platform>)? [y/N]`. If the digits match, answer `y` at the Mac. A
@@ -173,6 +178,10 @@ only its own sessions. New session keeps the Mac you chose: if it drops while yo
 says so and Start waits for it. In **Machines**, **Rename** gives a Mac a
 name of 1 to 40 characters on this phone, and **Unpair** asks `Unpair <name>? Its sessions leave
 this phone.` and drops only that Mac (a screen showing one of its sessions goes back to the Inbox).
+A new Mac can carry any name, your own Mac's included: when one you pair has the name of a Mac
+paired already, the app says `Two Macs are named <name>`, that the new one is a different Mac, and
+which relay each is reached through, and offers **Remove the new Mac**. While two Macs share a name,
+every place that names a Mac shows its relay with it (`Desk (relay.example.com)`).
 
 A push names the Mac it came from (`data.mac`, the hub's channel id: 64 lowercase hex digits), and a
 tap opens that Mac's session. A channel id none of your pairings has, none at all, or a session that

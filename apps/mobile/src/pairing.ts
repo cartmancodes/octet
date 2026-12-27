@@ -3,11 +3,13 @@
 // and the code the hub sent for it, and how a pairing ends: paired, refused, cancelled, or left.
 import { useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Alert } from "react-native";
 
 import { isDevBuild } from "./build";
 import { NOT_A_LINK, pairLinkProblem, parsePairLink, type PairLink } from "./client/link";
 import type { Fleet } from "./fleet/fleet";
 import { useAlive } from "./hooks/useAlive";
+import { macLabel } from "./macs";
 import { showToast } from "./toast";
 
 export interface Pairing {
@@ -39,6 +41,26 @@ export interface Pairing {
   /** A pairing in flight stops: its answer then shows and saves nothing. With none, the link and
    * its error go; the scan stays remembered, as the camera still sees the code just cancelled. */
   cancel(): void;
+}
+
+/**
+ * After a pairing: when another paired Mac has the new Mac's name, says in plain words that it is a
+ * different Mac, names both by their relay, and offers to remove the new one (only that one). A
+ * hostile pairing link can carry any name, the owner's real Mac's included.
+ */
+function warnSameName(fleet: Fleet, id: string): void {
+  const macs = fleet.snapshot().macs;
+  const added = macs.find((m) => m.id === id);
+  const other = added && macs.find((m) => m.id !== id && m.macName.toLowerCase() === added.macName.toLowerCase());
+  if (!added || !other) return;
+  Alert.alert(
+    `Two Macs are named ${added.macName}`,
+    `The Mac you just paired is a different Mac from the ${other.macName} already on this phone. The new one is reached through ${added.relay}, the other through ${other.relay}. If you did not mean to add a second Mac, remove the new one.`,
+    [
+      { text: "Keep both", style: "cancel" },
+      { text: "Remove the new Mac", style: "destructive", onPress: () => void fleet.unpair(id) },
+    ],
+  );
 }
 
 /** Pairing with `fleet`, from `opened` (a link the system opened, filled in) or from nothing. On a
@@ -85,8 +107,12 @@ export function usePairing(fleet: Fleet, opened?: string): Pairing {
       });
       if (!here()) return;
       if (result.ok) {
-        // The name the pairing has: a Mac paired again keeps the one it was given.
-        showToast(`Paired with ${result.macName}`);
+        // The name the pairing has (a Mac paired again keeps the one it was given), with its relay
+        // while another paired Mac has the same name.
+        const macs = fleet.snapshot().macs;
+        const added = macs.find((m) => m.channel === parsed.channel);
+        showToast(`Paired with ${added ? macLabel(added, macs) : result.macName}`);
+        if (added) warnSameName(fleet, added.id);
         // With a notifications step to show, Pair stays up until the user answers it.
         if (!fleet.snapshot().offer) router.replace("/");
         return;

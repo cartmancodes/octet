@@ -12,7 +12,7 @@ import { secureSocketFactory, type LinkKeys } from "../client/secureSocket";
 import { webSocketFactory } from "../client/socket";
 import { DEFAULT_PUSH_KINDS, readSettings, updateSettings, type Settings } from "../persist";
 import { createCoalescer, type Coalescer } from "../coalesce";
-import { MAX_MACS, TOO_MANY_MACS, UNNAMED_MAC, cleanMacName, keyFor, newMacId, tapKey, type Links, type Pairing, type Tap } from "../macs";
+import { MAX_MACS, TOO_MANY_MACS, UNNAMED_MAC, cleanMacName, keyFor, macLabel, newMacId, tapKey, type Links, type Pairing, type Tap } from "../macs";
 import type { ApproveLink } from "../navigation";
 import { dropPushRegistration, projectId } from "../notifications";
 import type { PushKinds } from "../protocol";
@@ -464,12 +464,13 @@ export class Fleet {
   private macUnpaired(link: MacLink): void {
     if (!this.all.includes(link) || link === this.attempt?.replaced) return;
     const last = this.pairings.every((p) => p.id === link.id);
+    const name = this.labelOf(link);
     this.drop(link);
     this.unpairing += 1;
     void this.removeStored([link.id], last).finally(() => {
       this.unpairing -= 1;
     });
-    const notice = unpairedNotice(link.pairing.macName);
+    const notice = unpairedNotice(name);
     this.emit(this.all.length === 0 ? { status: "unpaired", notice, offer: false } : { notice });
   }
 
@@ -621,7 +622,12 @@ export class Fleet {
 
   /** `message` about `link`'s Mac, with its name in front when there are several Macs. */
   private named(link: MacLink, message: string): string {
-    return this.pairings.length > 1 ? `${link.pairing.macName}: ${message}` : message;
+    return this.pairings.length > 1 ? `${this.labelOf(link)}: ${message}` : message;
+  }
+
+  /** How `link`'s Mac is named: with its relay while another paired Mac has its name (`macLabel`). */
+  private labelOf(link: MacLink): string {
+    return macLabel(link.info(), this.current.macs);
   }
 
   /** A `Links` over the links as they are at each call. */

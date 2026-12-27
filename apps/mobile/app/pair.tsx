@@ -9,7 +9,9 @@ import { DevBuildBanner } from "../src/components/DevBuildBanner";
 import { NotificationsStep } from "../src/components/NotificationsStep";
 import { useGoBack } from "../src/hooks/useGoBack";
 import { useFleet, useFleetStatus, useMacs, useNotice, useOffer, type MacInfo, type Fleet } from "../src/fleet";
-import { isolateName } from "../src/macs";
+import { isolateName, macLabel } from "../src/macs";
+import { relayWarnings } from "../src/relayCheck";
+import type { PairLink } from "../src/client/link";
 import { usePairing } from "../src/pairing";
 import { useLinkState } from "../src/store";
 import { radius, spacing, type, useLargeText, useTheme } from "../src/theme";
@@ -137,7 +139,7 @@ export default function Pair() {
               <Text style={[type.body, { color: theme.muted }]}>No Mac yet</Text>
             </View>
           ) : (
-            macs.map((m) => <PairedRow key={m.id} mac={m} fleet={fleet} unpairable={status === "unpaired"} />)
+            macs.map((m) => <PairedRow key={m.id} mac={m} label={macLabel(m, macs)} fleet={fleet} unpairable={status === "unpaired"} />)
           )}
 
           {notice !== null && (
@@ -178,7 +180,7 @@ export default function Pair() {
                 </>
               )}
 
-              {parsed !== null && <Text style={[type.title, { color: theme.fg }]}>Pair with this Mac?</Text>}
+              {parsed !== null ? <PairQuestion link={parsed} again={again} macs={macs} /> : null}
               {busy && code !== null ? (
                 <View accessibilityLiveRegion="polite" style={styles.code}>
                   <Text style={[type.body, { color: theme.muted }]}>Check this code on your Mac</Text>
@@ -215,24 +217,61 @@ export default function Pair() {
   );
 }
 
+/** The pairing link's relay as a paired Mac's is kept: `host` or `host:port`. */
+const relayOf = (link: PairLink): string => /^wss?:\/\/([^/]*)\/$/.exec(link.relay)?.[1] ?? link.relay;
+
+interface PairQuestionProps {
+  link: PairLink;
+  /** The paired Mac the link names again, if it names one. */
+  again: MacInfo | undefined;
+  macs: readonly MacInfo[];
+}
+
+/** What a pairing link asks before the tap that pairs: which relay it reaches its Mac through, that
+ * it adds a new Mac (unless it names a paired one again), and what is odd about that relay. */
+const PairQuestion = memo(function PairQuestion({ link, again, macs }: PairQuestionProps) {
+  const theme = useTheme();
+  const relay = relayOf(link);
+  const warnings = relayWarnings(
+    relay,
+    macs.map((m) => m.relay),
+  );
+  return (
+    <View style={styles.question}>
+      <Text style={[type.title, { color: theme.fg }]}>{again ? `Pair with ${isolateName(macLabel(again, macs))} again?` : "Pair with a new Mac?"}</Text>
+      <Text style={[type.body, { color: theme.fg }]}>
+        {again ? `Reached through the relay ${relay}.` : `This adds a new Mac to this phone, reached through the relay ${relay}.`}
+      </Text>
+      {warnings.map((warning) => (
+        <Text key={warning} style={[type.body, { color: theme.amber }]}>
+          {warning}
+        </Text>
+      ))}
+      {warnings.length > 0 ? <Text style={[type.body, { color: theme.amber }]}>Pair only if you just ran octet pair on your own Mac.</Text> : null}
+    </View>
+  );
+});
+
 interface PairedRowProps {
   mac: MacInfo;
+  /** Its name as shown (`macLabel`): with its relay while another paired Mac has the same name. */
+  label: string;
   fleet: Fleet;
   /** No Mac is linked: the row offers Unpair. */
   unpairable: boolean;
 }
 
 /** One paired Mac under PAIRED: its name, and, while no Mac is linked, Unpair (asked first). */
-const PairedRow = memo(function PairedRow({ mac, fleet, unpairable }: PairedRowProps) {
+const PairedRow = memo(function PairedRow({ mac, label, fleet, unpairable }: PairedRowProps) {
   const theme = useTheme();
-  const unpair = useCallback(() => confirmUnpair(mac.macName, () => void fleet.unpair(mac.id)), [fleet, mac.id, mac.macName]);
+  const unpair = useCallback(() => confirmUnpair(label, () => void fleet.unpair(mac.id)), [fleet, mac.id, label]);
   const online = useLinkState(mac.id) === "ready";
   return (
     <View style={[styles.mac, styles.macRow]}>
       <Text numberOfLines={1} style={[type.body, styles.grow, { color: online ? theme.fg : theme.muted }]}>
-        {`${online ? "●" : "○"} ${isolateName(mac.macName)}`}
+        {`${online ? "●" : "○"} ${isolateName(label)}`}
       </Text>
-      {unpairable ? <Button label="Unpair" accessibilityLabel={`Unpair ${mac.macName}`} onPress={unpair} /> : null}
+      {unpairable ? <Button label="Unpair" accessibilityLabel={`Unpair ${label}`} onPress={unpair} /> : null}
     </View>
   );
 });
@@ -269,6 +308,7 @@ const styles = StyleSheet.create({
   macRow: { flexDirection: "row", alignItems: "center", gap: spacing.md },
   enter: { alignSelf: "flex-start", paddingHorizontal: 0 },
   code: { gap: spacing.xs, paddingVertical: spacing.sm },
+  question: { gap: spacing.xs },
   digits: { fontVariant: ["tabular-nums"], letterSpacing: 2 },
   field: { minHeight: 44, borderWidth: 1, borderRadius: radius.card, paddingHorizontal: spacing.md, fontSize: 16 },
 });

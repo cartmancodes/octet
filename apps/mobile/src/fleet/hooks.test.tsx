@@ -9,7 +9,7 @@ import { settle } from "../testing/async";
 import { TOKEN, info } from "../testing/builders";
 import { FakeClock, Sockets, pairingOf, phoneUrlOf, type FakeSocket } from "../testing/fakes";
 import { Fleet } from "./fleet";
-import { FleetContext, LIVE_PULL_MS, REFRESH_MAX_MS, useFleetRefresh } from "./hooks";
+import { FleetContext, LIVE_PULL_MS, REFRESH_MAX_MS, useFleetRefresh, useMacNames } from "./hooks";
 import { tokenKeyOf } from "./keychain";
 
 const RELAY = "relay.example.test";
@@ -189,5 +189,27 @@ describe("useFleetRefresh", () => {
     const first = r.result.current.refresh;
     await r.rerender({});
     expect(r.result.current.refresh).toBe(first);
+  });
+});
+
+describe("useMacNames", () => {
+  it("names each of two Macs that share a name with its relay, and a Mac whose name is its own as it is", async () => {
+    await AsyncStorage.clear();
+    const pairings = [
+      pairingOf("m00000001", "studio", RELAY, { macName: "Desk" }),
+      pairingOf("m00000002", "copy", "10.0.0.7:8443", { macName: "desk" }),
+      pairingOf("m00000003", "mini", RELAY, { macName: "Mini" }),
+    ];
+    for (const p of pairings) await SecureStore.setItemAsync(tokenKeyOf(p.id), TOKEN);
+    await saveSettings({ deviceName: "iPhone", pairings });
+    const fleet = new Fleet({ factory: () => new Sockets().factory, store: octetStore, platform: "ios" });
+    await fleet.init();
+    const wrapper = ({ children }: { children: ReactNode }) => <FleetContext.Provider value={fleet}>{children}</FleetContext.Provider>;
+    const { result } = await renderHook(() => useMacNames(), { wrapper });
+    expect([...result.current]).toEqual([
+      ["m00000001", "Desk (relay.example.test)"],
+      ["m00000002", "desk (10.0.0.7:8443)"],
+      ["m00000003", "Mini"],
+    ]);
   });
 });

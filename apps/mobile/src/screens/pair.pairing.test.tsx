@@ -5,7 +5,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as SecureStore from "expo-secure-store";
 import * as Notifications from "expo-notifications";
-import { Platform, StyleSheet } from "react-native";
+import { Alert, Platform, StyleSheet, type AlertButton } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
 import { redirectSystemPath } from "../../app/+native-intent";
@@ -253,7 +253,7 @@ describe("the Pair screen", () => {
   it("a scanned link asks which Mac before it pairs, and pairs only after the tap", async () => {
     const rig = await open();
     await scan(LINK);
-    expect(screen.getByText("Pair with this Mac?")).toBeTruthy();
+    expect(screen.getByText("Pair with a new Mac?")).toBeTruthy();
     expect(screen.getByLabelText("Pairing link").props.value).toBe(LINK);
     expect(rig.sockets.all).toHaveLength(0);
     await fireEvent.press(screen.getByRole("button", { name: "Pair" }));
@@ -267,12 +267,12 @@ describe("the Pair screen", () => {
     const rig = await open();
     await scan(LINK);
     await fireEvent.press(screen.getByRole("button", { name: "Cancel" }));
-    expect(screen.queryByText("Pair with this Mac?")).toBeNull();
+    expect(screen.queryByText("Pair with a new Mac?")).toBeNull();
     expect(screen.getByLabelText("Pairing link").props.value).toBe("");
     expect(rig.sockets.all).toHaveLength(0);
     // The camera still sees the same code: it does not ask again until it sees another.
     await scan(LINK);
-    expect(screen.queryByText("Pair with this Mac?")).toBeNull();
+    expect(screen.queryByText("Pair with a new Mac?")).toBeNull();
   });
 
   it("a pasted link asks, and Pair is off until there is a valid link", async () => {
@@ -280,7 +280,7 @@ describe("the Pair screen", () => {
     await enter();
     expect(screen.getByRole("button", { name: "Pair" }).props.accessibilityState.disabled).toBe(true);
     await paste(LINK);
-    expect(screen.getByText("Pair with this Mac?")).toBeTruthy();
+    expect(screen.getByText("Pair with a new Mac?")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Pair" }).props.accessibilityState.disabled).toBe(false);
     await fireEvent.press(screen.getByRole("button", { name: "Pair" }));
     await accept(rig);
@@ -354,7 +354,7 @@ describe("the Pair screen", () => {
       return open();
     })();
     expect(screen.getByLabelText("Pairing link").props.value).toBe(LINK);
-    expect(screen.getByText("Pair with this Mac?")).toBeTruthy();
+    expect(screen.getByText("Pair with a new Mac?")).toBeTruthy();
     expect(rig.sockets.all).toHaveLength(0);
     await fireEvent.press(screen.getByRole("button", { name: "Pair" }));
     await accept(rig);
@@ -385,9 +385,9 @@ describe("the Pair screen", () => {
     rig.sockets.last.receive({ type: "refused", req: command?.req, reason: "That pairing code has expired", code: "unpaired" });
     expect(await screen.findByText("That pairing code has expired")).toBeTruthy();
     expect(screen.getByLabelText("Pairing link").props.value).toBe("");
-    expect(screen.queryByText("Pair with this Mac?")).toBeNull();
+    expect(screen.queryByText("Pair with a new Mac?")).toBeNull();
     await scan(LINK);
-    expect(screen.getByText("Pair with this Mac?")).toBeTruthy();
+    expect(screen.getByText("Pair with a new Mac?")).toBeTruthy();
     expect(rig.sockets.all).toHaveLength(1); // asked, not tried
   });
 
@@ -711,6 +711,94 @@ describe("pairing another machine", () => {
     expect(mockRouter.back).not.toHaveBeenCalled();
     expect(mockRouter.push).not.toHaveBeenCalled();
     expect(toastStore.getState().toast).toBeNull();
+  });
+
+  describe("what the confirmation says", () => {
+    it("names the relay the link names and says it adds a new Mac; a relay no paired Mac uses, and an IP address, are flagged", async () => {
+      await pairedWith("studio-mac");
+      mockParams = { add: "1" };
+      await open();
+      await paste(pairLinkTo("other", SECRET, { relay: "10.0.0.7:8443" }));
+      expect(screen.getByText("Pair with a new Mac?")).toBeTruthy();
+      expect(screen.getByText("This adds a new Mac to this phone, reached through the relay 10.0.0.7:8443.")).toBeTruthy();
+      expect(screen.getByText("10.0.0.7:8443 is not a relay your paired Macs use.")).toBeTruthy();
+      expect(screen.getByText("10.0.0.7 is an IP address, not a relay's name.")).toBeTruthy();
+      expect(screen.getByText("Pair only if you just ran octet pair on your own Mac.")).toBeTruthy();
+    });
+
+    it("flags a private or local name, and nothing for the relay a paired Mac uses", async () => {
+      await pairedWith("studio-mac");
+      mockParams = { add: "1" };
+      await open();
+      await paste(pairLinkTo("other", SECRET, { relay: "studio.local" }));
+      expect(screen.getByText("studio.local is a private or local name.")).toBeTruthy();
+      await paste(pairLinkTo("other", SECRET, { relay: "studio-mac.relay.example.test" }));
+      expect(screen.getByText("This adds a new Mac to this phone, reached through the relay studio-mac.relay.example.test.")).toBeTruthy();
+      expect(screen.queryByText(/is not the relay|IP address|private or local|Pair only if/)).toBeNull();
+    });
+
+    it("a Mac paired again is not a new Mac", async () => {
+      await pairedWith("studio-mac");
+      mockParams = { add: "1" };
+      await open();
+      await paste(pairLinkTo("studio-mac", SECRET, { relay: "studio-mac.relay.example.test" }));
+      expect(screen.queryByText("Pair with a new Mac?")).toBeNull();
+      expect(screen.getByText("Pair with studio-mac again?")).toBeTruthy();
+      expect(screen.getByText("Reached through the relay studio-mac.relay.example.test.")).toBeTruthy();
+    });
+  });
+
+  describe("a new Mac with the name of one paired already", () => {
+    const alerts = () => jest.spyOn(Alert, "alert").mockImplementation(() => {});
+    afterEach(() => jest.restoreAllMocks());
+
+    /** The Mac accepts, under the name `name`. */
+    async function acceptAs({ sockets }: { sockets: Sockets }, name: string): Promise<void> {
+      const socket = sockets.last;
+      await act(async () => {
+        socket.open();
+        const [command] = socket.commandsOf("pair");
+        socket.receive({ type: "pair_code", req: command?.req, code: "482913" });
+        socket.receive({ type: "paired", req: command?.req, device: "iPhone", name });
+        socket.drop(1000);
+      });
+    }
+
+    it("says so in plain words, names both by their relay, and offers to remove the new one", async () => {
+      const [studio] = await pairedWith("studio-mac");
+      mockParams = { add: "1" };
+      const alert = alerts();
+      const rig = await open();
+      await paste(pairLinkTo("other", SECRET, { relay: "10.0.0.7:8443" }));
+      await fireEvent.press(screen.getByRole("button", { name: "Pair" }));
+      await acceptAs(rig, "Studio-Mac");
+      await waitFor(() => expect(alert).toHaveBeenCalledTimes(1));
+      const [title, body, buttons] = alert.mock.calls[0] as [string, string, AlertButton[]];
+      expect(title).toBe("Two Macs are named Studio-Mac");
+      expect(body).toBe(
+        "The Mac you just paired is a different Mac from the studio-mac already on this phone. The new one is reached through 10.0.0.7:8443, the other through studio-mac.relay.example.test. If you did not mean to add a second Mac, remove the new one.",
+      );
+      expect(buttons.map((b) => b.text)).toEqual(["Keep both", "Remove the new Mac"]);
+      // While two share a name, each is named with its relay.
+      expect(toastStore.getState().toast?.text).toBe("Paired with Studio-Mac (10.0.0.7:8443)");
+      expect(screen.getByText("○ studio-mac (studio-mac.relay.example.test)")).toBeTruthy();
+      await act(async () => buttons[1]?.onPress?.());
+      await waitFor(() => expect(rig.hub.snapshot().macs.map((m) => m.id)).toEqual([studio?.id]));
+      expect(screen.getByText("○ studio-mac")).toBeTruthy();
+    });
+
+    it("says nothing when the name is new", async () => {
+      await pairedWith("studio-mac");
+      mockParams = { add: "1" };
+      const alert = alerts();
+      const rig = await open();
+      await paste(pairLinkTo("other", SECRET, { relay: "studio-mac.relay.example.test" }));
+      await fireEvent.press(screen.getByRole("button", { name: "Pair" }));
+      await acceptAs(rig, "Desk");
+      await waitFor(() => expect(mockRouter.replace).toHaveBeenCalledWith("/"));
+      expect(alert).not.toHaveBeenCalled();
+      expect(toastStore.getState().toast?.text).toBe("Paired with Desk");
+    });
   });
 
   it("a 5th Mac is refused in so many words, before any network call", async () => {
