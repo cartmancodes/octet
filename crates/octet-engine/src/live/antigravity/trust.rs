@@ -103,10 +103,19 @@ impl TrustedAtStart {
 
 /// The folders above `cwd` whose `.agents` configuration Antigravity may
 /// load too, nearest first: each parent up to the repository's top (the
-/// nearest folder, `cwd` included, holding a `.git` file or folder), or up to
-/// the filesystem root when there is no repository. Resolved, links followed;
-/// none when `cwd` cannot be resolved (Antigravity cannot start there).
+/// nearest folder, `cwd` included, holding a `.git` entry of any kind, so a
+/// submodule's or linked worktree's top is its own top), or up to the
+/// filesystem root when there is no repository. Outside a repository, a
+/// start inside the home folder stops below it: the home folder's own
+/// `.agents` is the user's, not a workspace's (a start in the home folder
+/// itself still walks to the root). Resolved, links followed; none when `cwd`
+/// cannot be resolved (Antigravity cannot start there).
 fn above(cwd: &Path) -> Vec<PathBuf> {
+    above_in(cwd, crate::live::home_dir().as_deref())
+}
+
+/// [`above`] with `home` as the user's home folder.
+fn above_in(cwd: &Path, home: Option<&Path>) -> Vec<PathBuf> {
     let Ok(start) = cwd.canonicalize() else {
         return Vec::new();
     };
@@ -118,8 +127,13 @@ fn above(cwd: &Path) -> Vec<PathBuf> {
     for folder in start.ancestors().skip(1) {
         folders.push(folder.to_path_buf());
         if is_top(folder) {
-            break;
+            return folders;
         }
+    }
+    // No repository: a start below the home folder stops short of it.
+    let home = home.map(|home| home.canonicalize().unwrap_or_else(|_| home.to_path_buf()));
+    if let Some(home) = home.filter(|home| start != *home && start.starts_with(home)) {
+        folders.retain(|folder| folder.starts_with(&home) && *folder != home);
     }
     folders
 }
@@ -686,6 +700,58 @@ mod tests {
         std::fs::write(repo.join("sub/.git"), "gitdir: elsewhere\n").unwrap();
         put(&repo, ".agents/hooks.json", "{}");
         assert_eq!(check(&config(&cwd, false), &data), Ok(None));
+    }
+
+    #[test]
+    fn outside_a_repository_the_walk_stops_below_the_home_folder() {
+        let root = TempDir::new("octet-agy-trust-home");
+        let home = root.path().join("home");
+        let start = home.join("a/b");
+        std::fs::create_dir_all(&start).unwrap();
+        let resolved = |path: &Path| path.canonicalize().unwrap();
+        // Inside the home folder: up to, not including, the home folder.
+        assert_eq!(above_in(&start, Some(&home)), [resolved(&home.join("a"))]);
+        assert_eq!(above_in(&home.join("a"), Some(&home)), Vec::<PathBuf>::new());
+        // The same, with the home folder named through a link.
+        let link = root.path().join("home-link");
+        symlink(&home, &link).unwrap();
+        assert_eq!(above_in(&start, Some(&link)), [resolved(&home.join("a"))]);
+        // Starting in the home folder itself: every folder above, to `/`.
+        let from_home = above_in(&home, Some(&home));
+        assert_eq!(from_home.first(), Some(&resolved(root.path())));
+        assert_eq!(from_home.last().map(PathBuf::as_path), Some(Path::new("/")));
+        // Outside the home folder: to `/`.
+        let elsewhere = root.path().join("elsewhere/x");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let walked = above_in(&elsewhere, Some(&home));
+        assert_eq!(walked.first(), Some(&resolved(&root.path().join("elsewhere"))));
+        assert_eq!(walked.last().map(PathBuf::as_path), Some(Path::new("/")));
+        // No home folder known: to `/`.
+        assert_eq!(
+            above_in(&start, None).last().map(PathBuf::as_path),
+            Some(Path::new("/"))
+        );
+    }
+
+    #[test]
+    fn inside_a_repository_the_home_folder_changes_nothing() {
+        let root = TempDir::new("octet-agy-trust-home-repo");
+        let home = root.path().join("home");
+        let resolved = |path: &Path| path.canonicalize().unwrap();
+        // A repository inside the home folder: up to its top.
+        std::fs::create_dir_all(home.join("repo/.git")).unwrap();
+        std::fs::create_dir_all(home.join("repo/sub")).unwrap();
+        assert_eq!(
+            above_in(&home.join("repo/sub"), Some(&home)),
+            [resolved(&home.join("repo"))]
+        );
+        // The home folder is itself a repository's top: it is looked at.
+        std::fs::create_dir_all(home.join(".git")).unwrap();
+        std::fs::create_dir_all(home.join("notes/day")).unwrap();
+        assert_eq!(
+            above_in(&home.join("notes/day"), Some(&home)),
+            [resolved(&home.join("notes")), resolved(&home)]
+        );
     }
 
     #[test]
