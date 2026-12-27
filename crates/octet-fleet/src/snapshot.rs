@@ -165,7 +165,8 @@ where
 /// step that can write `.git/config` or `.git/info/attributes` must not get
 /// a command run by Octet's own git; drivers from the global and system
 /// config keep working. A listing that cannot be read, or a driver name `-c`
-/// cannot spell (one with `=` or a line break), is an error.
+/// cannot spell byte for byte (one that is not UTF-8, or holds `=`, a line
+/// break or NUL), is an error.
 async fn repo_filter_overrides(dir: &Path) -> Result<Vec<String>, SnapshotError> {
     let args = ["config", "--list", "--show-scope", "-z"];
     let mut cmd = Command::new("git");
@@ -195,19 +196,28 @@ async fn repo_filter_overrides(dir: &Path) -> Result<Vec<String>, SnapshotError>
             continue;
         }
         let key = entry.split(|&b| b == b'\n').next().unwrap_or_default();
-        let key = String::from_utf8_lossy(key);
-        let Some(rest) = key.strip_prefix("filter.") else {
+        let Some(rest) = key.strip_prefix(b"filter.") else {
             continue;
         };
-        if let Some((name, _variable)) = rest.rsplit_once('.') {
-            names.insert(name.to_owned());
+        let Some(dot) = rest.iter().rposition(|&b| b == b'.') else {
+            continue;
+        };
+        let name = &rest[..dot];
+        // The override must name the driver byte for byte: a name that is
+        // not UTF-8, or that `-c NAME=VALUE` cannot carry, is refused.
+        match std::str::from_utf8(name) {
+            Ok(name) if !name.contains(['=', '\n', '\r', '\0']) => {
+                names.insert(name.to_owned());
+            }
+            _ => {
+                return Err(SnapshotError::UnswitchableFilter(
+                    String::from_utf8_lossy(name).into_owned(),
+                ));
+            }
         }
     }
     let mut overrides = Vec::new();
     for name in names {
-        if name.contains(['=', '\n', '\r']) {
-            return Err(SnapshotError::UnswitchableFilter(name));
-        }
         for setting in ["clean=", "smudge=", "process=", "required=false"] {
             overrides.push("-c".to_owned());
             overrides.push(format!("filter.{name}.{setting}"));

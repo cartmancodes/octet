@@ -573,8 +573,9 @@ Each snapshot is kept alive by a ref, `refs/octet-fleet/<run>/<seq>`.
 > defined in the repository's own config (the `local` and `worktree` scopes, and the files they
 > include): `-c filter.<name>.clean= -c filter.<name>.smudge= -c filter.<name>.process=
 > -c filter.<name>.required=false`. Drivers from your global and system config keep working
-> (Git LFS, say). A driver whose name holds `=` cannot be switched off that way, and a
-> repository that defines one is refused; so is one whose config cannot be listed.
+> (Git LFS, say). A driver whose name holds `=` or is not valid UTF-8 cannot be named exactly
+> that way, so a repository that defines one is refused; so is one whose config cannot be
+> listed.
 
 > **sparse checkouts are refused** at validation (`core.sparseCheckout` set, or any index entry
 > with `skip-worktree`): clearing the flag would record the absent files as deleted, and keeping

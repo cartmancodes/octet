@@ -982,33 +982,56 @@ fn the_repositorys_own_filter_drivers_never_run_in_a_snapshot() {
     assert!(marker("global").exists(), "the global filter did not run");
 }
 
-/// A filter driver whose name `-c` cannot spell (it holds `=`) cannot be
-/// switched off, so the snapshot fails instead of running it.
+/// A filter driver whose name `-c` cannot spell exactly (it holds `=`, or
+/// is not UTF-8) cannot be switched off, so the snapshot fails instead of
+/// running it. Each driver is live: a plain `git add -A` runs it.
 #[test]
 fn a_filter_driver_that_cannot_be_switched_off_fails_the_snapshot() {
-    let bench = Bench::new("octet-fleet-repo-filter-name");
-    let marker = bench.side("equals-ran");
-    git(
-        &bench.work,
-        &["config", "filter.a=b.clean", &touching_filter(&marker)],
-    );
-    std::fs::write(
-        bench.work.join(".git").join("info").join("attributes"),
-        "* filter=a=b\n",
-    )
-    .unwrap();
-    std::fs::write(bench.work.join("new.txt"), "untracked\n").unwrap();
-    let workflow = bench.workflow(&small(&["test -f feature.txt"], 1));
-    bench.script(&small_turns());
-    let ended = bench.run(&workflow, &[]).finish();
-    assert_ne!(ended.code, Some(0), "{}", ended.stderr);
-    assert!(
-        ended.stderr.contains("cannot be switched off"),
-        "{}",
-        ended.stderr
-    );
-    assert!(!marker.exists(), "the filter ran");
-    assert!(bench.played().is_empty());
+    for (case, name) in [
+        ("equals", &b"a=b"[..]),
+        ("not-utf8", &b"\xff"[..]),
+        ("not-utf8-inside", &b"x\xffy"[..]),
+    ] {
+        let bench = Bench::new("octet-fleet-repo-filter-name");
+        let marker = bench.side(&format!("{case}-ran"));
+        // Written as bytes: `git config` and `git()` take UTF-8 only.
+        let config = bench.work.join(".git").join("config");
+        let mut bytes = std::fs::read(&config).unwrap();
+        bytes.extend_from_slice(b"[filter \"");
+        bytes.extend_from_slice(name);
+        bytes.extend_from_slice(
+            format!("\"]\n\tclean = \"{}\"\n", touching_filter(&marker)).as_bytes(),
+        );
+        std::fs::write(&config, bytes).unwrap();
+        let mut attributes = b"* filter=".to_vec();
+        attributes.extend_from_slice(name);
+        attributes.push(b'\n');
+        std::fs::write(
+            bench.work.join(".git").join("info").join("attributes"),
+            attributes,
+        )
+        .unwrap();
+        std::fs::write(bench.work.join("new.txt"), "untracked\n").unwrap();
+        let probe = bench.side("probe.index");
+        crate::common::git_with(
+            &bench.work,
+            &["add", "-A"],
+            &[("GIT_INDEX_FILE", probe.as_os_str())],
+        );
+        assert!(marker.exists(), "{case}: the filter is not live");
+        std::fs::remove_file(&marker).unwrap();
+        let workflow = bench.workflow(&small(&["test -f feature.txt"], 1));
+        bench.script(&small_turns());
+        let ended = bench.run(&workflow, &[]).finish();
+        assert_ne!(ended.code, Some(0), "{case}: {}", ended.stderr);
+        assert!(
+            ended.stderr.contains("cannot be switched off"),
+            "{case}: {}",
+            ended.stderr
+        );
+        assert!(!marker.exists(), "{case}: the filter ran");
+        assert!(bench.played().is_empty(), "{case}");
+    }
 }
 
 // ---- other agents' text in a prompt --------------------------------------
