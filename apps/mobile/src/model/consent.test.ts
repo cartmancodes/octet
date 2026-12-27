@@ -50,8 +50,14 @@ describe("text a person consents to", () => {
     [0xfe00, 0xfe0f], [0xfeff, 0xfeff], [0xffa0, 0xffa0], [0xfff0, 0xfff8], [0x1bca0, 0x1bca3],
     [0x1d173, 0x1d17a], [0xe0000, 0xe0fff],
   ];
+  // The format characters (Cf) that are not default-ignorable, added to the list (coordinator,
+  // 2026-12-28): some draw as nothing, as the interlinear annotation marks do.
+  const FORMAT_CF: readonly (readonly [number, number])[] = [
+    [0x0600, 0x0605], [0x06dd, 0x06dd], [0x070f, 0x070f], [0x0890, 0x0891], [0x08e2, 0x08e2],
+    [0xfff9, 0xfffb], [0x110bd, 0x110bd], [0x110cd, 0x110cd], [0x13430, 0x1343f],
+  ];
   const LISTED: readonly (readonly [number, number])[] = [
-    [0x0000, 0x0009], [0x000b, 0x001f], [0x007f, 0x009f], [0x2028, 0x2029], ...IGNORABLE,
+    [0x0000, 0x0009], [0x000b, 0x001f], [0x007f, 0x009f], [0x2028, 0x2029], ...IGNORABLE, ...FORMAT_CF,
   ];
   const every = (ranges: readonly (readonly [number, number])[]): number[] =>
     ranges.flatMap(([from, to]) => Array.from({ length: to - from + 1 }, (_, i) => from + i));
@@ -77,6 +83,12 @@ describe("text a person consents to", () => {
       expect([cp.toString(16), got.text]).toEqual([cp.toString(16), `a${String.fromCodePoint(cp)}b`]);
       expect(got.altered()).toBe(false);
     }
+  });
+
+  it("does not hide an interlinear annotation mark inside a name", () => {
+    const got = shown("/tmp/cl\ufff9aude");
+    expect(got.text).toBe("/tmp/cl\\u{fff9}aude");
+    expect(got.altered()).toBe(true);
   });
 
   it("does not hide a variation selector inside a name (the desk review's case)", () => {

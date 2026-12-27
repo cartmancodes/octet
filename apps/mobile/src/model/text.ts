@@ -179,12 +179,19 @@ export function field(raw: unknown, limit: number): string {
  * letter mark, the Hangul fillers, the Khmer inherent vowels, the Mongolian selectors, the zero-width
  * characters and joiners, bidi marks, overrides and isolates, the word joiner and invisible
  * operators, the variation selectors, the byte order mark, the shorthand and musical format
- * controls, and the tag and supplementary variation characters). Controls, the line and paragraph
- * separators and lone surrogates are named in `isHidden`. */
+ * controls, and the tag and supplementary variation characters), and the format characters that
+ * are not default-ignorable, as some draw as nothing (the Arabic, Syriac and Kaithi number and
+ * abbreviation marks, the interlinear annotation marks U+FFF9-FFFB, the Egyptian format controls).
+ * Controls, the line and paragraph separators and lone surrogates are named in `isHidden`. */
 const FORMAT: readonly (readonly [number, number])[] = [
   [0x00ad, 0x00ad],
   [0x034f, 0x034f],
+  [0x0600, 0x0605],
   [0x061c, 0x061c],
+  [0x06dd, 0x06dd],
+  [0x070f, 0x070f],
+  [0x0890, 0x0891],
+  [0x08e2, 0x08e2],
   [0x115f, 0x1160],
   [0x17b4, 0x17b5],
   [0x180b, 0x180f],
@@ -195,7 +202,10 @@ const FORMAT: readonly (readonly [number, number])[] = [
   [0xfe00, 0xfe0f],
   [0xfeff, 0xfeff],
   [0xffa0, 0xffa0],
-  [0xfff0, 0xfff8],
+  [0xfff0, 0xfffb],
+  [0x110bd, 0x110bd],
+  [0x110cd, 0x110cd],
+  [0x13430, 0x1343f],
   [0x1bca0, 0x1bca3],
   [0x1d173, 0x1d17a],
   [0xe0000, 0xe0fff],
