@@ -30,9 +30,13 @@
 //!   `commit` take `-c maintenance.auto=false -c gc.auto=0`, so whatever the repository's config
 //!   asks, a commit starts no automatic maintenance or gc, which would run programs and hooks of
 //!   its own and, detached, outlive the call. Hooks in `.git/hooks` still run on a commit, as at
-//!   the desk (a file edit alone cannot make one executable). Not covered: a submodule's own
-//!   config, whose filters `status`, numstat and `add` still run inside a submodule with
-//!   changed files.
+//!   the desk (a file edit alone cannot make one executable). A submodule has a config of its
+//!   own (`.git/modules/<name>/config`, or wherever its `.git` file points), which is just as
+//!   writable, so git never runs inside a submodule for the phone: every read call takes
+//!   `--ignore-submodules=dirty` (diffs also `--submodule=short`), so a submodule whose HEAD
+//!   moved is still listed and one with changes only inside it is not; and a commit is refused,
+//!   before anything is staged, when the index holds a submodule in the workspace (a gitlink,
+//!   from `ls-files --stage`, which reads only the index), since `add` would look inside it.
 //! - **Time.** A call runs in a process group of its own, which is killed when the call takes
 //!   over 10 seconds, or when the call is dropped before git ended, so no hook outlives it. At
 //!   most two calls run at once; a third is refused as busy.
@@ -136,6 +140,16 @@ pub(crate) const REPO_CONFIG_REFUSED: &str =
 /// The refusal of a commit when the repository's own git config names a program git would run.
 pub(crate) const COMMIT_AT_THE_DESK: &str = "This repository's own git config names a program \
      git would run (a filter, hooks or a signing program); commit at the desk";
+/// The refusal of a commit in a workspace whose index holds a submodule.
+pub(crate) const SUBMODULES_AT_THE_DESK: &str =
+    "This workspace has submodules, whose own git config git would read; commit at the desk";
+/// The refusal of a commit when the index cannot be listed to look for submodules.
+const SUBMODULES_UNCHECKED: &str =
+    "Couldn't check this workspace for submodules; commit at the desk";
+/// What every read call takes so that git never runs inside a submodule's working tree (where
+/// the submodule's own config would name its programs): a submodule whose HEAD moved is still
+/// listed, one with only changes inside it is not.
+const NO_SUBMODULE_WORK: &str = "--ignore-submodules=dirty";
 /// The most bytes read of the config listing.
 const CONFIG_OUTPUT: usize = 1024 * 1024;
 /// Settings that name a program a commit would run, besides a filter driver and a `hook.*` key
@@ -445,6 +459,7 @@ impl Git {
             "--branch",
             "-z",
             "--untracked-files=all",
+            NO_SUBMODULE_WORK,
             "--",
             HERE,
         ];
@@ -548,6 +563,7 @@ impl Git {
             "--no-relative",
             "--no-ext-diff",
             "--no-textconv",
+            NO_SUBMODULE_WORK,
             "-z",
             base,
             "--",
@@ -589,7 +605,14 @@ impl Git {
             // A literal pathspec: a name such as `*` or `:(glob)x` is only itself. A rename is
             // diffed over both its names, so it shows as one.
             let literal = |raw: &[u8]| OsString::from_vec([&b":(literal)"[..], raw].concat());
-            args.extend(["-M", target.base.as_str(), "--"].map(OsString::from));
+            let base = target.base.as_str();
+            let submodule = [NO_SUBMODULE_WORK, "--submodule=short"];
+            args.extend(
+                submodule
+                    .into_iter()
+                    .chain(["-M", base, "--"])
+                    .map(OsString::from),
+            );
             args.push(literal(&target.file.raw));
             if let Some(orig) = &target.file.orig {
                 args.push(literal(orig));
@@ -667,6 +690,9 @@ impl Git {
         };
         if keys.iter().any(names_program) {
             return Err(refusal(Code::NotAllowed, COMMIT_AT_THE_DESK));
+        }
+        if self.holds_a_submodule(ws).await? {
+            return Err(refusal(Code::NotAllowed, SUBMODULES_AT_THE_DESK));
         }
         if self.under_way(ws).await? {
             // Not something to wait out: the merge needs the desk.
@@ -768,6 +794,26 @@ impl Git {
             return Err(not_a_repository());
         }
         Ok(PathBuf::from(OsStr::from_bytes(&out)))
+    }
+
+    /// Whether the index holds a submodule (a gitlink, mode 160000) in `ws`: `add` would run git
+    /// inside it, under the submodule's own config. Reads the index only; refused with git's own
+    /// words when git fails (a corrupt index, say), and when the listing is too long to read
+    /// whole.
+    async fn holds_a_submodule(&self, ws: &Path) -> Result<bool, Refusal> {
+        let args = [READ_ONLY, "ls-files", "--stage", "-z", "--", HERE];
+        let ran = self
+            .run(ws, &args, None, Keep::Head(self.list_limit))
+            .await?;
+        if ran.clipped {
+            return Err(refusal(Code::Unavailable, SUBMODULES_UNCHECKED));
+        }
+        if !ran.status.success() {
+            return Err((Code::Unavailable, words(&ran)));
+        }
+        Ok(records(&ran.stdout)
+            .iter()
+            .any(|record| record.starts_with(b"160000 ")))
     }
 
     /// Whether a merge, rebase, cherry-pick or revert is under way in `ws`'s repository: a
@@ -1948,6 +1994,128 @@ mod tests {
         assert_eq!(
             marks_after_a_moment(marks.path()).await,
             Vec::<String>::new()
+        );
+    }
+
+    /// Adds a repository of one commit as the submodule `at` of the repository at `top`, and
+    /// commits it there; the submodule's own repository is the one given back.
+    fn with_submodule(top: &Path, at: &str) -> TempDir {
+        let sub = committed("octet-git-submodule");
+        let from = sub.path().to_str().expect("a UTF-8 temp path");
+        let add = [
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            from,
+            at,
+        ];
+        git_in(top, &add);
+        git_in(top, &["commit", "-q", "-m", "Submodule"]);
+        sub
+    }
+
+    /// Changes `path` to `text` of the same length, dated long ago: git can tell it changed only
+    /// by reading it, and so runs its clean filter.
+    fn changed_in_place(path: &Path, text: &str) {
+        std::fs::write(path, text).expect("write");
+        let file = std::fs::File::options()
+            .write(true)
+            .open(path)
+            .expect("open");
+        let long_ago = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        file.set_modified(long_ago).expect("mtime");
+    }
+
+    #[tokio::test]
+    async fn reads_never_run_git_inside_a_submodule() {
+        let git = isolated(Git::new());
+        let dir = committed("octet-git-with-submodule");
+        let ws = dir.path();
+        let _sub = with_submodule(ws, "sub");
+        let (bin, marks) = (
+            TempDir::new("octet-git-submodule-bin"),
+            TempDir::new("octet-git-submodule-marks"),
+        );
+        let inside = ws.join("sub");
+        // The submodule's HEAD moves, at the desk, before any filter is planted.
+        std::fs::write(inside.join("more.txt"), "more\n").expect("write");
+        git_in(&inside, &["add", "-A"]);
+        git_in(&inside, &["commit", "-q", "-m", "Moved"]);
+        // A filter in the submodule's own config, named by its attributes, and a file in it
+        // that git can see changed only by reading it; and the repository asking for
+        // submodule diffs in full.
+        let program = filter_marker(bin.path(), marks.path(), "submodule");
+        git_in(&inside, &["config", "filter.sub.clean", &program]);
+        std::fs::write(inside.join(".gitattributes"), "* filter=sub\n").expect("attributes");
+        changed_in_place(&inside.join("tracked.txt"), "eno\ntwo\n");
+        git_in(ws, &["config", "diff.submodule", "diff"]);
+        std::fs::write(ws.join("tracked.txt"), "one\ntwo\nthree\n").expect("write");
+        let read = async || {
+            let changes = git.changes(ws).await.expect("changes");
+            let listed = paths(&changes).iter().map(|p| (*p).to_owned()).collect();
+            let target = changes
+                .listing
+                .target("sub")
+                .expect("the moved submodule is listed");
+            let diff = git.diff(&target).await.expect("diff");
+            (listed, diff.text)
+        };
+        let (mut listed, text): (Vec<String>, String) = read().await;
+        assert_eq!(marks_left(marks.path()), Vec::<String>::new());
+        listed.sort_unstable();
+        assert_eq!(listed, ["sub", "tracked.txt"]);
+        assert!(text.contains("Subproject commit"), "{text}");
+
+        // The submodule's gitfile pointed at another repository, whose own config names a
+        // filter.
+        let other = committed("octet-git-other");
+        let elsewhere = filter_marker(bin.path(), marks.path(), "elsewhere");
+        git_in(other.path(), &["config", "filter.sub.clean", &elsewhere]);
+        let gitdir = format!("gitdir: {}\n", other.path().join(".git").display());
+        std::fs::write(inside.join(".git"), gitdir).expect("gitfile");
+        changed_in_place(&inside.join("tracked.txt"), "ene\ntwo\n");
+        let (listed, _) = read().await;
+        assert!(listed.contains(&"sub".to_owned()), "{listed:?}");
+        assert_eq!(marks_left(marks.path()), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_commit_is_refused_when_the_workspace_holds_a_submodule() {
+        let git = isolated(Git::new());
+        // A submodule in the workspace: refused before anything is staged.
+        let dir = committed("octet-git-commit-submodule");
+        let ws = dir.path();
+        let _sub = with_submodule(ws, "sub");
+        std::fs::write(ws.join("tracked.txt"), "one\ntwo\nthree\n").expect("write");
+        let (_clear, turn) = watch::channel(true);
+        assert_eq!(
+            git.commit(ws, "Refused", &turn).await,
+            Commit {
+                result: Err((Code::NotAllowed, SUBMODULES_AT_THE_DESK.to_owned())),
+                added: false,
+            }
+        );
+        assert_eq!(git_in(ws, &["diff", "--cached", "--name-only"]), "");
+        // In a workspace below the top, a submodule inside it refuses the commit, and one
+        // outside it does not.
+        let dir = committed("octet-git-commit-below");
+        let top = dir.path();
+        std::fs::create_dir_all(top.join("ws")).expect("ws");
+        std::fs::write(top.join("ws/a.txt"), "a\n").expect("write");
+        git_in(top, &["add", "-A"]);
+        git_in(top, &["commit", "-q", "-m", "Workspace"]);
+        let _outside = with_submodule(top, "outside");
+        std::fs::write(top.join("ws/a.txt"), "a\nb\n").expect("write");
+        commit(&git, &top.join("ws"), "Mine")
+            .await
+            .expect("committed");
+        let _inside = with_submodule(top, "ws/inside");
+        std::fs::write(top.join("ws/a.txt"), "a\nb\nc\n").expect("write");
+        assert_eq!(
+            commit(&git, &top.join("ws"), "Refused").await,
+            Err((Code::NotAllowed, SUBMODULES_AT_THE_DESK.to_owned()))
         );
     }
 

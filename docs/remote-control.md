@@ -832,8 +832,12 @@ It then creates no socket and no file, and the hub and the phone never see it.
   `gpg.x509.program`, `gpg.ssh.defaultKeyCommand`) or a program a gc runs
   (`gc.recentObjectsHook`). A phone's commit never starts git's automatic
   maintenance or gc, whatever the repository's config says; hooks in
-  `.git/hooks` still run on a commit, as at the desk. Not covered yet: a filter in a submodule's own config still
-  runs when the submodule has changed files.
+  `.git/hooks` still run on a commit, as at the desk. A submodule's own config
+  is just as writable, so the phone never makes git work inside a submodule:
+  the Changes list and diffs show a submodule whose commit moved (as `Subproject
+  commit` lines) but not changes made only inside it, and a commit from the
+  phone is refused, with `commit at the desk`, when the workspace holds a
+  submodule.
 - The phone can't run any other slash command, `!` shell commands or `/goal`,
   edit files outside a session, push or open a pull request, or see sessions
   started with `--no-remote`.
