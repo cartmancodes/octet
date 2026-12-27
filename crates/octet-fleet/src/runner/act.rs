@@ -845,7 +845,7 @@ fn write_new(root: &Path, path: &Path, contents: &[u8]) -> Result<(), String> {
     use std::os::unix::fs::OpenOptionsExt as _;
     let cannot =
         |error: &dyn std::fmt::Display| format!("cannot write {}: {error}", path.display());
-    let (Some(parent), Some(_)) = (path.parent(), path.file_name()) else {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(cannot(&"it names no file"));
     };
     let root = std::fs::canonicalize(root).map_err(|error| cannot(&error))?;
@@ -857,9 +857,11 @@ fn write_new(root: &Path, path: &Path, contents: &[u8]) -> Result<(), String> {
             root.display()
         )));
     }
-    match std::fs::symlink_metadata(path) {
+    // The checked folder itself, not `path` resolved again.
+    let path = folder.join(name);
+    match std::fs::symlink_metadata(&path) {
         Ok(meta) if meta.is_dir() => return Err(cannot(&"a folder is there")),
-        Ok(_) => std::fs::remove_file(path).map_err(|error| cannot(&error))?,
+        Ok(_) => std::fs::remove_file(&path).map_err(|error| cannot(&error))?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(cannot(&error)),
     }
@@ -867,7 +869,7 @@ fn write_new(root: &Path, path: &Path, contents: &[u8]) -> Result<(), String> {
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(path)
+        .open(&path)
         .map_err(|error| cannot(&error))?;
     file.write_all(contents).map_err(|error| cannot(&error))
 }
