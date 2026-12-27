@@ -502,14 +502,22 @@ since), removes untracked files that are not in that snapshot (ignored files are
 the index unstaged. Octet never runs it for you. `stop` is refused (exit 3) while a verified
 process of the run is alive or an unverified one has not been released.
 
-Apart from that refusal, `stop` stops the run even when its `run.json` is damaged or was edited,
-but it trusts the record only as far as the run's binding record vouches for it. When the binding
-record is missing (a run an older Octet started), differs, or cannot be read, the run is still
-stopped and its claims on work trees released (found from the ownership records that list the
-run; one whose work tree another run holds is left, and dropped when a run next starts or resumes
-there), but no git runs in the work tree the record names, the tree is not snapshotted, and no
-discard command is printed: one line says that the record could not be checked, so Octet suggests
-no command built from it.
+Apart from that refusal, `stop` stops the run even when its `run.json` was edited, but it trusts the
+record only as far as the run's binding record vouches for it. When the binding record is missing (a
+run an older Octet started), differs, or cannot be read, the run is still stopped and its claims on
+work trees released (found from the ownership records that list the run; one whose work tree another
+run holds is left, and dropped when a run next starts or resumes there), but no git runs in the work
+tree the record names, the tree is not snapshotted, and no discard command is printed: one line says
+that the record could not be checked, so Octet suggests no command built from it.
+
+A run whose `run.json` no longer parses as JSON (cut short, or a slip in a hand edit) cannot be
+stopped: `stop` needs the record's workflow to read the run's log and find the run's processes, so
+it fails with the parse error. If the run holds a claim on the work tree, the claim stays, and
+every run that later starts or resumes in that work tree fails with the same error. To clear such
+a run, check that no process of it is alive (they carry `OCTET_FLEET_ATTEMPT=<run-id>/<attempt>`
+in their environment; see [the process rules](#process-ownership) for the ones `ps` does not
+show it on), then remove the run's folder, `<data_dir>/fleet/<run-id>/`, by hand. A run whose
+folder is gone no longer holds the work tree once no process it recorded is alive.
 
 ## Failures and retries
 

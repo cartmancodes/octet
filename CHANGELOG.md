@@ -915,7 +915,8 @@ Claude Code and Codex CLIs.
   run holds is dropped when a run next starts or resumes there), runs no
   git in the work tree the record names and prints no discard command. As
   before, `stop` is refused while a process of the run is alive or has not
-  been released.
+  been released. A `run.json` that does not parse as JSON still fails
+  `stop`; the fleet guide says how to clear such a run by hand.
 - Fleet's snapshots switch off the filter drivers that the repository's own
   git config defines (local, worktree, included), naming each by the exact
   bytes git lists, so a name that is not UTF-8 is switched off too. A
