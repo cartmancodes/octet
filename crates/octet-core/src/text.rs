@@ -62,12 +62,33 @@ fn default_ignorable(c: char) -> bool {
     )
 }
 
+/// A format character (Cf) that is not default-ignorable: the Arabic and Syriac number and
+/// abbreviation marks, the interlinear annotation marks, the Kaithi number signs and the Egyptian
+/// hieroglyph format controls. Some draw as nothing; the rest cost nothing escaped.
+fn other_format(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x0600..=0x0605
+            | 0x06DD
+            | 0x070F
+            | 0x0890..=0x0891
+            | 0x08E2
+            | 0xFFF9..=0xFFFB
+            | 0x110BD
+            | 0x110CD
+            | 0x13430..=0x1343F
+    )
+}
+
 /// A character text a person consents to never shows as itself: a control character (Cc: C0,
-/// DEL, C1), a line or paragraph separator, or a default-ignorable character. The phone's
-/// consent rule escapes the same set.
+/// DEL, C1), a line or paragraph separator, a default-ignorable character, or any other format
+/// character (Cf). The phone's consent rule escapes the same set.
 #[must_use]
 pub fn hidden(c: char) -> bool {
-    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') || default_ignorable(c)
+    c.is_control()
+        || matches!(c, '\u{2028}' | '\u{2029}')
+        || default_ignorable(c)
+        || other_format(c)
 }
 
 /// `c` as text that shows it: itself, or for a [`hidden`] character its escaped token, lower-case
@@ -314,6 +335,16 @@ mod tests {
         (0x1BCA0, 0x1BCA3),
         (0x1D173, 0x1D17A),
         (0xE0000, 0xE0FFF),
+        // The remaining format characters (Cf): some draw as nothing, the rest cost nothing escaped.
+        (0x0600, 0x0605),
+        (0x06DD, 0x06DD),
+        (0x070F, 0x070F),
+        (0x0890, 0x0891),
+        (0x08E2, 0x08E2),
+        (0xFFF9, 0xFFFB),
+        (0x110BD, 0x110BD),
+        (0x110CD, 0x110CD),
+        (0x13430, 0x1343F),
     ];
 
     #[test]
@@ -341,6 +372,8 @@ mod tests {
         // The draw-as-nothing cases the review found: a variation selector, a Hangul filler.
         assert_eq!(visible("/tmp/cl\u{fe0f}aude"), "/tmp/cl\\u{fe0f}aude");
         assert_eq!(visible("a\u{3164}b\u{115f}c"), "a\\u{3164}b\\u{115f}c");
+        // An interlinear annotation mark, a format character that draws as nothing.
+        assert_eq!(visible("/tmp/cl\u{fff9}aude"), "/tmp/cl\\u{fff9}aude");
     }
 
     #[test]

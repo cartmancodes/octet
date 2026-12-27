@@ -282,7 +282,7 @@ Trust this workflow and run it? [y/N]
 
 Each value is shown whole and as it is: a control character, U+2028/U+2029 or a Unicode
 default-ignorable character (a bidirectional override, a zero-width character, a variation
-selector, a tag character and the like) is shown escaped (`\u{202e}`), a line break in a
+selector, a tag character and the like) or any other format character (such as U+FFF9) is shown escaped (`\u{202e}`), a line break in a
 binary path too, and every
 line of a multi-line test command on a line of its own, so the prompt cannot show something other
 than what would run.
