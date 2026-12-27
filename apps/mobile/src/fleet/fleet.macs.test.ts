@@ -260,6 +260,8 @@ describe("unpair_one_mac", () => {
     r.next.key = "ee".repeat(32);
     const pending = r.fleet.pair(linkTo("studio"), "iPhone");
     const unpaired = r.fleet.unpair("m00000001");
+    // A Mac paired again first closes its own link; the pairing socket comes once that is over.
+    await settle(30);
     accept(r, "studio");
     expect(await pending).toEqual({ ok: true, macName: expect.any(String) });
     await unpaired;

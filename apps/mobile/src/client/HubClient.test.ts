@@ -3,7 +3,7 @@ import { KEY, deliverBatch, delivered, event, eventSeqs, ready, rig } from "../t
 import { FakeClock, Sockets, TEST_RELAY, channelOf, identityOf } from "../testing/fakes";
 import { utf8Length } from "../util/utf8";
 import { MAX_FRAME_BYTES } from "./frames";
-import { HubClient, type BatchItem } from "./HubClient";
+import { CLOSE_WAIT_MS, HubClient, type BatchItem } from "./HubClient";
 
 // The connection: hello to ready, pairing, reconnecting and unpairing, hostile input, batching, and
 // a background connection. Requests, subscriptions and the keepalive have files of their own.
@@ -37,6 +37,39 @@ describe("connecting", () => {
     const [hello] = r.sockets.last.commands();
     expect(Object.keys(hello ?? {}).sort()).toEqual(["req", "type", "v"]);
     expect(r.sockets.last.sent[0]).not.toContain("token");
+  });
+
+  it("stopClosed stops, and resolves once the socket's close is over, or at the bound, leaving no timer", async () => {
+    const r = rig();
+    r.client.start();
+    ready(r);
+    const socket = r.sockets.last;
+    socket.holdClose = true;
+    let over = false;
+    const closing = r.client.stopClosed().then(() => (over = true));
+    expect(socket.closed).toBe(true);
+    expect(r.client.state).toBe("offline");
+    await Promise.resolve();
+    expect(over).toBe(false);
+    socket.finishClose();
+    await closing;
+    expect(r.clock.pending).toBe(0);
+
+    // A close that is never over: the bound ends the wait.
+    r.client.start();
+    ready(r);
+    r.sockets.last.holdClose = true;
+    let late = false;
+    const waiting = r.client.stopClosed().then(() => (late = true));
+    r.clock.advance(CLOSE_WAIT_MS - 1);
+    await Promise.resolve();
+    expect(late).toBe(false);
+    r.clock.advance(1);
+    await waiting;
+    expect(r.clock.pending).toBe(0);
+
+    // With no socket at all it is over at once.
+    await r.client.stopClosed();
   });
 
   it("start is idempotent and does nothing without a key", () => {

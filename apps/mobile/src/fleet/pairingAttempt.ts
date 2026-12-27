@@ -13,6 +13,9 @@ export class PairingAttempt {
    * saves: the hub no longer knows its key, so its refusal says nothing of the pairing that
    * replaced it. */
   replaced: MacLink | null = null;
+  /** The Mac's own link, closed while this pairing is out (the hub refuses a pairing under the name
+   * of a phone connected to it): nothing starts it again until the pairing is over. */
+  holding: MacLink | null = null;
 
   constructor(
     /** The id it will keep its key under: an unpair of the same Mac meanwhile must not delete what

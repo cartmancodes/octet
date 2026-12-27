@@ -10,7 +10,9 @@ export type HubState = "connecting" | "authenticating" | "ready" | "offline" | "
  * channel (secureSocket.ts), opened once its handshake is done. Tests use a fake. */
 export interface Socket {
   send(text: string): void;
-  close(): void;
+  /** Closes it; nothing more is handed on. `done`, when given, is called once, when the transport
+   * says the close is over (at once for a socket that never dialled). */
+  close(done?: () => void): void;
   /** Sends the channel's own ping, which the hub answers with `onpong`; false when it cannot (the
    * last ping is still unanswered, or the channel failed): the link is dead. */
   ping(): boolean;
