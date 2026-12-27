@@ -13,11 +13,12 @@
 //! directory; and it runs without the `GIT_*` variables a hook may have
 //! exported, so the repository is the one named by the working directory.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
+use octet_proc::git::FilterRefusal;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
@@ -194,13 +195,14 @@ where
 
 /// The `-c` arguments that switch off every filter driver the repository at
 /// `dir` defines in its own config: the `local` and `worktree` scopes, and
-/// the files they include (which git lists under the including scope). A
-/// step that can write `.git/config` or `.git/info/attributes` must not get
-/// a command run by Octet's own git; drivers from the global and system
-/// config keep working. A listing that cannot be read, or a driver name `-c`
-/// cannot spell byte for byte (one that is not UTF-8, or holds `=`, a line
-/// break or NUL), is an error.
-async fn repo_filter_overrides(dir: &Path) -> Result<Vec<String>, SnapshotError> {
+/// the files they include (which git lists under the including scope), by
+/// [`octet_proc::git::repo_filter_overrides`], which the hub shares. A step
+/// that can write `.git/config` or `.git/info/attributes` must not get a
+/// command run by Octet's own git; drivers from the global and system config
+/// keep working. A listing that cannot be read whole, or a driver name `-c`
+/// cannot spell byte for byte (one that holds `=`, a line break or NUL), is
+/// an error; a name that is not UTF-8 is passed as the bytes git listed.
+async fn repo_filter_overrides(dir: &Path) -> Result<Vec<OsString>, SnapshotError> {
     let args = ["config", "--list", "--show-scope", "-z"];
     let mut cmd = Command::new("git");
     // In a group of its own, as every git here: a terminal's Ctrl+C is for
@@ -214,49 +216,22 @@ async fn repo_filter_overrides(dir: &Path) -> Result<Vec<String>, SnapshotError>
         cmd.env_remove(name);
     }
     let out = cmd.output().await?;
+    let failed = |stderr: String| SnapshotError::Git {
+        args: args.join(" "),
+        status: out.status.to_string(),
+        stderr,
+    };
     if !out.status.success() {
-        return Err(SnapshotError::Git {
-            args: args.join(" "),
-            status: out.status.to_string(),
-            stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
-        });
+        return Err(failed(
+            String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        ));
     }
-    // `-z`: each entry is `<scope> NUL <key> [LF <value>] NUL`.
-    let mut names = std::collections::BTreeSet::new();
-    let mut fields = out.stdout.split(|&b| b == 0);
-    while let (Some(scope), Some(entry)) = (fields.next(), fields.next()) {
-        if !matches!(scope, b"local" | b"worktree") {
-            continue;
+    octet_proc::git::repo_filter_overrides(&out.stdout).map_err(|refusal| match refusal {
+        FilterRefusal::NotWhole => failed("the config listing is not whole".to_owned()),
+        FilterRefusal::Unnameable(name) => {
+            SnapshotError::UnswitchableFilter(String::from_utf8_lossy(&name).into_owned())
         }
-        let key = entry.split(|&b| b == b'\n').next().unwrap_or_default();
-        let Some(rest) = key.strip_prefix(b"filter.") else {
-            continue;
-        };
-        let Some(dot) = rest.iter().rposition(|&b| b == b'.') else {
-            continue;
-        };
-        let name = &rest[..dot];
-        // The override must name the driver byte for byte: a name that is
-        // not UTF-8, or that `-c NAME=VALUE` cannot carry, is refused.
-        match std::str::from_utf8(name) {
-            Ok(name) if !name.contains(['=', '\n', '\r', '\0']) => {
-                names.insert(name.to_owned());
-            }
-            _ => {
-                return Err(SnapshotError::UnswitchableFilter(
-                    String::from_utf8_lossy(name).into_owned(),
-                ));
-            }
-        }
-    }
-    let mut overrides = Vec::new();
-    for name in names {
-        for setting in ["clean=", "smudge=", "process=", "required=false"] {
-            overrides.push("-c".to_owned());
-            overrides.push(format!("filter.{name}.{setting}"));
-        }
-    }
-    Ok(overrides)
+    })
 }
 
 /// A [`command`] in `dir` with the repository's own filter drivers switched
@@ -267,9 +242,8 @@ where
     S: AsRef<OsStr>,
 {
     let overrides = repo_filter_overrides(dir).await?;
-    let all: Vec<std::ffi::OsString> = overrides
+    let all: Vec<OsString> = overrides
         .into_iter()
-        .map(Into::into)
         .chain(args.into_iter().map(|arg| arg.as_ref().to_owned()))
         .collect();
     Ok(command(dir, all))

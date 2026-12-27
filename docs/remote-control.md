@@ -841,8 +841,9 @@ It then creates no socket and no file, and the hub and the phone never see it.
   (`.git/config`, its worktree config and the files they include) is something
   an agent can write, so it is not treated as yours: listing changes and reading
   a diff switch off, for that call, every filter driver it defines (they need
-  git 2.26 or later, for `git config --show-scope`; a config the hub can't read
-  refuses the call). Filter drivers in your global or system git config, such as
+  git 2.26 or later, for `git config --show-scope`; a config the hub can't read,
+  or one defining a driver whose name holds `=` or a line break, refuses the
+  call). Filter drivers in your global or system git config, such as
   git-lfs installed for you, still run. A commit from the phone is refused, with
   `commit at the desk`, when the repository's own config names a filter driver,
   hooks (a hooks folder, `core.hooksPath`, or any `hook.*` key), a signing

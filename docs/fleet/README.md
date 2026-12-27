@@ -613,9 +613,10 @@ Each snapshot is kept alive by a ref, `refs/octet-fleet/<run>/<seq>`.
 > defined in the repository's own config (the `local` and `worktree` scopes, and the files they
 > include): `-c filter.<name>.clean= -c filter.<name>.smudge= -c filter.<name>.process=
 > -c filter.<name>.required=false`. Drivers from your global and system config keep working
-> (Git LFS, say). A driver whose name holds `=` or is not valid UTF-8 cannot be named exactly
-> that way, so a repository that defines one is refused; so is one whose config cannot be
-> listed. The config is listed just before each git command, not at it: a process a step left
+> (Git LFS, say). Each driver is named by the exact bytes git lists, so a name that is not
+> valid UTF-8 is switched off too. A driver whose name holds `=` or a line break cannot be named
+> exactly that way, so a repository that defines one is refused; so is one whose config cannot
+> be listed. The octet hub switches drivers off for the phone's reads by the same rule. The config is listed just before each git command, not at it: a process a step left
 > running could add a driver between the listing and the command, and that one would run.
 
 > **sparse checkouts are refused** at validation (`core.sparseCheckout` set, or any index entry

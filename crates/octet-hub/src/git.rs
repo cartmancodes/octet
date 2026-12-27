@@ -20,9 +20,10 @@
 //!   include), so a filter driver defined there is not the user's: each read call (`changes`
 //!   and `diff`) first lists the config (`git config --list --show-scope -z`) and switches off
 //!   every filter driver defined at repository level, for that call, with `-c` (see
-//!   [`repo_filter_overrides`]); a config it cannot list, or a driver `-c` cannot name, refuses
-//!   the call. A filter driver of the user's global or system config (git-lfs installed for the
-//!   user, say) still runs. A commit is refused, before anything is staged, when the
+//!   [`repo_filter_overrides`], shared with fleet's snapshots); a config it cannot list, or a
+//!   driver `-c` cannot name (one holding `=`, a NUL or a line break), refuses the call. A
+//!   filter driver of the user's global or system config (git-lfs installed for the user, say)
+//!   still runs. A commit is refused, before anything is staged, when the
 //!   repository's own config names a filter driver, hooks (a hooks folder, `core.hooksPath`, or
 //!   any `hook.*` key, hooks defined in config), a signing program (`gpg.program`,
 //!   `gpg.<format>.program`, `gpg.ssh.defaultKeyCommand`) or a program a gc runs
@@ -50,6 +51,7 @@ use octet_core::remote::protocol::{
     ChangesInfo, Code, DiffInfo, FileChange, FileStatus, MAX_MESSAGE,
 };
 use octet_proc::GroupLeader;
+use octet_proc::git::{filter_program, repo_filter_overrides, repository_keys};
 use rustix::fs::OFlags;
 use std::{
     collections::HashMap,
@@ -169,64 +171,6 @@ const COMMIT_PROGRAMS: [&[u8]; 7] = [
 /// whatever the repository's config asks, so a commit starts no `gc`, `prune` or `repack` (nor
 /// their hooks), and nothing outlives the call in a process group of its own.
 const NO_AUTO_MAINTENANCE: [&str; 4] = ["-c", "maintenance.auto=false", "-c", "gc.auto=0"];
-
-/// The keys set at repository level, from what `git config --list --show-scope -z` printed:
-/// in the `local` and `worktree` scopes, which take in the files they include. `None` when the
-/// listing is not whole.
-fn repository_keys(listing: &[u8]) -> Option<Vec<&[u8]>> {
-    let Some(entries) = listing.strip_suffix(b"\0") else {
-        return listing.is_empty().then(Vec::new);
-    };
-    // `scope NUL key LF value NUL`, or `scope NUL key NUL` for a key with no value.
-    let fields: Vec<&[u8]> = entries.split(|&b| b == 0).collect();
-    let (pairs, []) = fields.as_chunks::<2>() else {
-        return None;
-    };
-    let keys = pairs
-        .iter()
-        .filter(|[scope, _]| matches!(*scope, b"local" | b"worktree"))
-        .filter_map(|[_, entry]| entry.split(|&b| b == b'\n').next())
-        .collect();
-    Some(keys)
-}
-
-/// The name of the filter driver whose program `key` sets (`filter.<name>.clean`, `.smudge` or
-/// `.process`), if it sets one.
-fn filter_program(key: &[u8]) -> Option<&[u8]> {
-    let rest = key.strip_prefix(b"filter.")?;
-    let dot = rest.iter().rposition(|&b| b == b'.')?;
-    matches!(&rest[dot + 1..], b"clean" | b"smudge" | b"process").then_some(&rest[..dot])
-}
-
-/// The `-c` options that switch off, for one git call, every filter driver the repository's
-/// own config defines, from what `git config --list --show-scope -z` printed: for each driver
-/// whose `clean`, `smudge` or `process` the `local` or `worktree` scope sets (or a file either
-/// includes), `filter.<name>.clean=`, `.smudge=`, `.process=` and `.required=false`. Git reads
-/// `-c` after every config file and runs no command that is empty, so the driver does nothing
-/// and the files pass as they are. Drivers of the user's global and system config are left
-/// alone. `None`, for the caller to refuse, when the listing is not whole or names a driver
-/// that `-c` cannot carry (one with `=` in its name).
-pub(crate) fn repo_filter_overrides(listing: &[u8]) -> Option<Vec<OsString>> {
-    let mut names: Vec<&[u8]> = Vec::new();
-    for name in repository_keys(listing)?
-        .into_iter()
-        .filter_map(filter_program)
-    {
-        if name.contains(&b'=') {
-            return None;
-        }
-        if !names.contains(&name) {
-            names.push(name);
-        }
-    }
-    let overrides = names.iter().flat_map(|name| {
-        ["clean=", "smudge=", "process=", "required=false"].map(|setting| {
-            let option = [&b"filter."[..], name, b".", setting.as_bytes()].concat();
-            [OsString::from("-c"), OsString::from_vec(option)]
-        })
-    });
-    Some(overrides.flatten().collect())
-}
 
 /// `args` after `overrides`, which are top-level options.
 fn after<S: AsRef<OsStr>>(overrides: &[OsString], args: &[S]) -> Vec<OsString> {
@@ -777,7 +721,7 @@ impl Git {
     /// start) is not seen; the next read lists the config again.
     async fn filters_off(&self, ws: &Path) -> Result<Vec<OsString>, Refusal> {
         let listing = self.config_listing(ws).await?;
-        repo_filter_overrides(&listing).ok_or_else(config_refused)
+        repo_filter_overrides(&listing).map_err(|_| config_refused())
     }
 
     /// The top of the work tree `ws` is in, as git reports it; refused for a relative path, a
@@ -2161,62 +2105,6 @@ mod tests {
         for mark in ["mine-", "hook-"] {
             assert!(left.iter().any(|m| m.starts_with(mark)), "{mark}: {left:?}");
         }
-    }
-
-    #[test]
-    fn repository_filters_are_switched_off_by_name() {
-        let listing = |entries: &[(&str, &str)]| -> Vec<u8> {
-            let mut out = Vec::new();
-            for (scope, entry) in entries {
-                out.extend_from_slice(scope.as_bytes());
-                out.push(0);
-                out.extend_from_slice(entry.as_bytes());
-                out.push(0);
-            }
-            out
-        };
-        let shown = |overrides: Option<Vec<OsString>>| -> Option<Vec<String>> {
-            overrides.map(|o| o.iter().map(|a| a.to_string_lossy().into_owned()).collect())
-        };
-        let off = |name: &str| -> Vec<String> {
-            ["clean=", "smudge=", "process=", "required=false"]
-                .iter()
-                .flat_map(|var| ["-c".to_owned(), format!("filter.{name}.{var}")])
-                .collect()
-        };
-        // The user's own (global, system) and the command line's are left alone, and so is a
-        // repository setting that names no program.
-        let mine = listing(&[
-            ("system", "filter.lfs.clean\ngit-lfs clean -- %f"),
-            ("global", "filter.mine.process\nmine"),
-            ("command", "filter.cmd.clean\ncat"),
-            ("local", "filter.lfs.required\ntrue"),
-            ("local", "core.bare\nfalse"),
-            ("local", "filterx.y.clean\ncat"),
-        ]);
-        assert_eq!(shown(repo_filter_overrides(&mine)), Some(vec![]));
-        // Each driver once, by its name as git spells it, dots and case kept.
-        let repo = listing(&[
-            ("local", "filter.x.clean\nevil"),
-            ("local", "filter.x.smudge\nevil"),
-            ("worktree", "filter.Up.Per.process\nevil"),
-            ("local", "filter.lone.smudge\nevil"),
-        ]);
-        let want: Vec<String> = ["x", "Up.Per", "lone"]
-            .iter()
-            .flat_map(|n| off(n))
-            .collect();
-        assert_eq!(shown(repo_filter_overrides(&repo)), Some(want));
-        // A name `-c` cannot carry, a listing cut short, and one git did not write are refused.
-        for bad in [
-            listing(&[("local", "filter.x=y.clean\nevil")]),
-            b"local\0filter.x.clean\nevil".to_vec(),
-            b"local\0filter.x.clean\nevil\0local\0".to_vec(),
-            b"local\0filter.x.clean".to_vec(),
-        ] {
-            assert_eq!(repo_filter_overrides(&bad), None, "{bad:?}");
-        }
-        assert_eq!(shown(repo_filter_overrides(b"")), Some(vec![]));
     }
 
     #[tokio::test]
