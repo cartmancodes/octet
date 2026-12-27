@@ -182,10 +182,11 @@ struct Previous {
 const GIST_CHARS: usize = 200;
 const GIST_FILES: usize = 3;
 
-/// `text` cut to `GIST_CHARS` characters (on a character boundary), with "…" when it was cut.
+/// `text` cut to `GIST_CHARS` characters (on a character boundary, and never inside an escaped
+/// token or a count: [`octet_core::text::cut_at`]), with "…" when it was cut.
 fn clip(text: &str) -> String {
     match text.char_indices().nth(GIST_CHARS) {
-        Some((end, _)) => format!("{}…", &text[..end]),
+        Some((end, _)) => format!("{}…", &text[..octet_core::text::cut_at(text, end)]),
         None => text.to_owned(),
     }
 }
@@ -1580,6 +1581,42 @@ mod tests {
         net::UnixListener,
         time::timeout,
     };
+
+    /// Whether `shown` (a clip's text before its "…") holds only whole units: each `\u{` opens a
+    /// whole token (hex digits, then `}`), and each `[` is closed (the texts here have brackets
+    /// only for counts).
+    fn whole_units(shown: &str) -> bool {
+        let tokens = shown.match_indices("\\u{").all(|(at, _)| {
+            let rest = &shown[at + 3..];
+            let hex = rest.bytes().take_while(u8::is_ascii_hexdigit).count();
+            hex > 0 && rest[hex..].starts_with('}')
+        });
+        let counts = shown.rfind('[').is_none_or(|at| shown[at..].contains(']'));
+        tokens && counts
+    }
+
+    /// Approval text with tokens and counts in it, as the terminal interface and its desk write
+    /// them.
+    const TOKENED: &str = "rm \u{5c}u{202e}fdp\u{5c}u{200b} [␠×9] x [␠×100 \u{5c}u{a0}×100] \
+                           y\u{5c}u{1f}[\u{5c}u{3164} ␠ \u{5c}u{3164}]z \u{5c}u{10ffff}";
+
+    /// A gist's clip, wherever its 200 characters end, ends in "…" and never cuts a token or a
+    /// count: the cut moves to before it, and what is kept is the text's start.
+    #[test]
+    fn a_gist_clip_never_cuts_inside_a_token_or_a_count() {
+        assert!(TOKENED.contains("\\u{202e}") && TOKENED.contains("[␠×100 \\u{a0}×100]"));
+        // Leads that put the 200th character at every place of the tokened text.
+        let first = (GIST_CHARS + 1).saturating_sub(TOKENED.chars().count());
+        for lead in first..=GIST_CHARS {
+            let text = format!("{}{TOKENED}", "x".repeat(lead));
+            let clipped = clip(&text);
+            let shown = clipped.strip_suffix('…').expect("ends in …");
+            assert!(shown.chars().count() <= GIST_CHARS, "{lead}: {clipped}");
+            assert!(text.starts_with(shown), "{lead}: {clipped}");
+            assert!(whole_units(shown), "{lead}: {clipped}");
+        }
+        assert_eq!(clip(TOKENED), TOKENED);
+    }
 
     /// A short run directory under `/tmp` (socket paths are limited to about 104 bytes).
     struct Env {

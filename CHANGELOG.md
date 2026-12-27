@@ -818,6 +818,9 @@ Claude Code and Codex CLIs.
   question answers it.
 - The headless denial warning names the whole command on one line, with
   tokens, not only its first line.
+- Approval text clipped for the phone (the state the terminal interface
+  sends and the hub's session list) is never cut inside a `\u{…}` token or
+  a bracketed count: the cut moves to before it.
 - `octet fleet`'s y/n approval question shows its action, command, files,
   folder and scope with every character: each hidden one shows as its
   token, and only the command's line breaks stay line breaks; no character

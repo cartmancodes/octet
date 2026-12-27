@@ -127,6 +127,57 @@ pub fn visible_lines(text: &str) -> String {
     out
 }
 
+/// The length of the escaped token at the start of `text` (`\u{9d}`: one to six hex digits in
+/// braces), as [`visible`] writes one; text that only looks like a token counts too.
+fn token_at(text: &str) -> Option<usize> {
+    let hex = text.strip_prefix("\\u{")?;
+    let digits = hex.bytes().take_while(u8::is_ascii_hexdigit).count();
+    ((1..=6).contains(&digits) && hex[digits..].starts_with('}')).then_some(3 + digits + 1)
+}
+
+/// Whether `inside` (what a pair of brackets holds) is a count of blank runs as the terminal
+/// interface draws one: units separated by single spaces, each a `␠` or a token
+/// ([`token_at`]), and each with a `×N` count or none (`␠×100 \u{a0}×100`).
+fn is_count(inside: &str) -> bool {
+    !inside.is_empty()
+        && inside.split(' ').all(|part| {
+            let unit = match part.strip_prefix('␠') {
+                Some(rest) => rest,
+                None => token_at(part).map_or("x", |len| &part[len..]),
+            };
+            unit.is_empty()
+                || unit
+                    .strip_prefix('×')
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+}
+
+/// Where to cut consent text (made by [`visible`], perhaps with the interface's counts) at or
+/// before byte `end`: `end` itself, moved back to a character boundary, and then to before an
+/// escaped token (`\u{202e}`) or a bracketed count (`[␠×9]`, `[␠×100 \u{a0}×100]`) that `end`
+/// falls inside, so a clip never leaves part of one, which would read as other text.
+#[must_use]
+pub fn cut_at(text: &str, end: usize) -> usize {
+    let mut end = end.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    // A token is at most ten bytes: `\u{` and six digits and `}`.
+    if let Some(start) = (end.saturating_sub(9)..end).find(|&at| {
+        text.is_char_boundary(at) && token_at(&text[at..]).is_some_and(|len| at + len > end)
+    }) {
+        end = start;
+    }
+    if let Some(open) = text[..end].rfind('[')
+        && !text[open..end].contains(']')
+        && let Some(close) = text[end..].find(']')
+        && is_count(&text[open + 1..end + close])
+    {
+        end = open;
+    }
+    end
+}
+
 /// A character a JSON line writes as a `\uXXXX` escape, though JSON allows it raw: a C1 control
 /// (U+0080–U+009F, which some terminals act on), a bidirectional control, or U+2028/U+2029.
 fn json_escaped(c: char) -> bool {
@@ -279,6 +330,34 @@ pub fn strip(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cut_moves_to_before_the_token_or_count_it_falls_inside() {
+        let text = "ab\\u{202e}cd[␠×9]e[␠×100 \\u{a0}×100]f";
+        let token = text.find("\\u{").unwrap();
+        for end in token + 1..token + "\\u{202e}".len() {
+            assert_eq!(cut_at(text, end), token, "{end}");
+        }
+        assert_eq!(cut_at(text, token), token);
+        assert_eq!(cut_at(text, token + 8), token + 8);
+        for (count, form) in [("[␠×9]", "[␠×9]"), ("[␠×100", "[␠×100 \\u{a0}×100]")] {
+            let open = text.find(count).unwrap();
+            for end in (open + 1..open + form.len()).filter(|&end| text.is_char_boundary(end)) {
+                assert_eq!(cut_at(text, end), open, "{form} {end}");
+            }
+            assert_eq!(cut_at(text, open + form.len()), open + form.len(), "{form}");
+        }
+        // Inside `␠` (three bytes): back to its start, then to before its count.
+        assert_eq!(
+            cut_at(text, text.find('␠').unwrap() + 1),
+            text.find('[').unwrap()
+        );
+        // Brackets that are no count, and text past the end, are left alone.
+        assert_eq!(cut_at("a[b c]d", 3), 3);
+        assert_eq!(cut_at("a[x×9]d", 3), 3);
+        assert_eq!(cut_at("ab", 9), 2);
+        assert_eq!(cut_at("a\\u{zz}b", 4), 4);
+    }
 
     #[test]
     fn visible_writes_every_hidden_character_as_fleets_token() {

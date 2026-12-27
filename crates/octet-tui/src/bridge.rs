@@ -1066,15 +1066,13 @@ fn describe(registration: &mut Registration, app: &App) {
     registration.vendor_session.clone_from(&app.conn.session);
 }
 
-/// `text` cut to at most `max` bytes at a character boundary, ending in "…" when cut.
+/// `text` cut to at most `max` bytes at a character boundary, and never inside an escaped token
+/// or a count ([`octet_core::text::cut_at`]), ending in "…" when cut.
 fn clip(text: &str, max: usize) -> String {
     if text.len() <= max {
         return text.to_owned();
     }
-    let mut end = max.saturating_sub('…'.len_utf8());
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = octet_core::text::cut_at(text, max.saturating_sub('…'.len_utf8()));
     format!("{}…", &text[..end])
 }
 
@@ -1265,6 +1263,42 @@ mod tests {
     use tokio::time::timeout;
 
     type Reader = Lines<BufReader<OwnedReadHalf>>;
+
+    /// Whether `shown` (a clip's text before its "…") holds only whole units: each `\u{` opens a
+    /// whole token (hex digits, then `}`), and each `[` is closed (the texts here have brackets
+    /// only for counts).
+    fn whole_units(shown: &str) -> bool {
+        let tokens = shown.match_indices("\\u{").all(|(at, _)| {
+            let rest = &shown[at + 3..];
+            let hex = rest.bytes().take_while(u8::is_ascii_hexdigit).count();
+            hex > 0 && rest[hex..].starts_with('}')
+        });
+        let counts = shown.rfind('[').is_none_or(|at| shown[at..].contains(']'));
+        tokens && counts
+    }
+
+    /// Approval text with tokens and counts in it, as the terminal interface and its desk write
+    /// them.
+    const TOKENED: &str = "rm \u{5c}u{202e}fdp\u{5c}u{200b} [␠×9] x [␠×100 \u{5c}u{a0}×100] \
+                           y\u{5c}u{1f}[\u{5c}u{3164} ␠ \u{5c}u{3164}]z \u{5c}u{10ffff}";
+
+    /// A clip at any byte limit ends in "…" and never cuts a token or a count: the cut moves to
+    /// before it, and what is kept is the text's start.
+    #[test]
+    fn a_clip_never_cuts_inside_a_token_or_a_count() {
+        assert!(TOKENED.contains("\\u{202e}") && TOKENED.contains("[␠×100 \\u{a0}×100]"));
+        for max in 0..=TOKENED.len() + 2 {
+            let clipped = clip(TOKENED, max);
+            if TOKENED.len() <= max {
+                assert_eq!(clipped, TOKENED);
+                continue;
+            }
+            let shown = clipped.strip_suffix('…').expect("ends in …");
+            assert!(clipped.len() <= max.max('…'.len_utf8()), "{max}: {clipped}");
+            assert!(TOKENED.starts_with(shown), "{max}: {clipped}");
+            assert!(whole_units(shown), "{max}: {clipped}");
+        }
+    }
 
     async fn next_line(lines: &mut Reader) -> String {
         timeout(Duration::from_secs(2), lines.next_line())
