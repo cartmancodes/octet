@@ -624,7 +624,7 @@ describe("pairing another machine", () => {
   async function pairedWith(...hosts: string[]) {
     const pairings = hosts.map((host, i) => ({
       id: `m0000000${(10 + i).toString(16)}`,
-      relay: `wss://${host}.relay.example.test/`,
+      relay: `wss://${host}.relay.example.com/`,
       channel: channelOf(host),
       hubKey: hubKeyOf(host),
       deviceName: "iPhone",
@@ -747,8 +747,8 @@ describe("pairing another machine", () => {
       await open();
       await paste(pairLinkTo("other", SECRET, { relay: "studio.local" }));
       expect(screen.getByText("studio.local is a private or local name.")).toBeTruthy();
-      await paste(pairLinkTo("other", SECRET, { relay: "studio-mac.relay.example.test" }));
-      expect(screen.getByText("This adds a new Mac to this phone, reached through the relay studio-mac.relay.example.test.")).toBeTruthy();
+      await paste(pairLinkTo("other", SECRET, { relay: "studio-mac.relay.example.com" }));
+      expect(screen.getByText("This adds a new Mac to this phone, reached through the relay studio-mac.relay.example.com.")).toBeTruthy();
       expect(screen.queryByText(/is not the relay|IP address|private or local|Pair only if/)).toBeNull();
     });
 
@@ -756,10 +756,10 @@ describe("pairing another machine", () => {
       await pairedWith("studio-mac");
       mockParams = { add: "1" };
       await open();
-      await paste(pairLinkTo("studio-mac", SECRET, { relay: "studio-mac.relay.example.test" }));
+      await paste(pairLinkTo("studio-mac", SECRET, { relay: "studio-mac.relay.example.com" }));
       expect(screen.queryByText("Pair with a new Mac?")).toBeNull();
       expect(screen.getByText("Pair with studio-mac again?")).toBeTruthy();
-      expect(screen.getByText("Reached through the relay studio-mac.relay.example.test.")).toBeTruthy();
+      expect(screen.getByText("Reached through the relay studio-mac.relay.example.com.")).toBeTruthy();
     });
   });
 
@@ -791,12 +791,12 @@ describe("pairing another machine", () => {
       const [title, body, buttons] = alert.mock.calls[0] as [string, string, AlertButton[]];
       expect(title).toBe("Two Macs are named Studio-Mac");
       expect(body).toBe(
-        "The Mac you just paired is a different Mac from the studio-mac already on this phone. The new one is reached through 10.0.0.7:8443, the other through studio-mac.relay.example.test. If you did not mean to add a second Mac, remove the new one.",
+        "The Mac you just paired is a different Mac from the studio-mac already on this phone. The new one is reached through 10.0.0.7:8443, the other through studio-mac.relay.example.com. If you did not mean to add a second Mac, remove the new one.",
       );
       expect(buttons.map((b) => b.text)).toEqual(["Keep both", "Remove the new Mac"]);
       // While two share a name, each is named with its relay.
       expect(toastStore.getState().toast?.text).toBe("Paired with Studio-Mac (10.0.0.7:8443)");
-      expect(screen.getByText("○ studio-mac (studio-mac.relay.example.test)")).toBeTruthy();
+      expect(screen.getByText("○ studio-mac (studio-mac.relay.example.com)")).toBeTruthy();
       await act(async () => buttons[1]?.onPress?.());
       await waitFor(() => expect(rig.hub.snapshot().macs.map((m) => m.id)).toEqual([studio?.id]));
       expect(screen.getByText("○ studio-mac")).toBeTruthy();
@@ -807,7 +807,7 @@ describe("pairing another machine", () => {
       mockParams = { add: "1" };
       const alert = alerts();
       const rig = await open();
-      await paste(pairLinkTo("other", SECRET, { relay: "studio-mac.relay.example.test" }));
+      await paste(pairLinkTo("other", SECRET, { relay: "studio-mac.relay.example.com" }));
       await fireEvent.press(screen.getByRole("button", { name: "Pair" }));
       await acceptAs(rig, "Desk");
       await waitFor(() => expect(mockRouter.replace).toHaveBeenCalledWith("/"));

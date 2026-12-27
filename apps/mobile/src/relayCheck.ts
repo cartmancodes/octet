@@ -18,8 +18,10 @@ const NUMBER = /^(?:0x[0-9a-f]*|[0-9]+)$/i;
  * `10.0.0.7`, `127.1`, `0x7f.1` and `2130706433` all are (a link's address holds no IPv6). */
 export const isIpHost = (host: string): boolean => NUMBER.test(host.split(".").at(-1) ?? "");
 
-/** The endings of names that only a local network, the phone itself or a private DNS answers. */
-const LOCAL = ["localhost", "local", "lan", "home", "home.arpa", "internal", "intranet", "corp", "private"];
+/** The endings of names that only a local network, the phone itself or a private DNS answers, and
+ * the reserved test names (RFC 2606) no public relay has. Not `.invalid`: the placeholder default
+ * relay (`DEFAULT_RELAY_HOST`) ends in it today. */
+const LOCAL = ["localhost", "local", "localdomain", "lan", "home", "home.arpa", "internal", "intranet", "corp", "private", "test", "example"];
 
 /** Whether `host` is a private or local name: one label alone, or one of `LOCAL`'s endings. */
 export function isLocalHost(host: string): boolean {

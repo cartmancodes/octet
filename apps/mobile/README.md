@@ -150,7 +150,8 @@ run:android`. The same rule applies: never pair that build with your everyday Ma
    phone, reached through the relay <host>`, and the **Pair** button turns on (it is dimmed until
    then). It warns, in amber, when no paired Mac uses that relay (with none paired, when it is not
    Octet's default relay), when it is an IP address, and when it is a private or local name
-   (`localhost`, `.local`, `.lan`, `.internal`, one word alone): **pair only if you just ran `octet
+   (`localhost`, `.local`, `.localdomain`, `.lan`, `.internal`, the reserved `.test` and `.example`, one
+   word alone): **pair only if you just ran `octet
    pair` on your own Mac.** A link can come from anywhere, and the hub it names answers its own code
    check, so a stranger's link pairs the phone with a stranger's "Mac". Give the phone a name under **Device name** (the Mac lists it in `octet hub
    devices`; pairing again under a name the Mac already has replaces that phone) and tap **Pair**.
