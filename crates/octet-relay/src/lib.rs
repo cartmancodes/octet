@@ -1066,16 +1066,23 @@ fn host_of(authority: &str) -> &str {
 }
 
 /// The address the per-address limits count this request under: the last address in the last
-/// `address_header` when that is set, present and an address (an IP address, or one with a
-/// port), else the socket's peer. A value that is no address never becomes a key of its own, so
-/// a client cannot pick the allowance it is counted under by writing text there.
+/// `address_header` line when that is set, present and an address (an IP address, or one with a
+/// port), else the socket's peer. The last line is the last whatever its bytes: one that is not
+/// text counts as the peer, never as an earlier line the client wrote. A value that is no address
+/// never becomes a key of its own, so a client cannot pick the allowance it is counted under.
 fn client_address(
     headers: &[httparse::Header<'_>],
     peer: SocketAddr,
     address_header: Option<&str>,
 ) -> Client {
     let named = address_header
-        .and_then(|name| values(headers, name).next_back())
+        .and_then(|name| {
+            headers
+                .iter()
+                .rev()
+                .find(|header| header.name.eq_ignore_ascii_case(name))
+        })
+        .and_then(|header| std::str::from_utf8(header.value).ok())
         .and_then(|value| value.rsplit(',').next())
         .map(str::trim)
         .and_then(|address| {

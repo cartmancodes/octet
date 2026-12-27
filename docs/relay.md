@@ -60,7 +60,9 @@ In a container leave it unset, or the published port cannot reach the relay. Set
     last, and of several comma-separated addresses in it the last. A proxy *appends* the
     address it saw to `X-Forwarded-For`, after whatever the client wrote there, so the last
     address is the proxy's and a client cannot choose it. A proxy that adds a header line of its
-    own must add it after any line the client sent, or replace them.
+    own must add it after any line the client sent, or replace them. The last line is the last
+    whatever its bytes: one that is not text counts as the peer (below), never as an earlier
+    line the client wrote.
   - **Only an address counts.** The value must be an IP address, or one with a port
     (`198.51.100.7`, `198.51.100.7:4433`, `[2001:db8::7]:443`). Anything else (`unknown`, a
     name, an address with a zone id such as `fe80::1%en0`), an empty last item, and a request

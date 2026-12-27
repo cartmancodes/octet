@@ -126,13 +126,26 @@ fn data_path(channel: &str, id: &str) -> String {
 
 /// Opens a WebSocket at `path` with `headers`: the socket, or the HTTP status it was refused with.
 async fn try_open(addr: SocketAddr, path: &str, headers: &[(&str, &str)]) -> Result<Ws, u16> {
+    let headers: Vec<(&str, &[u8])> = headers
+        .iter()
+        .map(|(name, value)| (*name, value.as_bytes()))
+        .collect();
+    Box::pin(try_open_bytes(addr, path, &headers)).await
+}
+
+/// [`try_open`] with header values as bytes, which need not be text.
+async fn try_open_bytes(
+    addr: SocketAddr,
+    path: &str,
+    headers: &[(&str, &[u8])],
+) -> Result<Ws, u16> {
     let mut request = format!("ws://{addr}{path}")
         .into_client_request()
         .expect("request");
     for (name, value) in headers {
         request.headers_mut().append(
             HeaderName::try_from(*name).expect("header name"),
-            HeaderValue::try_from(*value).expect("header value"),
+            HeaderValue::from_bytes(value).expect("header value"),
         );
     }
     match within(Box::pin(connect_async(request))).await {
@@ -1182,6 +1195,26 @@ async fn of_several_header_lines_the_last_is_the_one_counted() {
     assert_eq!(phone_with(relay.addr, &[first, second]).await, Some(4404));
     assert_eq!(phone_with(relay.addr, &[second]).await, Some(4429));
     assert_eq!(phone_with(relay.addr, &[second, first]).await, Some(4404));
+    // A last line that is not text, to which a proxy appended the address it saw, is still the
+    // last line: it counts as the socket's peer (127.0.0.1), never as the client's earlier line.
+    let no_hub = phone_path(&channel_of(&new_key()));
+    let mut phone = try_open_bytes(
+        relay.addr,
+        &no_hub,
+        &[
+            (ADDRESS_HEADER, b"198.51.100.7"),
+            (ADDRESS_HEADER, b"\xff, 198.51.100.8"),
+        ],
+    )
+    .await
+    .expect("upgraded");
+    assert_eq!(closed_with(&mut phone).await, Some(4404));
+    assert_eq!(
+        phone_with(relay.addr, &[(ADDRESS_HEADER, "198.51.100.7")]).await,
+        Some(4404),
+        "counted under the client's own line"
+    );
+    assert_eq!(phone_with(relay.addr, &[]).await, Some(4429));
 }
 
 #[tokio::test]
