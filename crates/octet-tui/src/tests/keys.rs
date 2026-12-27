@@ -2125,3 +2125,13 @@ async fn a_dialog_first_drawn_while_the_window_was_away_counts_as_typed_into() {
     key_action(&mut seen, &vendor, key(KeyCode::Char('a'))).await;
     assert_eq!(vendor.sent.borrow().len(), 1);
 }
+#[tokio::test]
+async fn a_new_front_approval_starts_with_a_full_page() {
+    let mut app = app();
+    app.event(crate::test_support::approval(1, "rm -rf build"));
+    // The last dialog was drawn in a one-row box.
+    app.overlay.approval_page = 1;
+    app.event(octet_core::Event::ApprovalClosed(1));
+    app.event(crate::test_support::approval(2, "rm -rf dist"));
+    assert_eq!(app.overlay.approval_page, crate::app::APPROVAL_PAGE);
+}

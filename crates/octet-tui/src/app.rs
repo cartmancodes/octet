@@ -513,6 +513,7 @@ impl Overlays {
         self.approval_scroll = 0;
         self.approval_guard = Guard::after(&self.approval_guard);
         self.approval_read = false;
+        self.approval_page = APPROVAL_PAGE;
     }
     /// Something covers the dialog (help, the palette, the editor): it must
     /// be seen again before a key answers it.
