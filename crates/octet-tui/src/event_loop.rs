@@ -429,10 +429,8 @@ impl Loop<'_> {
             }
             return Ok(());
         }
-        // The shell has the terminal until `fg`: a waiting dialog must be seen again after.
-        app.dialogs_hidden();
-        self.guard.suspend()?;
-        app.terminal_back();
+        let guard = self.guard;
+        to_the_shell(app, || guard.suspend())?;
         fit(self.terminal)
     }
 
@@ -455,6 +453,15 @@ impl Loop<'_> {
             let _ = child.kill().await;
         }
     }
+}
+
+/// Hands the terminal to the shell with `stop` (Ctrl+Z or SIGTSTP) until `fg`. A waiting dialog
+/// must be seen again after, and the terminal counts as back even when `stop` fails.
+fn to_the_shell(app: &mut App, stop: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    app.dialogs_hidden();
+    let stopped = stop();
+    app.terminal_back();
+    stopped
 }
 
 /// Whether the frame cap lets a frame be painted now, `last_paint` being when the last one was.
@@ -611,6 +618,20 @@ fn edits_draft(app: &App, key: KeyEvent) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_failed_suspend_still_counts_as_coming_back() {
+        let mut app = crate::test_support::app_for(octet_core::Engine::DEMO);
+        app.event(crate::test_support::approval(7, "rm -rf build"));
+        crate::clock::advance(Duration::from_secs(5));
+        let before = crate::clock::now();
+        let failed = to_the_shell(&mut app, || Err(io::Error::other("no tty")));
+        assert!(failed.is_err());
+        assert!(
+            app.last_key.is_some_and(|at| at >= before),
+            "a failed suspend did not count as coming back"
+        );
+        assert!(!app.overlay.approval_armed());
+    }
     #[test]
     fn only_plain_editing_keys_apply_while_a_session_stops() {
         let mut app = crate::test_support::app_for(octet_core::Engine::DEMO);
