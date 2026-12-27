@@ -938,7 +938,14 @@ Claude Code and Codex CLIs.
   repository filter name that cannot be named exactly (one holding `=` or a
   line break) fails the snapshot rather than running. A driver the
   repository only marks `required` is made not required, in the snapshots
-  and in the phone's reads.
+  and in the phone's reads. Fleet needs git 2.26 or newer, as phone git
+  does: the snapshots list the config with `--show-scope`. With a
+  repository's own driver switched off (git-crypt,
+  `git lfs install --local`), the snapshots under `refs/octet-fleet/*` hold
+  the unfiltered content: plaintext, and whole large files in the object
+  store. A driver made not required also loses a `required` of your global
+  config, so a failing program of yours for it lets a snapshot or a phone
+  read go on with the unfiltered content.
 - No hook runs under the git commands of fleet's snapshots, in the work
   tree or a reviewer's clone: they run with `core.hooksPath` set to
   `/dev/null`. A repository whose own git config sets a `hook.*` key fails

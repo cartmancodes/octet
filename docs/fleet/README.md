@@ -8,6 +8,8 @@ decides either.
 
 A run has one ID. It survives a pause, Ctrl+C, a crash or a reboot: `octet fleet resume ID`
 picks it up where the log says it stopped. Fleet is headless for now (no terminal UI view yet).
+It needs git 2.26 or newer: the snapshots list the repository's config with
+`git config --show-scope`.
 
 The design, with its reasoning, is
 [the fleet workflows spec](../superpowers/specs/2026-11-22-fleet-workflows-design.md). This guide
@@ -636,6 +638,14 @@ Each snapshot is kept alive by a ref, `refs/octet-fleet/<run>/<seq>`.
 > phone's reads by the same rule. The config is listed just before each git command, not at it: a
 > process a step left running could add a driver between the listing and the command, and that one
 > would run.
+>
+> What that costs: with a driver of the repository's own switched off (git-crypt, or
+> `git lfs install --local`), the snapshots under `refs/octet-fleet/*` hold the content unfiltered:
+> the plaintext of encrypted files, and whole large files in the repository's object store. And for
+> a driver the repository only marks `required`, Octet passes `required=false`, which also turns
+> off a `required` of your own global config for it: if your own program for that driver fails, a
+> fleet snapshot or a phone read goes on with the unfiltered content instead of failing. The
+> phone's commit is not affected: it passes no overrides.
 
 > **No hook runs in a snapshot.** Every git command the snapshots make runs with
 > `-c core.hooksPath=/dev/null`, so neither a hooks folder the repository's config names nor a hook

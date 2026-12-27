@@ -74,6 +74,13 @@ fn filter_required(key: &[u8]) -> Option<&[u8]> {
 /// the order listed, named by the exact bytes git listed (so an argument may not be UTF-8).
 /// Drivers of the user's global and system config are otherwise left alone.
 ///
+/// What a caller gets: with a driver switched off, git reads and stores the files unfiltered (a
+/// git-crypt repository's plaintext, a `git lfs install --local` repository's whole large files
+/// in the object store, under whatever ref the caller writes). And `required=false` for a driver
+/// the repository only marks required also turns off the user's own global `required` for it: if
+/// the user's program for that driver fails, the git call goes on with the unfiltered content
+/// instead of failing.
+///
 /// # Errors
 ///
 /// [`FilterRefusal::NotWhole`] when the listing is not whole, and
