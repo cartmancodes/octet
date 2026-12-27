@@ -61,7 +61,11 @@ octet --rpc                                              # JSON-line commands on
 ```
 
 - **`--print PROMPT` (`-p`)** runs one turn and writes the reply text to
-  stdout; notices and errors go to stderr. `-` reads the prompt from stdin.
+  stdout; notices and errors go to stderr. The reply, every notice and every
+  error go through the interface's cleaner, whether or not stdout is a
+  terminal: escape sequences are removed (even split across chunks of the
+  reply), and so are control and invisible formatting characters; tabs and
+  line breaks stay. `--output json` is the raw form. `-` reads the prompt from stdin.
   The prompt is taken as given, so it may start with dashes
   (`-p "--help me"`); `--print=TEXT` works too.
   The exit code is 0 when the turn completes, 1 when it fails (or stdin
@@ -1130,7 +1134,7 @@ session; an interface or output reader stalled for more than 2 seconds still sto
 it, and the journal says why. A reply shows at most 2 MiB, and ends with a note where it is cut; the
 journal holds the same cut text. A Claude subagent's messages (the Task tool) show
 as tool activity, not as the reply. Escape sequences in vendor and command output
-are removed, including unterminated ones, which end at the line, and so are
+are removed (in the interface and in print mode's text output), including unterminated ones, which end at the line, and so are
 invisible formatting characters (bidirectional controls, zero-width and tag
 characters, the soft hyphen, the byte-order mark) except the joiners U+200C and
 U+200D, which shape emoji and scripts; U+2028 and U+2029 break the line.
