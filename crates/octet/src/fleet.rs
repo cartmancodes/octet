@@ -1489,6 +1489,19 @@ async fn stopped(front: &Front, run: &str) {
     let Ok((_, file)) = store::open(&front.data_dir, run).await else {
         return;
     };
+    // A command that empties a work tree is built only from a record the
+    // binding record written at the run's start vouches for.
+    if !matches!(
+        store::check_binding(&front.data_dir, run, &file).await,
+        Ok(store::Bound::Same)
+    ) {
+        outln!(
+            "the run's record could not be checked against the binding record written when it \
+             started, so Octet suggests no command built from it to discard the run's changes; \
+             look at the work tree with git status"
+        );
+        return;
+    }
     match discard_command(&file.top.display().to_string(), &file.base_tree) {
         Some(command) => outln!("{DISCARD}:\n  {command}"),
         None => outln!(

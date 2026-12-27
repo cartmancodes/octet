@@ -105,7 +105,11 @@ impl Driver {
     /// the work tree. The tree is left as it is; the latest attempt's
     /// scratch clone, if one is left, is removed (best effort: the run has
     /// stopped either way).
-    async fn stop_run(&mut self, view: &View, obs: &Observation) -> Result<RunEnd, RunnerError> {
+    pub(super) async fn stop_run(
+        &mut self,
+        view: &View,
+        obs: &Observation,
+    ) -> Result<RunEnd, RunnerError> {
         match &obs.processes {
             ProcessCheck::Verified(pids) if !pids.is_empty() => {
                 return Err(RunnerError::Refused(format!(

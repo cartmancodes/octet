@@ -363,7 +363,8 @@ started at `<data_dir>/fleet/trusted/runs/<run>.json` (outside the run's own fol
 workflow must hash to that hash, which must have a trust record in this data directory; and `top`
 must still be a work tree's top level. Otherwise `resume` refuses (exit 2) and runs nothing. A
 run started by an older Octet has no binding record and cannot be resumed: start it again.
-(`stop`, which launches nothing, needs neither record.) Tree and commit IDs read back from the
+(`stop`, which launches nothing, needs neither record; see [Stopping](#pauses-and-decisions) for
+what it trusts.) Tree and commit IDs read back from the
 run's records reach git only as full object IDs, after `--end-of-options`; a vendor session ID
 read back from the log reaches the vendor (`--resume <id>`) only when it looks like one (letters,
 digits, `-`, `_`, `.` and `:`, starting with a letter or digit), else the step fails on this
@@ -491,6 +492,13 @@ That restores the work tree to the run's starting snapshot (so it also discards 
 since), removes untracked files that are not in that snapshot (ignored files are kept) and leaves
 the index unstaged. Octet never runs it for you. `stop` is refused (exit 3) while a verified
 process of the run is alive or an unverified one has not been released.
+
+`stop` always stops the run, even when its `run.json` is damaged or was edited, but it trusts the
+record only as far as the run's binding record vouches for it. When the binding record is missing
+(a run an older Octet started) or differs, the run is still stopped and its claim on the work tree
+released (found from the ownership records that list the run), but no git runs in the work tree
+the record names, the tree is not snapshotted, and no discard command is printed: one line says
+that the record could not be checked, so Octet suggests no command built from it.
 
 ## Failures and retries
 

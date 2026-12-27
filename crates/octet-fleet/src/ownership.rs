@@ -240,6 +240,45 @@ pub struct Unresolved {
     pub identities: Vec<Identity>,
 }
 
+/// The work trees whose ownership records list run `run`, by hash, sorted:
+/// found from the records alone, with no git run anywhere (for a run whose
+/// `run.json` cannot be trusted to name its work tree).
+///
+/// # Errors
+///
+/// [`OwnershipError::Io`] when the records' folder exists but cannot be
+/// read. A record that cannot be read or parsed is skipped.
+pub async fn claims_of(data_dir: &Path, run: &str) -> Result<Vec<String>, OwnershipError> {
+    let mut entries = match tokio::fs::read_dir(worktrees_dir(data_dir)).await {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut hashes = Vec::new();
+    while let Some(entry) = entries.next_entry().await? {
+        let path = entry.path();
+        let Some(hash) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".json"))
+            .filter(|hash| !hash.is_empty() && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        let Ok(bytes) = tokio::fs::read(&path).await else {
+            continue;
+        };
+        if serde_json::from_slice::<WorktreeRecord>(&bytes)
+            .is_ok_and(|record| record.runs.contains_key(run))
+        {
+            hashes.push(hash);
+        }
+    }
+    hashes.sort();
+    Ok(hashes)
+}
+
 fn record_path(data_dir: &Path, hash: &str) -> PathBuf {
     worktrees_dir(data_dir).join(format!("{hash}.json"))
 }

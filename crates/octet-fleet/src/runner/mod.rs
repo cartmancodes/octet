@@ -264,6 +264,9 @@ pub async fn resume(
 ) -> Result<RunEnd, RunnerError> {
     let (dir, file) = store::open(data_dir, run).await?;
     let stopping = decision == Some(Decision::Stop);
+    if stopping && store::check_binding(data_dir, run, &file).await? != store::Bound::Same {
+        return stop_unchecked(data_dir, run, dir, file, io).await;
+    }
     check_trusted(data_dir, run, &file, stopping).await?;
     let mut repo = snapshot::open_repo(&file.top).await?;
     if !stopping && repo.top != file.top {
@@ -373,6 +376,36 @@ async fn check_bound(data_dir: &Path, run: &str, file: &RunFile) -> Result<(), R
             path.display()
         ))),
     }
+}
+
+/// Stops run `run`, whose `run.json` its binding record does not vouch for
+/// (there is none, or it differs): the run is stopped and its claim on a
+/// work tree released, but nothing read from the record reaches git. The
+/// claim is found from the ownership records that list the run
+/// ([`ownership::claims_of`]); with none, the lock is a name of the run's
+/// own that no work tree has. The work tree is not observed (a stop needs
+/// only the processes, found from the run's own folder), and no git runs in
+/// the record's `top`.
+async fn stop_unchecked(
+    data_dir: &Path,
+    run: &str,
+    dir: store::RunDir,
+    file: RunFile,
+    io: RunnerIo,
+) -> Result<RunEnd, RunnerError> {
+    let hash = ownership::claims_of(data_dir, run)
+        .await?
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| format!("run-{run}"));
+    // Never given to git: `stop_unobserved` takes no snapshot.
+    let repo = snapshot::Repo {
+        top: file.top.clone(),
+        cwd_rel: PathBuf::new(),
+        git_dir: PathBuf::new(),
+    };
+    let driver = Driver::open(data_dir, run, dir, file, repo, &hash, io).await?;
+    Box::pin(driver.stop_unobserved()).await
 }
 
 /// Stops run `run`: `resume` with [`Decision::Stop`]. Refused while a
@@ -509,6 +542,35 @@ impl Driver {
                 return Ok(end);
             }
         }
+    }
+
+    /// Stops the run on its processes alone, with no snapshot of the work
+    /// tree: [`stop_unchecked`]'s stop. An ended run is left as it ended.
+    async fn stop_unobserved(mut self) -> Result<RunEnd, RunnerError> {
+        self.emit(FleetEvent::RunStarted {
+            run: self.id.clone(),
+        })
+        .await;
+        let view = self.load().await?;
+        if ended(&view.state).is_some() {
+            return Err(RunnerError::Refused(format!(
+                "run {} has ended; it takes no decision",
+                self.id
+            )));
+        }
+        let processes = self.leftovers(&view).await.map_err(|error| {
+            RunnerError::Refused(format!(
+                "run {} cannot be stopped: cannot check its processes: {error}",
+                self.id
+            ))
+        })?;
+        let obs = Observation {
+            live_tree: String::new(),
+            go_created: false,
+            processes,
+            commands: std::collections::BTreeMap::new(),
+        };
+        self.stop_run(&view, &obs).await
     }
 
     /// Acts on what [`recover`] says comes next.
