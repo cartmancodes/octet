@@ -162,9 +162,20 @@ A write step can edit any file in the work tree, a wrapper there too. So a `bina
 work tree or the data directory (by its path, its folder or the file a symlink names) is trusted
 by its content as well as its path: the trust prompt shows its content hash, and a wrapper that
 changed since you trusted the workflow asks again, saying which binary changed. During a run the
-content is checked before every launch; a binary a step rewrote is never launched: that step
-fails, saying so, and the run pauses `local_failure`. Retrying checks again, so nothing trusts
-the changed file by itself; put it back as it was, or start a new run and review the new one.
+content is checked before every launch; a binary found changed is not launched: that step fails,
+saying so, and the run pauses `local_failure`. Retrying checks again, so nothing trusts the
+changed file by itself; put it back as it was, or start a new run and review the new one.
+
+Two things this check does not cover, which you weigh when you trust such a workflow:
+
+- **The check comes just before the launch, not at it.** A process a step left running (one that
+  outlived its turn) could change the file between the check and the launch, and the changed
+  file would run.
+- **A wrapper pins only itself.** A wrapper that runs other files in the work tree launches
+  whatever those files have become, with no new prompt. For example, a committed `bin/wrap.sh`
+  holding `exec "$(dirname "$0")/real" "$@"` is checked, but a change step that edits
+  `bin/real` changes what every later step runs. Point `binary` at files outside the work tree,
+  or at a wrapper that runs only files outside it.
 
 ### Roles
 
@@ -590,7 +601,8 @@ Each snapshot is kept alive by a ref, `refs/octet-fleet/<run>/<seq>`.
 > -c filter.<name>.required=false`. Drivers from your global and system config keep working
 > (Git LFS, say). A driver whose name holds `=` or is not valid UTF-8 cannot be named exactly
 > that way, so a repository that defines one is refused; so is one whose config cannot be
-> listed.
+> listed. The config is listed just before each git command, not at it: a process a step left
+> running could add a driver between the listing and the command, and that one would run.
 
 > **sparse checkouts are refused** at validation (`core.sparseCheckout` set, or any index entry
 > with `skip-worktree`): clearing the flag would record the absent files as deleted, and keeping
