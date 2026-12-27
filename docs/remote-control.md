@@ -738,7 +738,9 @@ It then creates no socket and no file, and the hub and the phone never see it.
   session's words. The desk also shows a note naming the phone. A commit is recorded as
   `commit` with the phone's name and the session, never the message, and
   `commit failed` means git refused it after `git add` ran; the desk shows no
-  note for a commit. Listing changes and reading diffs aren't recorded.
+  note for a commit. Reading a file's diff is recorded as `diff PATH` with the
+  phone's name and the session, never the file's contents, so a stolen phone
+  key that reads files leaves a trace; listing changes isn't recorded.
   Pairing (`paired`) and `octet hub revoke` (`revoked`) are recorded too, with
   the phone's name and never a key or pairing code.
 - A command that was waiting when a session's link dropped is refused with

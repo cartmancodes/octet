@@ -2221,6 +2221,30 @@ async fn changes_and_diffs_work_on_the_sessions_workspace() {
         recv_kind(&mut other, "refused").await,
         refused(7, Code::Invalid, "Ask for the changes first")
     );
+
+    // Each diff read is audited with the device, the session and the path, never the file's
+    // contents; a refused one, which read nothing, is not.
+    let audit = std::fs::read_to_string(env.root.join("hub-audit.jsonl")).expect("the audit log");
+    let reads: Vec<(String, String, String)> = audit
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("a JSON line"))
+        .filter(|line| line["what"].as_str().is_some_and(|w| w.starts_with("diff")))
+        .map(|line| {
+            let field = |name: &str| line[name].as_str().unwrap_or_default().to_owned();
+            (field("device"), field("session"), field("what"))
+        })
+        .collect();
+    let read = |path: &str| {
+        (
+            "Test phone".to_owned(),
+            bridge.id.clone(),
+            format!("diff {path}"),
+        )
+    };
+    assert_eq!(reads, [read("tracked.txt"), read("later.txt")], "{audit}");
+    for contents in ["two", "later\\n", "fresh"] {
+        assert!(!audit.contains(contents), "{contents}: {audit}");
+    }
 }
 
 #[tokio::test]
