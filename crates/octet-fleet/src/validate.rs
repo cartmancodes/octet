@@ -153,6 +153,14 @@ fn is_executable(path: &Path) -> bool {
     }
 }
 
+/// The most backward jumps per edge a workflow may allow (`limits.max_rounds`):
+/// a run past it pauses for a person, who can raise the cap (`rounds N`).
+pub const MAX_ROUNDS: u32 = 50;
+
+/// The most automatic retries of a transient failure per attempt a workflow
+/// may allow (`limits.transient_retries`).
+pub const MAX_TRANSIENT_RETRIES: u32 = 20;
+
 /// A workflow that passed validation, with every reference an index into
 /// `steps`. Persisted to `run.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -317,6 +325,15 @@ pub enum ValidationError {
     Version {
         /// The version found.
         found: u32,
+    },
+    /// A limit is over its ceiling ([`MAX_ROUNDS`], [`MAX_TRANSIENT_RETRIES`]).
+    LimitTooHigh {
+        /// The key, `max_rounds` or `transient_retries`.
+        key: &'static str,
+        /// The value given.
+        found: u32,
+        /// The ceiling.
+        max: u32,
     },
     /// A step ID is empty or has a character other than an ASCII letter, a
     /// digit, `_` or `-` (IDs name findings, log keys and prompt headers).
@@ -486,6 +503,9 @@ impl fmt::Display for ValidationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Version { found } => write!(f, "version: must be 1, found {found}"),
+            Self::LimitTooHigh { key, found, max } => {
+                write!(f, "limits.{key}: must be at most {max}, found {found}")
+            }
             Self::BadStepId { id } => write!(
                 f,
                 "step {id:?}: an id must be one or more letters, digits, `_` and `-` (ASCII)"
@@ -593,6 +613,23 @@ fn valid_step_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+/// Each limit over its ceiling, as an error.
+fn check_limits(limits: crate::definition::Limits, errors: &mut Vec<ValidationError>) {
+    let ceilings = [
+        ("max_rounds", limits.max_rounds, MAX_ROUNDS),
+        (
+            "transient_retries",
+            limits.transient_retries,
+            MAX_TRANSIENT_RETRIES,
+        ),
+    ];
+    for (key, found, max) in ceilings {
+        if found > max {
+            errors.push(ValidationError::LimitTooHigh { key, found, max });
+        }
+    }
+}
+
 /// Checks `workflow` statically and resolves it.
 ///
 /// # Errors
@@ -606,6 +643,7 @@ pub fn validate(workflow: &Workflow, host: &dyn Host) -> Result<Resolved, Vec<Va
             found: workflow.version,
         });
     }
+    check_limits(workflow.limits, &mut errors);
     let profiles: BTreeMap<&str, Option<ResolvedProfile>> = workflow
         .profiles
         .iter()
@@ -1726,6 +1764,47 @@ steps:
             e,
             ValidationError::BadMode { profile, mode } if profile == "opencode-test" && mode == "yolo"
         )));
+    }
+
+    /// `max_rounds` is at most 50 and `transient_retries` at most 20: a
+    /// workflow cannot make a run retry or loop practically forever. The
+    /// ceilings themselves, and the shipped workflow, are valid.
+    #[test]
+    fn limits_have_a_ceiling() {
+        let limits = |rounds: &str, retries: &str| {
+            replaced("max_rounds: 5", &format!("max_rounds: {rounds}")).replace(
+                "transient_retries: 3",
+                &format!("transient_retries: {retries}"),
+            )
+        };
+        assert!(SHIPPED.contains("max_rounds: 5") && SHIPPED.contains("transient_retries: 3"));
+        check(SHIPPED).unwrap();
+        check(&limits("50", "20")).unwrap();
+        check(&limits("0", "0")).unwrap();
+        for (rounds, retries, key, found) in [
+            ("51", "3", "max_rounds", 51),
+            ("4000000000", "3", "max_rounds", 4_000_000_000),
+            ("5", "21", "transient_retries", 21),
+            ("5", "4000000000", "transient_retries", 4_000_000_000),
+        ] {
+            let errors = errors(check(&limits(rounds, retries)));
+            assert!(
+                errors.iter().any(|e| matches!(
+                    e,
+                    ValidationError::LimitTooHigh { key: k, found: f, .. } if *k == key && *f == found
+                )),
+                "{rounds}/{retries}: {errors:?}"
+            );
+        }
+        let error = ValidationError::LimitTooHigh {
+            key: "max_rounds",
+            found: 51,
+            max: 50,
+        };
+        assert_eq!(
+            error.to_string(),
+            "limits.max_rounds: must be at most 50, found 51"
+        );
     }
 
     #[test]

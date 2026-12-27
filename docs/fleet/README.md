@@ -129,8 +129,8 @@ silently ignored.
 |---|---|
 | `version` | Must be `1`. |
 | `name` | The workflow's name, shown in `status`. |
-| `limits.max_rounds` | Backward jumps allowed per edge (default 5: the first attempt plus five revisions). |
-| `limits.transient_retries` | Automatic retries of a transient failure per attempt (default 3). |
+| `limits.max_rounds` | Backward jumps allowed per edge (default 5: the first attempt plus five revisions; at most 50). Past it the run pauses `round_limit`, where `rounds N` raises the cap. |
+| `limits.transient_retries` | Automatic retries of a transient failure per attempt (default 3; at most 20). |
 | `profiles` | Named provider settings, below. |
 | `roles` | Named kinds of work, below. |
 | `steps` | The steps, in order. |
@@ -244,7 +244,8 @@ unless:
 
 - `version` is 1; step IDs are unique and only letters, digits, `_` and `-`; every role, profile and reference resolves to an
   **earlier** step of the right kind; any spelled edge names the producer; every engine is known,
-  its binary is found, `effort` is one the engine takes, and `mode` is a mode.
+  its binary is found, `effort` is one the engine takes, and `mode` is a mode;
+  `limits.max_rounds` is at most 50 and `limits.transient_retries` at most 20.
 - **The approval gate**: every `inputs` entry names a document step and an `approval_from`
   verdict step whose `reviews` is that same document step; every change step has at least one
   input.
