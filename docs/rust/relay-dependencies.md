@@ -15,16 +15,15 @@ exact build (CI builds with `--locked`). All default features are off.
 
 | Dependency | Pin | Features | Why |
 | --- | --- | --- | --- |
-| `snow` | 0.10.0 (locked 0.10.2) | `use-chacha20poly1305`, `use-sha2`, `use-curve25519`, `use-getrandom` | `Noise_IK_25519_ChaChaPoly_SHA256`: ChaChaPoly, SHA-256, X25519 and the random source for the ephemeral key. The default resolver also offers AES-GCM and BLAKE2; this pattern uses neither, so they stay off. Not `std`: snow's `std` feature switches on `ring` inside snow, and `snow::Error` implements `core::error::Error` without it. |
+| `snow` | 0.10.2 | `use-chacha20poly1305`, `use-sha2`, `use-curve25519`, `use-getrandom` | `Noise_IK_25519_ChaChaPoly_SHA256`: ChaChaPoly, SHA-256, X25519 and the random source for the ephemeral key. The default resolver also offers AES-GCM and BLAKE2; this pattern uses neither, so they stay off. Not `std`: snow's `std` feature switches on `ring` inside snow, and `snow::Error` implements `core::error::Error` without it. |
 | `ed25519-dalek` | 3.0.0 | `zeroize` | The hub signs the relay's challenge (`"octet-relay-v1"` and 32 bytes); the relay verifies it. Signing and verifying need no feature. `zeroize` wipes the secret key on drop. Off: `fast` (precomputed tables, only a speed-up), `rand_core` (the hub makes the key from `getrandom` bytes with `SigningKey::from_bytes`), `pkcs8`, `pem`, `serde`, `batch`. |
 | `tokio-tungstenite` | 0.30.0 (unchanged) | `connect`, `rustls-tls-webpki-roots` | The outbound `wss://` client. `connect` moves out of dev-dependencies into the normal ones (it brings `stream` and `tokio/net`; `handshake` comes with it, so the old `handshake` entry is gone). `rustls-tls-webpki-roots` turns on `tokio-rustls`, `rustls` and `webpki-roots`. The version did not change. The dev-dependency entry is removed because the normal one now covers it. |
 | `rustls` | 0.23.46 | `ring`, `std`, `tls12` | Not called yet. `tokio-tungstenite` takes `rustls` with default features off, so no crypto provider is compiled in; this entry names one (see below). `std` is needed by `tokio-rustls`; `tls12` lets a self-hosted relay behind an older proxy work and adds no crates. Off: `aws_lc_rs`, `logging`, `prefer-post-quantum`, `brotli`, `zlib`, `fips`. |
 
-The relay itself (`crates/octet-relay/Cargo.toml`) has one more direct dependency, `rustix` 1.1.5
-(locked 1.1.6), with default features off and `std` and `process` on. It is the copy `octet-hub`
-already uses, so it adds no package to `Cargo.lock`. The relay calls its safe `getrlimit` and
-`setrlimit` at start-up to raise the soft open-file limit to the hard one, which keeps the crate's
-`#![forbid(unsafe_code)]`.
+The relay itself (`crates/octet-relay/Cargo.toml`) has one more direct dependency, `rustix` 1.1.6,
+with default features off and `std` and `process` on. It is the copy `octet-hub` already uses, so it
+adds no package to `Cargo.lock`. The relay calls its safe `getrlimit` and `setrlimit` at start-up to
+raise the soft open-file limit to the hard one, which keeps the crate's `#![forbid(unsafe_code)]`.
 
 ## Crypto provider: `ring`, not `aws-lc-rs`
 
