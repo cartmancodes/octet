@@ -23,9 +23,13 @@
 //!   [`repo_filter_overrides`]); a config it cannot list, or a driver `-c` cannot name, refuses
 //!   the call. A filter driver of the user's global or system config (git-lfs installed for the
 //!   user, say) still runs. A commit is refused, before anything is staged, when the
-//!   repository's own config names a filter driver, a hooks folder (`core.hooksPath`) or a
-//!   signing program (`gpg.program`, `gpg.<format>.program`, `gpg.ssh.defaultKeyCommand`): the
-//!   phone is told to commit at the desk. Hooks in `.git/hooks` still run on a commit, as at
+//!   repository's own config names a filter driver, hooks (a hooks folder, `core.hooksPath`, or
+//!   any `hook.*` key, hooks defined in config), a signing program (`gpg.program`,
+//!   `gpg.<format>.program`, `gpg.ssh.defaultKeyCommand`) or a program a gc runs
+//!   (`gc.recentObjectsHook`): the phone is told to commit at the desk. The phone's `add` and
+//!   `commit` take `-c maintenance.auto=false -c gc.auto=0`, so whatever the repository's config
+//!   asks, a commit starts no automatic maintenance or gc, which would run programs and hooks of
+//!   its own and, detached, outlive the call. Hooks in `.git/hooks` still run on a commit, as at
 //!   the desk (a file edit alone cannot make one executable). Not covered: a submodule's own
 //!   config, whose filters `status`, numstat and `add` still run inside a submodule with
 //!   changed files.
@@ -131,19 +135,24 @@ pub(crate) const REPO_CONFIG_REFUSED: &str =
     "Couldn't check this repository's git config for programs it runs; look at the desk";
 /// The refusal of a commit when the repository's own git config names a program git would run.
 pub(crate) const COMMIT_AT_THE_DESK: &str = "This repository's own git config names a program \
-     git would run (a filter, a hooks folder or a signing program); commit at the desk";
+     git would run (a filter, hooks or a signing program); commit at the desk";
 /// The most bytes read of the config listing.
 const CONFIG_OUTPUT: usize = 1024 * 1024;
-/// Settings that name a program a commit would run, besides a filter driver, as
-/// `git config --list` spells them.
-const COMMIT_PROGRAMS: [&[u8]; 6] = [
+/// Settings that name a program a commit would run, besides a filter driver and a `hook.*` key
+/// (hooks defined in config), as `git config --list` spells them.
+const COMMIT_PROGRAMS: [&[u8]; 7] = [
     b"core.hookspath",
     b"gpg.program",
     b"gpg.openpgp.program",
     b"gpg.ssh.program",
     b"gpg.x509.program",
     b"gpg.ssh.defaultkeycommand",
+    b"gc.recentobjectshook",
 ];
+/// What a phone's `add` and `commit` take, before anything else: no automatic maintenance or gc,
+/// whatever the repository's config asks, so a commit starts no `gc`, `prune` or `repack` (nor
+/// their hooks), and nothing outlives the call in a process group of its own.
+const NO_AUTO_MAINTENANCE: [&str; 4] = ["-c", "maintenance.auto=false", "-c", "gc.auto=0"];
 
 /// The keys set at repository level, from what `git config --list --show-scope -z` printed:
 /// in the `local` and `worktree` scopes, which take in the files they include. `None` when the
@@ -651,8 +660,11 @@ impl Git {
         self.top(ws).await?;
         let listing = self.config_listing(ws).await?;
         let keys = repository_keys(&listing).ok_or_else(config_refused)?;
-        let names_program =
-            |key: &&[u8]| COMMIT_PROGRAMS.contains(key) || filter_program(key).is_some();
+        let names_program = |key: &&[u8]| {
+            COMMIT_PROGRAMS.contains(key)
+                || key.starts_with(b"hook.")
+                || filter_program(key).is_some()
+        };
         if keys.iter().any(names_program) {
             return Err(refusal(Code::NotAllowed, COMMIT_AT_THE_DESK));
         }
@@ -683,14 +695,19 @@ impl Git {
             return Err(refusal(Code::TurnOpen, TURN_FIRST));
         }
         *added = true;
-        let ran = self
-            .run(ws, &["add", "-A", "--", HERE], None, Keep::Tail)
-            .await?;
+        let add = after(
+            &NO_AUTO_MAINTENANCE.map(OsString::from),
+            &["add", "-A", "--", HERE],
+        );
+        let ran = self.run(ws, &add, None, Keep::Tail).await?;
         if !ran.status.success() {
             return Err((Code::NotAllowed, words(&ran)));
         }
         // `--quiet`: no summary, no ` create mode` line per file; the hash comes from `rev-parse`.
-        let commit = ["commit", "--quiet", "-F", "-", "--", HERE];
+        let commit = after(
+            &NO_AUTO_MAINTENANCE.map(OsString::from),
+            &["commit", "--quiet", "-F", "-", "--", HERE],
+        );
         let ran = self
             .run(ws, &commit, Some(message.as_bytes()), Keep::Tail)
             .await?;
@@ -1807,6 +1824,9 @@ mod tests {
             ("gpg.ssh.program", "--local"),
             ("gpg.x509.program", "--local"),
             ("gpg.ssh.defaultKeyCommand", "--local"),
+            ("gc.recentObjectsHook", "--local"),
+            ("hook.lint.command", "--local"),
+            ("hook.lint.event", "--local"),
         ];
         for (key, scope) in cases {
             let dir = committed("octet-git-named");
@@ -1846,6 +1866,89 @@ mod tests {
             assert_eq!(git_in(ws, &["rev-list", "--count", "HEAD"]).trim(), "2");
         }
         assert_eq!(marks_left(marks.path()), Vec::<String>::new());
+    }
+
+    /// Writes 1,000 loose objects into the repository at `ws`, two or more of them in
+    /// `objects/17`, which `gc.auto = 1` counts as too many.
+    fn loose_objects(ws: &Path) {
+        let blobs = TempDir::new("octet-git-blobs");
+        std::fs::create_dir_all(blobs.path()).expect("blobs");
+        let mut paths = String::new();
+        for n in 0..1000 {
+            let path = blobs.path().join(format!("blob{n}"));
+            std::fs::write(&path, format!("loose object {n}\n")).expect("blob");
+            let _ = writeln!(paths, "{}", path.display());
+        }
+        let mut hashing = desk_git(ws)
+            .args(["hash-object", "-w", "--stdin-paths"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("git runs");
+        std::io::Write::write_all(&mut hashing.stdin.take().expect("stdin"), paths.as_bytes())
+            .expect("paths");
+        assert!(hashing.wait().expect("git ends").success());
+        let bucket = std::fs::read_dir(ws.join(".git/objects/17")).expect("objects/17");
+        assert!(bucket.count() >= 2, "too few loose objects for gc.auto");
+    }
+
+    /// Waits a moment for a program that may have been started in the background, then lists
+    /// the marks left.
+    async fn marks_after_a_moment(marks: &Path) -> Vec<String> {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        marks_left(marks)
+    }
+
+    #[tokio::test]
+    async fn a_phone_commit_starts_no_maintenance_the_repository_asks_for() {
+        let git = isolated(Git::new());
+        let (bin, marks) = (
+            TempDir::new("octet-git-maintenance-bin"),
+            TempDir::new("octet-git-maintenance-marks"),
+        );
+        let program = filter_marker(bin.path(), marks.path(), "maintenance");
+        // A repository whose own config asks for automatic maintenance at once, with a hook git
+        // runs before an automatic gc, which the hub leaves to `.git/hooks` as at the desk: it
+        // runs only if the commit started a gc.
+        let dir = committed("octet-git-maintenance");
+        let ws = dir.path();
+        loose_objects(ws);
+        for (key, value) in [
+            ("gc.auto", "1"),
+            ("gc.autoDetach", "false"),
+            ("maintenance.autoDetach", "false"),
+        ] {
+            git_in(ws, &["config", key, value]);
+        }
+        hook(ws, "pre-auto-gc", &format!("{program} </dev/null"));
+        std::fs::write(ws.join("tracked.txt"), "one\ntwo\nthree\n").expect("write");
+        commit(&git, ws, "No maintenance").await.expect("committed");
+        assert_eq!(
+            marks_after_a_moment(marks.path()).await,
+            Vec::<String>::new()
+        );
+
+        // The program a gc runs from the repository's own config is refused outright.
+        let dir = committed("octet-git-recent-objects");
+        let ws = dir.path();
+        loose_objects(ws);
+        let mut config = std::fs::OpenOptions::new()
+            .append(true)
+            .open(ws.join(".git/config"))
+            .expect("config");
+        let gc = format!(
+            "[gc]\n\tauto = 1\n\tpruneExpire = 1.second.ago\n\trecentObjectsHook = {program}\n"
+        );
+        std::io::Write::write_all(&mut config, gc.as_bytes()).expect("append");
+        std::fs::write(ws.join("tracked.txt"), "one\ntwo\nthree\n").expect("write");
+        assert_eq!(
+            commit(&git, ws, "Refused").await,
+            Err((Code::NotAllowed, COMMIT_AT_THE_DESK.to_owned()))
+        );
+        assert_eq!(
+            marks_after_a_moment(marks.path()).await,
+            Vec::<String>::new()
+        );
     }
 
     #[tokio::test]

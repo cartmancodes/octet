@@ -827,10 +827,12 @@ It then creates no socket and no file, and the hub and the phone never see it.
   can't read refuses the call). Filter drivers in your global or system git
   config, such as git-lfs installed for you, still run. A commit from the phone
   is refused, with `commit at the desk`, when the repository's own config names
-  a filter driver, a hooks folder (`core.hooksPath`) or a signing program
-  (`gpg.program`, `gpg.ssh.program`, `gpg.x509.program`,
-  `gpg.ssh.defaultKeyCommand`); hooks in `.git/hooks` still run on a commit,
-  as at the desk. Not covered yet: a filter in a submodule's own config still
+  a filter driver, hooks (a hooks folder, `core.hooksPath`, or any `hook.*`
+  key), a signing program (`gpg.program`, `gpg.ssh.program`,
+  `gpg.x509.program`, `gpg.ssh.defaultKeyCommand`) or a program a gc runs
+  (`gc.recentObjectsHook`). A phone's commit never starts git's automatic
+  maintenance or gc, whatever the repository's config says; hooks in
+  `.git/hooks` still run on a commit, as at the desk. Not covered yet: a filter in a submodule's own config still
   runs when the submodule has changed files.
 - The phone can't run any other slash command, `!` shell commands or `/goal`,
   edit files outside a session, push or open a pull request, or see sessions
