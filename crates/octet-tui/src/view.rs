@@ -72,6 +72,8 @@ fn paint(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     frame.render_widget(Block::default().style(Style::default().bg(BG).fg(FG)), area);
     if area.width < 38 || area.height < 12 {
+        // No dialog is drawn: each must be shown again before a key answers it.
+        app.dialogs_hidden();
         frame.render_widget(
             Paragraph::new(
                 "Octet\n\nEnlarge the terminal to at least 38 × 12.\nPress Ctrl+C twice to quit.",

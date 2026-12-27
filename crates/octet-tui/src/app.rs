@@ -384,8 +384,8 @@ pub(crate) enum Guarded {
 /// and once typing has reached the dialog, Allow needs its key twice in a row.
 #[derive(Debug, Default)]
 pub(crate) struct Guard {
-    /// The dialog's first draw since it was hidden, or the last key that reached it since,
-    /// whichever is later; `None` while unseen.
+    /// The dialog's draw since it was last shown (first, or again after it was hidden), or the
+    /// last key that reached it since, whichever is later; `None` while unseen.
     quiet_from: Option<std::time::Instant>,
     /// Typing reached the dialog: a key other than an answer, scroll or Ctrl+C, or an answer
     /// key refused as too soon.
@@ -394,8 +394,6 @@ pub(crate) struct Guard {
     primed: bool,
     /// When typing last reached the dialog.
     typed_at: Option<std::time::Instant>,
-    /// The dialog has been drawn at least once.
-    seen: bool,
     /// The dialog was drawn while the terminal window was out of focus.
     drawn_away: bool,
     /// When the terminal window last regained focus.
@@ -416,17 +414,16 @@ impl Guard {
         }
     }
     /// The dialog was drawn: the quiet period runs from now, unless it was already on screen.
-    /// On its first draw, a key within [`TYPED_WINDOW`] before it (`last_key`, any key at all)
-    /// marks it typed-into: typing meant for the prompt may run on into it.
+    /// Each time it is shown (first drawn, or drawn again after it was covered or hidden), a key
+    /// within [`TYPED_WINDOW`] before it (`last_key`, any key at all) marks it typed-into:
+    /// typing meant for the prompt, or for whatever covered it, may run on into it.
     pub(crate) fn drawn(&mut self, last_key: Option<std::time::Instant>) {
         if self.quiet_from.is_some() {
             return;
         }
         let now = crate::clock::now();
         self.quiet_from = Some(now);
-        if !std::mem::replace(&mut self.seen, true)
-            && last_key.is_some_and(|at| now.saturating_duration_since(at) < TYPED_WINDOW)
-        {
+        if last_key.is_some_and(|at| now.saturating_duration_since(at) < TYPED_WINDOW) {
             self.typed(now);
         }
     }
@@ -1166,6 +1163,20 @@ impl App {
     pub(crate) fn goal_save_failed(&mut self, error: impl std::fmt::Display, paused: bool) {
         let paused = if paused { "; paused" } else { "" };
         self.error(format!("Goal persistence failed{paused}: {error}"));
+    }
+    /// Nothing of the interface can be seen (the terminal is too small, or an editor or the
+    /// shell has it): every dialog must be shown again before a key answers it.
+    pub(crate) fn dialogs_hidden(&mut self) {
+        self.overlay.approval_hidden();
+        if let Some(wait) = self.pairing.as_mut() {
+            wait.hidden();
+        }
+    }
+    /// The interface has the terminal back from an editor or the shell. The keys typed there
+    /// count as a key just now, so a dialog shown again straight after is typed into.
+    pub(crate) fn terminal_back(&mut self) {
+        self.dialogs_hidden();
+        self.last_key = Some(crate::clock::now());
     }
     /// The pairing question waits for the owner's answer.
     pub(crate) fn pairing_asked(&self) -> bool {

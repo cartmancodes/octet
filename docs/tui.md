@@ -169,8 +169,9 @@ oversized paste leaves the draft intact; a paste while a dialog is open is
 dropped, with a hint. Approval requests are never answered by pasted text (a paste at
 an approval or the pairing question counts as typing at it, below), and
 answer keys count only once the keyboard has been quiet for 0.4 seconds with the
-dialog on screen: the wait starts when it appears (again, after help, the palette
-or Ctrl+G's editor covered it), and every key that reaches it, a refused answer key
+dialog on screen: the wait starts when it appears (again, after help, the palette,
+an approval over the pairing question, Ctrl+G's editor, Ctrl+Z or a terminal too
+small to draw it hid it), and every key that reaches it, a refused answer key
 or a scroll key too, starts the wait again, so a sentence you were typing for the
 prompt cannot answer it. An answer key carries no Control or Alt (Ctrl+A, Alt+A or
 Ctrl+Y is typing). Once any key other than an answer key, PgUp/PgDn or Ctrl+C,
@@ -181,9 +182,10 @@ of focus a dialog counts as unseen, and when focus returns its next draw is a
 fresh first view, typed into if the dialog first appeared while the window was
 away or a key comes within 0.4 seconds of the return. A terminal that sends no
 focus reports (tmux forwards them only with `set -g focus-events on`) works as
-if the window always had focus. A key of any kind in the two seconds before a dialog is first drawn
-(a prompt you were typing, or the key that answered the approval before it)
-counts the same way, and so does typing at the approval it replaces in its last
+if the window always had focus. A key of any kind in the two seconds before a dialog is shown,
+first or again after it was hidden (a prompt you were typing, the key that answered the
+approval before it, prose typed at an approval drawn over the pairing question, the key
+that closed help, or the editor or shell Octet has just come back from), counts the same way, and so does typing at the approval it replaces in its last
 two seconds; `D` and Esc still deny with one key. The pairing question asks the
 same way: `Y` twice after typing, `N`, Enter or Esc once. Answers from the phone
 keep their own guard. Approval expiration (120 seconds by default; `--approval-timeout SECONDS`

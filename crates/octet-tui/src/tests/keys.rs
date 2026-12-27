@@ -2177,3 +2177,59 @@ async fn the_typed_into_keys_row_is_whole_at_the_narrowest_width() {
         assert!(shown.contains(wanted), "{wanted}\n{text}");
     }
 }
+/// The mirror: an approval seen, then covered (help, as `/help` opens it), keys typed while it is
+/// covered (they go to help), then shown again: a fresh first view, so the typing counts.
+#[tokio::test]
+async fn an_approval_shown_again_after_being_covered_counts_the_typing_before_it() {
+    let mut app = app();
+    let vendor = RecordingVendor::default();
+    app.event(crate::test_support::approval(7, "rm -rf build"));
+    drawn(&mut app);
+    crate::clock::advance(Duration::from_secs(3));
+    app.overlay.help = true;
+    drawn(&mut app);
+    for c in "please add a cache".chars() {
+        key_action(&mut app, &vendor, key(KeyCode::Char(c))).await;
+    }
+    key_action(&mut app, &vendor, key(KeyCode::Esc)).await;
+    assert!(!app.overlay.help);
+    crate::clock::advance(Duration::from_millis(100));
+    let text = screen_text(&mut app);
+    assert!(text.contains("Allow needs A twice"), "{text}");
+    crate::clock::advance(Duration::from_millis(500));
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(vendor.sent.borrow().is_empty(), "one A allowed");
+    // Shown again with no key in the two seconds before, it is not typed into.
+    let mut quiet = super::app();
+    quiet.event(crate::test_support::approval(8, "rm -rf build"));
+    drawn(&mut quiet);
+    quiet.overlay.help = true;
+    drawn(&mut quiet);
+    quiet.overlay.help = false;
+    crate::clock::advance(Duration::from_secs(3));
+    assert!(!screen_text(&mut quiet).contains("Allow needs A twice"));
+}
+/// A terminal too small to draw the dialog hides it: shown again, it waits its quiet period
+/// anew, and keys typed while it could not be seen count.
+#[tokio::test]
+async fn a_terminal_too_small_for_the_dialog_hides_it() {
+    use ratatui::{Terminal, backend::TestBackend};
+    let mut app = app();
+    let vendor = RecordingVendor::default();
+    app.event(crate::test_support::approval(7, "rm -rf build"));
+    drawn(&mut app);
+    crate::clock::advance(Duration::from_secs(3));
+    assert!(app.overlay.approval_armed());
+    let mut small = Terminal::new(TestBackend::new(30, 10)).unwrap();
+    small
+        .draw(|frame| crate::view::draw(frame, &mut app))
+        .unwrap();
+    assert!(!app.overlay.approval_armed(), "armed while not drawn");
+    crate::clock::advance(Duration::from_secs(1));
+    // Drawn again after a key: typed into, and waiting anew.
+    key_action(&mut app, &vendor, key(KeyCode::PageDown)).await;
+    crate::clock::advance(Duration::from_millis(100));
+    let text = screen_text(&mut app);
+    assert!(text.contains("Allow needs A twice"), "{text}");
+    assert!(!app.overlay.approval_armed());
+}

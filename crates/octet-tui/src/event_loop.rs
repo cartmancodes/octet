@@ -285,7 +285,7 @@ impl Loop<'_> {
                 self.stop_editor().await;
                 return Ok(Some(Exit::Quit));
             }
-            Wake::Suspend => self.suspend()?,
+            Wake::Suspend => self.suspend(app)?,
         }
         self.dirty = true;
         self.share(app).await;
@@ -364,7 +364,7 @@ impl Loop<'_> {
                     running.cancel();
                 }
             }
-            Action::Suspend => self.suspend()?,
+            Action::Suspend => self.suspend(app)?,
             Action::Exit(exit) => return Ok(Some(exit)),
         }
         Ok(None)
@@ -380,10 +380,10 @@ impl Loop<'_> {
                 return Ok(());
             }
         };
-        // Stop reading keys so the editor gets them all. A waiting approval
+        // Stop reading keys so the editor gets them all. A waiting dialog
         // is hidden behind it, and must be seen again before a key answers.
         self.keys.reader = None;
-        app.overlay.approval_hidden();
+        app.dialogs_hidden();
         TerminalGuard::restore();
         let (program, args) = edit.command();
         match tokio::process::Command::new(program)
@@ -394,6 +394,7 @@ impl Loop<'_> {
             Ok(child) => self.editing = Some((child, edit)),
             Err(error) => {
                 regain_terminal(self.guard, self.terminal, &mut self.keys.reader)?;
+                app.terminal_back();
                 app.note(format!("Cannot start {}: {error}", edit.editor));
             }
         }
@@ -409,6 +410,7 @@ impl Loop<'_> {
         // of it; clear the record first.
         let _ = crossterm::terminal::disable_raw_mode();
         regain_terminal(self.guard, self.terminal, &mut self.keys.reader)?;
+        app.terminal_back();
         let code = status.as_ref().ok().and_then(ExitStatus::code);
         match edit.finish(code) {
             Ok(text) => app.composer.editor.set(text),
@@ -419,7 +421,7 @@ impl Loop<'_> {
 
     /// Ctrl+Z or SIGTSTP: suspends to the shell. While the editor has the
     /// terminal it restores it on `fg`; Octet only stops alongside it.
-    fn suspend(&mut self) -> io::Result<()> {
+    fn suspend(&mut self, app: &mut App) -> io::Result<()> {
         if self.editing.is_some() {
             // SAFETY: raise only delivers SIGSTOP to this process.
             unsafe {
@@ -427,7 +429,10 @@ impl Loop<'_> {
             }
             return Ok(());
         }
+        // The shell has the terminal until `fg`: a waiting dialog must be seen again after.
+        app.dialogs_hidden();
         self.guard.suspend()?;
+        app.terminal_back();
         fit(self.terminal)
     }
 

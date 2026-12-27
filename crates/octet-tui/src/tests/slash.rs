@@ -607,6 +607,49 @@ mod remote_control {
         }
     }
 
+    /// The review's sequence: the question seen, an approval drawn over it, prose typed (the
+    /// keys go to the approval), the approval gone 0.1 s after the last key, answered with D or
+    /// closed by itself (a timeout, a cancel, the phone's answer). Shown again, the question is
+    /// a fresh first view: the typing counts, so one Y half a second later does not say yes.
+    #[tokio::test(start_paused = true)]
+    async fn the_question_shown_again_after_an_approval_counts_the_typing_before_it() {
+        use std::time::Duration;
+        for answered in [true, false] {
+            let hub = Hub::new(vec![question(HELD, false)]);
+            let mut app = app();
+            open(&mut app, &hub).await;
+            told(&mut app).await;
+            screen(&mut app);
+            crate::clock::advance(Duration::from_secs(3));
+            app.event(crate::test_support::approval(9, "rm -rf build"));
+            screen(&mut app);
+            crate::clock::advance(Duration::from_secs(3));
+            for c in "please add a cache".chars() {
+                press(&mut app, KeyCode::Char(c)).await;
+            }
+            if answered {
+                crate::clock::advance(Duration::from_secs(1));
+                press(&mut app, KeyCode::Char('d')).await;
+            } else {
+                app.event(octet_core::Event::ApprovalClosed(9));
+            }
+            assert!(app.overlay.approvals.is_empty(), "answered: {answered}");
+            crate::clock::advance(Duration::from_millis(100));
+            let shown = screen(&mut app);
+            assert!(
+                shown.contains("Yes needs Y twice"),
+                "answered: {answered}\n{shown}"
+            );
+            crate::clock::advance(Duration::from_millis(500));
+            press(&mut app, KeyCode::Char('y')).await;
+            assert_eq!(
+                asking(&app).as_deref(),
+                Some(ASKS),
+                "one Y said yes (answered: {answered})"
+            );
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn the_pairing_question_seen_again_after_focus_returns_is_a_fresh_view() {
         let quiet = crate::app::APPROVAL_ARM + std::time::Duration::from_millis(50);
