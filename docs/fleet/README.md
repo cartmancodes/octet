@@ -60,7 +60,8 @@ not trusted before needs `--trust`, and write steps' approvals are denied.
 `status` lists every run; a run that cannot be read (a start that died while writing its files,
 or a damaged file) is listed as `unreadable`, with its error on stderr, and the others are still
 shown. `OCTET_FLEET_TEST_PAUSE_DIR` is for Octet's own tests only: never set it (each of its
-pauses waits up to five minutes for a file a test writes).
+pauses waits up to five minutes for a file a test writes). A release build ignores it; only a
+debug or test build reads it.
 
 ## Writing a workflow
 
