@@ -720,7 +720,10 @@ mod tests {
         let resolved = |path: &Path| path.canonicalize().unwrap();
         // Inside the home folder: up to, not including, the home folder.
         assert_eq!(above_in(&start, Some(&home)), [resolved(&home.join("a"))]);
-        assert_eq!(above_in(&home.join("a"), Some(&home)), Vec::<PathBuf>::new());
+        assert_eq!(
+            above_in(&home.join("a"), Some(&home)),
+            Vec::<PathBuf>::new()
+        );
         // The same, with the home folder named through a link.
         let link = root.path().join("home-link");
         symlink(&home, &link).unwrap();
@@ -733,7 +736,10 @@ mod tests {
         let elsewhere = root.path().join("elsewhere/x");
         std::fs::create_dir_all(&elsewhere).unwrap();
         let walked = above_in(&elsewhere, Some(&home));
-        assert_eq!(walked.first(), Some(&resolved(&root.path().join("elsewhere"))));
+        assert_eq!(
+            walked.first(),
+            Some(&resolved(&root.path().join("elsewhere")))
+        );
         assert_eq!(walked.last().map(PathBuf::as_path), Some(Path::new("/")));
         // No home folder known: to `/`.
         assert_eq!(
@@ -772,7 +778,10 @@ mod tests {
         let cwd = repo.join("ws");
         std::fs::create_dir_all(&cwd).unwrap();
         for (made, what) in [
-            (".agents/hooks.json", ".agents/hooks.json: not a regular file"),
+            (
+                ".agents/hooks.json",
+                ".agents/hooks.json: not a regular file",
+            ),
             (".agents/plugins/", ".agents/plugins: not a folder"),
         ] {
             std::fs::remove_dir_all(repo.join(".agents")).ok();

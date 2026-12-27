@@ -226,9 +226,8 @@ fn tool_folders() -> &'static [PathBuf] {
     static FOLDERS: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
     FOLDERS.get_or_init(|| {
         let mut folders: Vec<PathBuf> = SYSTEM_BIN.iter().map(PathBuf::from).collect();
-        folders.extend(
-            own_user_name().and_then(|name| per_user_bin(Path::new(NIX_PER_USER), &name)),
-        );
+        folders
+            .extend(own_user_name().and_then(|name| per_user_bin(Path::new(NIX_PER_USER), &name)));
         let default = Path::new(NIX_DEFAULT_BIN);
         if root_owned(default) {
             folders.push(default.to_path_buf());
@@ -896,7 +895,10 @@ mod tests {
         assert_eq!(per_user_bin(mine.path(), std::ffi::OsStr::new("me")), None);
         // A name that would leave the folder is refused.
         for name in ["", ".", "..", "../usr", "a/b"] {
-            assert_eq!(per_user_bin(Path::new("/"), std::ffi::OsStr::new(name)), None);
+            assert_eq!(
+                per_user_bin(Path::new("/"), std::ffi::OsStr::new(name)),
+                None
+            );
         }
         let folders = tool_folders();
         assert_eq!(
@@ -916,11 +918,7 @@ mod tests {
     #[test]
     fn a_chosen_keychain_whose_tool_is_gone_says_so_and_names_the_file_setting() {
         let folders = [PathBuf::from("/usr/bin"), PathBuf::from("/bin")];
-        match tool_missing(
-            linux_read().program,
-            StoreError::Unavailable,
-            &folders,
-        ) {
+        match tool_missing(linux_read().program, StoreError::Unavailable, &folders) {
             StoreError::Failed(text) => assert_eq!(
                 text,
                 "The key is kept in the keychain, but secret-tool is in none of /usr/bin, /bin: \
