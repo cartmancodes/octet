@@ -635,7 +635,13 @@ Antigravity loads a workspace's `.agents/` configuration: `hooks.json`,
 `mcp_config.json` and the files under `plugins/`. A hook runs a command with
 no approval request, so Octet starts Antigravity in a workspace with such files
 only once you trust them. Without that, the session does not start and names
-the files. `/trust` records the workspace (its path and a fingerprint of the
+the files. Octet checks the folder it starts in and every folder above it up
+to the repository's top (the nearest folder with a `.git`), or up to the
+filesystem root outside a repository, since Antigravity may load a parent's
+`.agents/` too (not verified with a real `agy`). Each folder is trusted on
+its own: a refusal for a folder above names it, and you trust it by starting
+Octet in that folder and typing `/trust` there; `--trust-workspace-config`
+covers every checked folder as it was at the start. `/trust` records the workspace (its path and a fingerprint of the
 files) as trusted, in `antigravity/trusted-workspaces.json` beside the
 journals, and reconnects; it is refused during a turn and for another
 provider. `--trust-workspace-config` trusts, for one run (`--print` too), the
