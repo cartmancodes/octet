@@ -2233,3 +2233,48 @@ async fn a_terminal_too_small_for_the_dialog_hides_it() {
     assert!(text.contains("Allow needs A twice"), "{text}");
     assert!(!app.overlay.approval_armed());
 }
+/// A terminal that reports focus lost and never focus regained (a tmux pane switch, a dropped
+/// report) does not lock the dialog: a key or a paste while out of focus counts as focus
+/// regained, and the dialog is then a fresh view that was typed into.
+#[tokio::test]
+async fn a_key_after_focus_lost_with_no_focus_regained_counts_as_regaining_it() {
+    let quiet = crate::app::APPROVAL_ARM + Duration::from_millis(50);
+    for deny in [true, false] {
+        let mut app = app();
+        let vendor = RecordingVendor::default();
+        app.event(crate::test_support::approval(7, "rm -rf build"));
+        drawn(&mut app);
+        crate::input::focus(&mut app, false);
+        drawn(&mut app);
+        crate::clock::advance(Duration::from_secs(3));
+        let answer = if deny { 'd' } else { 'a' };
+        // The first key comes back to a dialog not seen yet: refused, and typing.
+        key_action(&mut app, &vendor, key(KeyCode::Char(answer))).await;
+        assert!(vendor.sent.borrow().is_empty(), "deny: {deny}");
+        assert!(app.focused);
+        drawn(&mut app);
+        crate::clock::advance(quiet);
+        key_action(&mut app, &vendor, key(KeyCode::Char(answer))).await;
+        if !deny {
+            assert!(vendor.sent.borrow().is_empty(), "one A allowed");
+            crate::clock::advance(quiet);
+            key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+        }
+        assert!(
+            matches!(
+                vendor.sent.borrow().as_slice(),
+                [Command::Answer { id: 7, allow }] if *allow != deny
+            ),
+            "deny: {deny}: {:?}",
+            vendor.sent.borrow()
+        );
+    }
+    // A paste out of focus counts as focus regained too.
+    let mut app = app();
+    app.event(crate::test_support::approval(8, "rm -rf build"));
+    drawn(&mut app);
+    crate::input::focus(&mut app, false);
+    drawn(&mut app);
+    crate::input::paste(&mut app, "x");
+    assert!(app.focused);
+}

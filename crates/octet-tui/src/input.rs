@@ -416,6 +416,7 @@ pub(crate) fn size_label(bytes: usize) -> String {
 /// Pasted text goes into the draft, tabs and all, unless a dialog has
 /// focus; then it is dropped with a hint.
 pub(crate) fn paste(app: &mut App, value: &str) {
+    focus_back(app);
     // A paste is typing: at an approval or the pairing question it restarts the quiet period and
     // marks the dialog typed-into, as a stray key does.
     app.last_key = Some(crate::clock::now());
@@ -447,6 +448,13 @@ pub(crate) fn paste(app: &mut App, value: &str) {
     }
     refresh_completion(app);
 }
+/// A key or a paste while the terminal says the window is out of focus: the window has focus
+/// after all (the report of its return was lost, or never sent), so it counts as regained.
+fn focus_back(app: &mut App) {
+    if !app.focused {
+        focus(app, true);
+    }
+}
 /// The terminal window lost (`gained` false) or regained focus.
 /// Out of focus, a dialog counts as hidden; back in focus, its next draw is a fresh first view.
 pub(crate) fn focus(app: &mut App, gained: bool) {
@@ -463,6 +471,7 @@ pub(crate) fn focus(app: &mut App, gained: bool) {
 /// One key. Dialogs take keys first (help, an approval, the pairing question,
 /// the palette, a popup); otherwise the key edits or sends the draft.
 pub(crate) async fn key_action(app: &mut App, vendor: &dyn Vendor, key: KeyEvent) -> Action {
+    focus_back(app);
     app.last_key = Some(crate::clock::now());
     // Any key ends a pending quit; only a second Ctrl+C in time completes it.
     let quit_armed = app.quit_armed.take();
