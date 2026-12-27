@@ -223,7 +223,9 @@ carry binary only.
   waiting and spliced, foreground and background alike; a ceiling on channels and on sockets
   across the whole relay, and one on connections still sending their HTTP request (counted from
   the moment they are accepted, so a flood of slow requests cannot use up file descriptors); a
-  per-address limit on new connections and on channel registrations; a
+  per-address limit on new connections and on channel registrations, and a cap on what one
+  address holds at once (registered channels and open sockets, counted for an IPv4 address or
+  an IPv6 /64 and again for an IPv6 /48, with no idle expiry, since a hub may wait days); a
   byte-rate limit per connection with a burst allowance large enough for a journal replay; and a
   10 second limit on an unspliced phone socket. Over a limit, the relay refuses the newcomer and
   never drops an established splice.

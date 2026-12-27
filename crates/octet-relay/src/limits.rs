@@ -22,6 +22,19 @@ pub struct Limits {
     /// is accepted, unread. A connection gives its place back once its request is read (or it
     /// sent none within [`Limits::unspliced`]), before it takes a socket.
     pub handshakes: usize,
+    /// Registered channels one client address (an IPv4 address, or an IPv6 /64) holds at once,
+    /// counted under the address each registration came from for as long as it lasts; one more
+    /// is closed with 4429 (one that replaces a channel this address already holds adds none).
+    pub channels_per_address: usize,
+    /// WebSocket connections one client address holds open at once, control, phone and data
+    /// alike; one more is closed with 4429 as soon as it is upgraded.
+    pub sockets_per_address: usize,
+    /// [`Limits::channels_per_address`] for an IPv6 /48 as a whole, beside the count for each /64
+    /// in it.
+    pub channels_per_ipv6_48: usize,
+    /// [`Limits::sockets_per_address`] for an IPv6 /48 as a whole, beside the count for each /64
+    /// in it.
+    pub sockets_per_ipv6_48: usize,
     /// Phone sockets one client address may open per minute; one more is closed with 4429.
     pub connects_per_minute: u32,
     /// Hub control sockets (registration attempts) one client address may open per minute; one
@@ -50,6 +63,10 @@ impl Default for Limits {
             channels: 5_000,
             sockets: 20_000,
             handshakes: 2_000,
+            channels_per_address: 8,
+            sockets_per_address: 64,
+            channels_per_ipv6_48: 64,
+            sockets_per_ipv6_48: 1_024,
             connects_per_minute: 30,
             registrations_per_minute: 10,
             bytes_per_second: 262_144,

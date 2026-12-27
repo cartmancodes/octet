@@ -267,16 +267,133 @@ struct State {
     connects: Addresses,
     /// Hub control sockets per client address.
     registrations: Addresses,
+    /// What each address key holds at once; a key holding nothing has no entry.
+    holding: HashMap<String, Holding>,
     /// The number the last registration was given.
     last_registration: u64,
     /// What happened since the last report.
     counts: Counts,
 }
 
+/// A client address as the per-address limits count it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Client {
+    /// Its key: an IPv4 address as it is, an IPv6 one by its /64.
+    key: String,
+    /// The /48 an IPv6 address is in, which has caps of its own; none for IPv4.
+    wide: Option<String>,
+}
+
+impl Client {
+    fn of(ip: IpAddr) -> Self {
+        let wide = match ip {
+            IpAddr::V6(v6) if v6.to_ipv4_mapped().is_none() => {
+                let [a, b, c, ..] = v6.segments();
+                Some(format!("{a:x}:{b:x}:{c:x}::/48"))
+            }
+            _ => None,
+        };
+        Self {
+            key: address_key(ip),
+            wide,
+        }
+    }
+
+    /// The keys it is counted under.
+    fn keys(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.key.as_str()).chain(self.wide.as_deref())
+    }
+
+    /// The keys it is counted under, each with its cap on `kind`.
+    fn caps(&self, limits: &Limits, kind: Kind) -> impl Iterator<Item = (&str, usize)> {
+        let (narrow, wide) = match kind {
+            Kind::Channels => (limits.channels_per_address, limits.channels_per_ipv6_48),
+            Kind::Sockets => (limits.sockets_per_address, limits.sockets_per_ipv6_48),
+        };
+        std::iter::once((self.key.as_str(), narrow))
+            .chain(self.wide.as_deref().map(|key| (key, wide)))
+    }
+}
+
+/// What an address key may hold only so much of at once.
+#[derive(Debug, Clone, Copy)]
+enum Kind {
+    /// Registered channels.
+    Channels,
+    /// Open sockets.
+    Sockets,
+}
+
+/// What one address key holds at once.
+#[derive(Debug, Default)]
+struct Holding {
+    channels: usize,
+    sockets: usize,
+}
+
+impl Holding {
+    fn count(&self, kind: Kind) -> usize {
+        match kind {
+            Kind::Channels => self.channels,
+            Kind::Sockets => self.sockets,
+        }
+    }
+
+    fn of(&mut self, kind: Kind) -> &mut usize {
+        match kind {
+            Kind::Channels => &mut self.channels,
+            Kind::Sockets => &mut self.sockets,
+        }
+    }
+}
+
+impl State {
+    /// Whether `client` may hold one more of `kind` under every cap, counting what `freed`
+    /// lets go of at the same moment as gone.
+    fn has_room(
+        &self,
+        limits: &Limits,
+        client: &Client,
+        kind: Kind,
+        freed: Option<&Client>,
+    ) -> bool {
+        client.caps(limits, kind).all(|(key, cap)| {
+            let held = self
+                .holding
+                .get(key)
+                .map_or(0, |holding| holding.count(kind));
+            let freed = freed.is_some_and(|freed| freed.keys().any(|freed| freed == key));
+            held.saturating_sub(usize::from(freed)) < cap
+        })
+    }
+
+    /// Counts one more of `kind` for `client`.
+    fn hold(&mut self, client: &Client, kind: Kind) {
+        for key in client.keys() {
+            *self.holding.entry(key.to_owned()).or_default().of(kind) += 1;
+        }
+    }
+
+    /// Counts one fewer of `kind` for `client`, forgetting a key that then holds nothing.
+    fn release(&mut self, client: &Client, kind: Kind) {
+        for key in client.keys() {
+            if let Some(holding) = self.holding.get_mut(key) {
+                let count = holding.of(kind);
+                *count = count.saturating_sub(1);
+                if holding.channels == 0 && holding.sockets == 0 {
+                    self.holding.remove(key);
+                }
+            }
+        }
+    }
+}
+
 /// One hub's registration of a channel.
 struct Registration {
     /// Tells this registration from an earlier or later one of the same channel.
     number: u64,
+    /// The address it came from, which holds the channel while it lasts.
+    client: Client,
     /// The connection ids its control connection is to announce.
     connects: mpsc::Sender<String>,
     /// Its phone sockets, waiting and spliced, by connection id.
@@ -347,6 +464,7 @@ impl Shared {
             channels: HashMap::new(),
             connects: Addresses::new(config.limits.connects_per_minute),
             registrations: Addresses::new(config.limits.registrations_per_minute),
+            holding: HashMap::new(),
             last_registration: 0,
             counts: Counts::default(),
         };
@@ -414,13 +532,24 @@ impl Shared {
         admitted
     }
 
-    /// Makes `channel` this hub's, replacing any registration it had: the guard that ends it,
-    /// and where the connection ids to announce come from. `None` at the channel ceiling.
-    fn register(self: &Arc<Self>, channel: &str) -> Option<(Held, mpsc::Receiver<String>)> {
+    /// Makes `channel` the hub's at `client`, replacing any registration it had: the guard
+    /// that ends it, and where the connection ids to announce come from. `None` at the channel
+    /// ceiling, or when `client` holds all the channels it may.
+    fn register(
+        self: &Arc<Self>,
+        channel: &str,
+        client: &Client,
+    ) -> Option<(Held, mpsc::Receiver<String>)> {
         let (connects, ids) = mpsc::channel(self.limits.phones_per_channel.max(1));
         let (ended, _) = watch::channel(());
         let mut state = self.state();
-        if !state.channels.contains_key(channel) && state.channels.len() >= self.limits.channels {
+        let replacing = state
+            .channels
+            .get(channel)
+            .map(|registration| registration.client.clone());
+        if (replacing.is_none() && state.channels.len() >= self.limits.channels)
+            || !state.has_room(&self.limits, client, Kind::Channels, replacing.as_ref())
+        {
             state.counts.limited += 1;
             return None;
         }
@@ -428,13 +557,16 @@ impl Shared {
         let number = state.last_registration;
         let registration = Registration {
             number,
+            client: client.clone(),
             connects,
             phones: HashMap::new(),
             ended,
         };
         let replaced = state.channels.insert(channel.to_owned(), registration);
+        state.hold(client, Kind::Channels);
         state.counts.registered += 1;
-        if replaced.is_some() {
+        if let Some(replaced) = &replaced {
+            state.release(&replaced.client, Kind::Channels);
             state.counts.replaced += 1;
         }
         drop(state);
@@ -522,6 +654,9 @@ impl Drop for Held {
         } else {
             None
         };
+        if let Some(ended) = &ended {
+            state.release(&ended.client, Kind::Channels);
+        }
         drop(state);
         drop(ended);
     }
@@ -557,25 +692,46 @@ struct Joined {
     ended: watch::Receiver<()>,
 }
 
-/// One open WebSocket, counted against [`Limits::sockets`] until dropped.
-struct Seat(Arc<Shared>);
+/// One open WebSocket, counted against [`Limits::sockets`] and its address's caps until
+/// dropped.
+struct Seat {
+    shared: Arc<Shared>,
+    client: Client,
+}
+
+/// Why a socket was refused a seat.
+enum Unseated {
+    /// The relay is at its socket ceiling.
+    Full,
+    /// The client's address holds all the sockets it may.
+    Crowded,
+}
 
 impl Seat {
-    fn take(shared: &Arc<Shared>) -> Option<Self> {
+    fn take(shared: &Arc<Shared>, client: &Client) -> Result<Self, Unseated> {
         let mut state = shared.state();
         if state.sockets >= shared.limits.sockets {
             state.counts.full += 1;
-            return None;
+            return Err(Unseated::Full);
+        }
+        if !state.has_room(&shared.limits, client, Kind::Sockets, None) {
+            state.counts.limited += 1;
+            return Err(Unseated::Crowded);
         }
         state.sockets += 1;
-        Some(Self(Arc::clone(shared)))
+        state.hold(client, Kind::Sockets);
+        Ok(Self {
+            shared: Arc::clone(shared),
+            client: client.clone(),
+        })
     }
 }
 
 impl Drop for Seat {
     fn drop(&mut self) {
-        let mut state = self.0.state();
+        let mut state = self.shared.state();
         state.sockets = state.sockets.saturating_sub(1);
+        state.release(&self.client, Kind::Sockets);
     }
 }
 
@@ -648,7 +804,7 @@ enum Decision {
     Upgrade {
         route: Route,
         key: String,
-        address: String,
+        address: Client,
     },
 }
 
@@ -696,8 +852,16 @@ async fn connection(
             address,
         } => (route, key, address),
     };
-    let Some(seat) = Seat::take(&shared) else {
-        return respond(stream, 503, false).await;
+    let seat = match Seat::take(&shared, &address) {
+        Ok(seat) => seat,
+        Err(Unseated::Full) => return respond(stream, 503, false).await,
+        // Refused like the other per-address limits, after the upgrade, holding no seat.
+        Err(Unseated::Crowded) => {
+            if let Some(socket) = upgrade(stream, &key, &shared.limits).await {
+                close(socket, LIMIT, "too many sockets from one address").await;
+            }
+            return;
+        }
     };
     let upgrading = match route {
         Route::Hub(channel) => Upgrading::Hub(channel),
@@ -864,7 +1028,7 @@ fn client_address(
     headers: &[httparse::Header<'_>],
     peer: SocketAddr,
     address_header: Option<&str>,
-) -> String {
+) -> Client {
     let named = address_header
         .and_then(|name| values(headers, name).next_back())
         .and_then(|value| value.rsplit(',').next())
@@ -875,7 +1039,7 @@ fn client_address(
                 .or_else(|_| address.parse::<SocketAddr>().map(|socket| socket.ip()))
                 .ok()
         });
-    address_key(named.unwrap_or_else(|| peer.ip()))
+    Client::of(named.unwrap_or_else(|| peer.ip()))
 }
 
 /// The rate-limit key of `ip`: an IPv4 address as it is, and an IPv6 one by its /64, which is
@@ -1063,9 +1227,9 @@ enum ControlEnd {
 
 /// A hub's control connection to `channel` from `address`: the challenge, the registration,
 /// then the `connect`s for its phones until it ends.
-async fn control(shared: &Arc<Shared>, mut socket: Socket, channel: &str, address: &str) {
+async fn control(shared: &Arc<Shared>, mut socket: Socket, channel: &str, address: &Client) {
     let limits = &shared.limits;
-    if !shared.admit(address, true) {
+    if !shared.admit(&address.key, true) {
         return close(socket, LIMIT, "too many registrations").await;
     }
     let mut challenge = [0; 32];
@@ -1106,7 +1270,7 @@ async fn control(shared: &Arc<Shared>, mut socket: Socket, channel: &str, addres
         shared.count(|counts| &mut counts.bad_registrations);
         return close(socket, BAD_REGISTRATION, "bad registration").await;
     }
-    let Some((held, ids)) = shared.register(channel) else {
+    let Some((held, ids)) = shared.register(channel, address) else {
         return close(socket, LIMIT, "too many channels").await;
     };
     let registered = json!({"registered": true}).to_string();
@@ -1186,8 +1350,8 @@ async fn announce(
 /// A phone socket on `channel` from `address`: a place in the registration, a `connect` to the
 /// hub, and, once the hub's data connection arrives, the splice. The phone is not read before
 /// then, so nothing it sends is taken in for a hub that is not there yet.
-async fn phone(shared: &Arc<Shared>, socket: Socket, channel: &str, address: &str) {
-    if !shared.admit(address, false) {
+async fn phone(shared: &Arc<Shared>, socket: Socket, channel: &str, address: &Client) {
+    if !shared.admit(&address.key, false) {
         return close(socket, LIMIT, "too many connections").await;
     }
     let Joined {

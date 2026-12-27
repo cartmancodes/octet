@@ -60,6 +60,10 @@ fn roomy_limits() -> Limits {
     Limits {
         connects_per_minute: 10_000,
         registrations_per_minute: 10_000,
+        channels_per_address: 10_000,
+        sockets_per_address: 10_000,
+        channels_per_ipv6_48: 10_000,
+        sockets_per_ipv6_48: 10_000,
         ..Limits::default()
     }
 }
@@ -1184,4 +1188,443 @@ async fn an_ipv6_address_counts_by_its_64_and_a_mapped_ipv4_as_the_ipv4() {
     assert_eq!(from("198.51.100.4").await, Some(4404));
     assert_eq!(from("::ffff:198.51.100.4").await, Some(4429));
     assert_eq!(from("198.51.100.4:5555").await, Some(4429));
+}
+
+/// The next text message as JSON, past pings, or how the connection ended: its close code, or
+/// `None` with no close frame.
+async fn text_or_close(ws: &mut Ws) -> Result<Value, Option<u16>> {
+    within(async {
+        loop {
+            match ws.next().await {
+                Some(Ok(Message::Text(text))) => {
+                    return Ok(serde_json::from_str(&text).expect("JSON"));
+                }
+                Some(Ok(Message::Close(frame))) => {
+                    return Err(frame.map(|frame| u16::from(frame.code)));
+                }
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                Some(Ok(message)) => panic!("expected a text message, got {message:?}"),
+                Some(Err(_)) | None => return Err(None),
+            }
+        }
+    })
+    .await
+}
+
+/// A control connection opened with `headers` that has been sent its challenge (and holds a
+/// socket while it goes unanswered), or the close code it was refused with.
+async fn try_control(addr: SocketAddr, headers: &[(&str, &str)]) -> Result<Ws, Option<u16>> {
+    let path = hub_path(&channel_of(&new_key()));
+    let mut control = try_open(addr, &path, headers).await.expect("upgraded");
+    let message = text_or_close(&mut control).await?;
+    assert!(message["challenge"].is_string(), "{message}");
+    Ok(control)
+}
+
+/// Registers `key`'s channel from a connection opened with `headers`: the registered control
+/// connection, or the close code it was refused with.
+async fn try_register(
+    addr: SocketAddr,
+    key: &SigningKey,
+    headers: &[(&str, &str)],
+) -> Result<Ws, Option<u16>> {
+    let path = hub_path(&channel_of(key));
+    let mut control = try_open(addr, &path, headers).await.expect("upgraded");
+    let message = text_or_close(&mut control).await?;
+    let challenge = unhex(message["challenge"].as_str().expect("a challenge"));
+    control
+        .send(answer(key, key, &signed(&challenge)))
+        .await
+        .expect("send");
+    let message = text_or_close(&mut control).await?;
+    assert_eq!(message, json!({"registered": true}));
+    Ok(control)
+}
+
+/// A relay that counts addresses by [`ADDRESS_HEADER`], with `limits`.
+async fn by_header(limits: Limits) -> Relay {
+    start(Config {
+        limits,
+        client_address_header: Some(ADDRESS_HEADER.to_owned()),
+        ..Config::default()
+    })
+    .await
+}
+
+#[tokio::test]
+async fn one_address_holds_at_most_its_channels() {
+    let relay = by_header(Limits {
+        channels_per_address: 2,
+        ..roomy_limits()
+    })
+    .await;
+    let from = [(ADDRESS_HEADER, "198.51.100.1")];
+    let (first, second, third) = (new_key(), new_key(), new_key());
+    let _first = try_register(relay.addr, &first, &from).await.unwrap();
+    let mut second_control = try_register(relay.addr, &second, &from).await.unwrap();
+    assert_eq!(
+        try_register(relay.addr, &third, &from).await.err(),
+        Some(Some(4429))
+    );
+    assert_eq!(
+        try_register(relay.addr, &new_key(), &[(ADDRESS_HEADER, "198.51.100.2")])
+            .await
+            .err(),
+        None,
+        "another address has channels of its own"
+    );
+    // Replacing a channel the address holds adds none.
+    let _again = try_register(relay.addr, &first, &from).await.unwrap();
+    // A registration that ends gives its channel back.
+    second_control.close(None).await.unwrap();
+    closed_with(&mut second_control).await;
+    let started = Instant::now();
+    while try_register(relay.addr, &third, &from).await.is_err() {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the channel was not given back"
+        );
+        sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn an_ipv6_48_holds_at_most_its_channels_and_ipv4_has_no_48() {
+    let relay = by_header(Limits {
+        channels_per_ipv6_48: 2,
+        ..roomy_limits()
+    })
+    .await;
+    let mut held = Vec::new();
+    for address in ["2001:db8:1:1::1", "2001:db8:1:2::1"] {
+        let from = [(ADDRESS_HEADER, address)];
+        held.push(try_register(relay.addr, &new_key(), &from).await.unwrap());
+    }
+    let same_48 = [(ADDRESS_HEADER, "2001:db8:1:3::1")];
+    assert_eq!(
+        try_register(relay.addr, &new_key(), &same_48).await.err(),
+        Some(Some(4429))
+    );
+    for address in [
+        "2001:db8:2:1::1",
+        "198.51.100.1",
+        "198.51.100.1",
+        "198.51.100.1",
+    ] {
+        let from = [(ADDRESS_HEADER, address)];
+        held.push(try_register(relay.addr, &new_key(), &from).await.unwrap());
+    }
+}
+
+#[tokio::test]
+async fn one_address_holds_at_most_its_sockets_and_a_48_its_own() {
+    let relay = by_header(Limits {
+        sockets_per_address: 3,
+        sockets_per_ipv6_48: 5,
+        ..roomy_limits()
+    })
+    .await;
+    let mut held = Vec::new();
+    let from = [(ADDRESS_HEADER, "198.51.100.1")];
+    for _ in 0..3 {
+        held.push(try_control(relay.addr, &from).await.unwrap());
+    }
+    assert_eq!(try_control(relay.addr, &from).await.err(), Some(Some(4429)));
+    assert_eq!(phone_with(relay.addr, &from).await, Some(4429));
+    held.push(
+        try_control(relay.addr, &[(ADDRESS_HEADER, "198.51.100.2")])
+            .await
+            .unwrap(),
+    );
+    // Three from one /64 and two from another fill their /48.
+    for address in ["2001:db8:1:1::1", "2001:db8:1:1::2", "2001:db8:1:1::3"] {
+        let from = [(ADDRESS_HEADER, address)];
+        held.push(try_control(relay.addr, &from).await.unwrap());
+    }
+    let other_64 = [(ADDRESS_HEADER, "2001:db8:1:2::1")];
+    for _ in 0..2 {
+        held.push(try_control(relay.addr, &other_64).await.unwrap());
+    }
+    assert_eq!(
+        try_control(relay.addr, &other_64).await.err(),
+        Some(Some(4429))
+    );
+    held.push(
+        try_control(relay.addr, &[(ADDRESS_HEADER, "2001:db8:2:1::1")])
+            .await
+            .unwrap(),
+    );
+}
+
+/// Waits until `address` can hold its one channel and its two sockets again, and no more: what
+/// a connection from it held has been given back, and its caps still hold.
+async fn holds_again(addr: SocketAddr, address: &str) {
+    let from = [(ADDRESS_HEADER, address)];
+    let started = Instant::now();
+    loop {
+        if let Ok(registered) = try_register(addr, &new_key(), &from).await
+            && let Ok(second) = try_control(addr, &from).await
+        {
+            assert_eq!(
+                try_control(addr, &from).await.err(),
+                Some(Some(4429)),
+                "{address} holds more than its two sockets"
+            );
+            drop((registered, second));
+            return;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{address} did not get back what it held"
+        );
+        sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// One channel and two sockets for each address and each IPv6 /48: one count left behind
+/// would refuse its address for good.
+fn tight() -> Limits {
+    Limits {
+        channels_per_address: 1,
+        sockets_per_address: 2,
+        channels_per_ipv6_48: 1,
+        sockets_per_ipv6_48: 2,
+        ..roomy_limits()
+    }
+}
+
+#[tokio::test]
+async fn every_way_a_control_connection_ends_gives_back_what_its_address_held() {
+    let relay = by_header(tight()).await;
+    let addr = relay.addr;
+    // Each hub comes from an IPv6 address in a /48 of its own.
+    let hub = |n: u16| format!("2001:db8:{n:x}::1");
+    let open_from = async |path: &str, address: &str| {
+        try_open(addr, path, &[(ADDRESS_HEADER, address)])
+            .await
+            .expect("upgraded")
+    };
+
+    // A hub closes its control connection.
+    let mut control = try_register(addr, &new_key(), &[(ADDRESS_HEADER, &hub(1))])
+        .await
+        .unwrap();
+    control.close(None).await.unwrap();
+    closed_with(&mut control).await;
+
+    // A registration replaced from another address (4409), and then the newer one closed.
+    let key = new_key();
+    let mut old = try_register(addr, &key, &[(ADDRESS_HEADER, &hub(2))])
+        .await
+        .unwrap();
+    let mut newer = try_register(addr, &key, &[(ADDRESS_HEADER, &hub(3))])
+        .await
+        .unwrap();
+    assert_eq!(closed_with(&mut old).await, Some(4409));
+    newer.close(None).await.unwrap();
+    closed_with(&mut newer).await;
+
+    // A bad registration (4401).
+    let mut stranger = open_from(&hub_path(&channel_of(&key)), &hub(4)).await;
+    let challenge = challenge_of(&mut stranger).await;
+    let other = new_key();
+    stranger
+        .send(answer(&other, &other, &signed(&challenge)))
+        .await
+        .unwrap();
+    assert_eq!(closed_with(&mut stranger).await, Some(4401));
+
+    // A registered hub that drops its connection with no close.
+    let control = try_register(addr, &new_key(), &[(ADDRESS_HEADER, &hub(5))])
+        .await
+        .unwrap();
+    drop(control);
+
+    // Binary on a control connection (1003), and control text over its cap (1009).
+    let mut control = try_register(addr, &new_key(), &[(ADDRESS_HEADER, &hub(6))])
+        .await
+        .unwrap();
+    control.send(binary(b"no")).await.unwrap();
+    assert_eq!(closed_with(&mut control).await, Some(1003));
+    let mut control = try_register(addr, &new_key(), &[(ADDRESS_HEADER, &hub(7))])
+        .await
+        .unwrap();
+    control.send(text(&"x".repeat(2048))).await.unwrap();
+    assert_eq!(closed_with(&mut control).await, Some(1009));
+
+    for n in 1..=7 {
+        holds_again(addr, &hub(n)).await;
+    }
+}
+
+#[tokio::test]
+async fn every_way_a_phone_or_data_connection_ends_gives_back_what_its_address_held() {
+    let relay = by_header(tight()).await;
+    let addr = relay.addr;
+    // Hubs come from IPv6 addresses, each in a /48 of its own, and phones from IPv4 ones.
+    let hub = |n: u16| format!("2001:db8:{n:x}::1");
+    let phone = |n: u8| format!("198.51.100.{n}");
+    let open_from = async |path: &str, address: &str| {
+        try_open(addr, path, &[(ADDRESS_HEADER, address)])
+            .await
+            .expect("upgraded")
+    };
+
+    // A phone with no hub (4404).
+    assert_eq!(
+        phone_with(addr, &[(ADDRESS_HEADER, &phone(1))]).await,
+        Some(4404)
+    );
+
+    // Sockets refused by the address's own cap (4429), and then the two it held closed.
+    let crowded = hub(8);
+    let held = [
+        try_control(addr, &[(ADDRESS_HEADER, &crowded)])
+            .await
+            .unwrap(),
+        try_control(addr, &[(ADDRESS_HEADER, &crowded)])
+            .await
+            .unwrap(),
+    ];
+    for _ in 0..3 {
+        assert_eq!(
+            try_control(addr, &[(ADDRESS_HEADER, &crowded)]).await.err(),
+            Some(Some(4429))
+        );
+    }
+    for mut control in held {
+        control.close(None).await.unwrap();
+        closed_with(&mut control).await;
+    }
+
+    // A data connection with a made-up id (404 before the upgrade).
+    let key = new_key();
+    let mut control = try_register(addr, &key, &[(ADDRESS_HEADER, &hub(9))])
+        .await
+        .unwrap();
+    let made_up = data_path(&channel_of(&key), &hex(&[7; 16]));
+    assert_eq!(
+        status(addr, &made_up, &[(ADDRESS_HEADER, &hub(9))]).await,
+        404
+    );
+
+    // Splices: ended by the phone, by the hub's data connection, by the registration, and by
+    // a phone that drops with no close; and a waiting phone whose registration ends. Each data
+    // connection comes from an address of its own (an id, not an address, admits it), so none
+    // waits for the one before to finish closing.
+    let channel = channel_of(&key);
+    let splice = async |control: &mut Ws, channel: &str, hub: &str, phone: &str| {
+        let phone = open_from(&phone_path(channel), phone).await;
+        let id = next_connect(control).await;
+        let data = open_from(&data_path(channel, &id), hub).await;
+        (phone, data)
+    };
+    let (mut phone_socket, mut data) = splice(&mut control, &channel, &hub(11), &phone(2)).await;
+    phone_socket.close(None).await.unwrap();
+    closed_with(&mut phone_socket).await;
+    closed_with(&mut data).await;
+    let (mut phone_socket, mut data) = splice(&mut control, &channel, &hub(12), &phone(3)).await;
+    data.close(None).await.unwrap();
+    closed_with(&mut data).await;
+    closed_with(&mut phone_socket).await;
+    let (phone_socket, mut data) = splice(&mut control, &channel, &hub(13), &phone(4)).await;
+    drop(phone_socket);
+    assert_eq!(closed_with(&mut data).await, Some(1001));
+    let (mut phone_socket, mut data) = splice(&mut control, &channel, &hub(14), &phone(5)).await;
+    control.close(None).await.unwrap();
+    closed_with(&mut control).await;
+    assert_eq!(closed_with(&mut phone_socket).await, Some(1001));
+    assert_eq!(closed_with(&mut data).await, Some(1001));
+    let mut control = try_register(addr, &key, &[(ADDRESS_HEADER, &hub(10))])
+        .await
+        .unwrap();
+    let mut waiting = open_from(&phone_path(&channel), &phone(6)).await;
+    next_connect(&mut control).await;
+    drop(control);
+    assert_eq!(closed_with(&mut waiting).await, Some(1001));
+
+    for n in 8..=14 {
+        holds_again(addr, &hub(n)).await;
+    }
+    for n in 1..=6 {
+        holds_again(addr, &phone(n)).await;
+    }
+}
+
+#[tokio::test]
+async fn connections_that_time_out_give_back_what_their_address_held() {
+    let relay = by_header(Limits {
+        unspliced: Duration::from_millis(300),
+        ..tight()
+    })
+    .await;
+    let addr = relay.addr;
+    // A challenge left unanswered (4408).
+    let mut control = try_control(addr, &[(ADDRESS_HEADER, "2001:db8:1::1")])
+        .await
+        .unwrap();
+    assert_eq!(closed_with(&mut control).await, Some(4408));
+    // A phone whose hub never connects (4408).
+    let key = new_key();
+    let mut control = try_register(addr, &key, &[(ADDRESS_HEADER, "2001:db8:2::1")])
+        .await
+        .unwrap();
+    let mut phone = try_open(
+        addr,
+        &phone_path(&channel_of(&key)),
+        &[(ADDRESS_HEADER, "198.51.100.1")],
+    )
+    .await
+    .unwrap();
+    next_connect(&mut control).await;
+    assert_eq!(closed_with(&mut phone).await, Some(4408));
+    drop(control);
+    holds_again(addr, "2001:db8:1::1").await;
+    holds_again(addr, "2001:db8:2::1").await;
+    holds_again(addr, "198.51.100.1").await;
+}
+
+#[tokio::test]
+async fn silent_connections_give_back_what_their_address_held() {
+    let relay = by_header(Limits {
+        ping_every: Duration::from_millis(100),
+        ..tight()
+    })
+    .await;
+    let addr = relay.addr;
+    // A registered hub that stops answering pings, and a splice whose two sides do: nothing is
+    // read on them, so no pong goes back.
+    let silent = try_register(addr, &new_key(), &[(ADDRESS_HEADER, "2001:db8:1::1")])
+        .await
+        .unwrap();
+    let key = new_key();
+    let channel = channel_of(&key);
+    let mut control = try_register(addr, &key, &[(ADDRESS_HEADER, "2001:db8:2::1")])
+        .await
+        .unwrap();
+    let phone = try_open(
+        addr,
+        &phone_path(&channel),
+        &[(ADDRESS_HEADER, "198.51.100.1")],
+    )
+    .await
+    .unwrap();
+    let id = next_connect(&mut control).await;
+    let data = try_open(
+        addr,
+        &data_path(&channel, &id),
+        &[(ADDRESS_HEADER, "2001:db8:2::1")],
+    )
+    .await
+    .unwrap();
+    sleep(Duration::from_millis(800)).await;
+    let mut silent = silent;
+    assert_eq!(closed_with(&mut silent).await, Some(4408));
+    let mut sockets = [control, phone, data];
+    for socket in &mut sockets {
+        closed_with(socket).await;
+    }
+    holds_again(addr, "2001:db8:1::1").await;
+    holds_again(addr, "2001:db8:2::1").await;
+    holds_again(addr, "198.51.100.1").await;
 }

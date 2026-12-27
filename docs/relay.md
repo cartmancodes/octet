@@ -138,11 +138,28 @@ The defaults (`crates/octet-relay/src/limits.rs`): messages up to 66,560 bytes; 
 per channel, waiting and spliced alike; 5,000 channels and 20,000 sockets across the relay; 2,000
 connections still sending their request (one more is closed as it is accepted, unread); 30
 phone connections and 10 registration attempts a minute per client address (an IPv6 address
-counts by its /64); 256 KiB a second per connection after a 4 MiB burst, every message counting
+counts by its /64); what one client address holds at once: 8 registered channels and 64 open
+sockets (control, phone and data alike) for an IPv4 address or an IPv6 /64, and 64 channels and
+1,024 sockets for an IPv6 /48 as a whole; 256 KiB a second per connection after a 4 MiB burst, every message counting
 (control messages, pings and pongs too); 10 seconds for a phone's hub to connect, for a hub to
 answer its challenge, and for a client to send its request; a ping every 20 seconds, and a
 connection that leaves two unanswered is dropped. Over a limit the newcomer is refused; an
 established splice is never dropped for one.
+
+**What one address holds.** A channel counts against the address its registration came from for
+as long as the registration lasts, and a socket against the address that opened it for as long
+as it is open; both come back the moment it ends, however it ends. There is no idle expiry: a
+hub may wait days for a phone. One more past a cap is closed with 4429 and counted as refused by
+a limit. The caps are what keeps one actor from filling the relay-wide ceilings: at the defaults,
+filling the 5,000 channels takes 625 IPv4 addresses (or 79 IPv6 /48s), and filling the 20,000
+sockets 313 (or 20 /48s).
+
+The trade-off is people behind one address. Carrier-grade NAT on mobile networks, and offices,
+put many users behind one IPv4 address, and they share its allowance: 64 sockets is about three
+Macs with 16 phones each, or some 60 phones at once, and 8 registered hubs. Past that, the next
+one is refused with 4429 and retries on its reconnect schedule. If real users meet the caps,
+raise them in `crates/octet-relay/src/limits.rs`, knowing that each raise lowers the number of
+addresses it takes to fill the relay.
 
 Memory is what bounds a relay at its ceilings. Each socket keeps an 8 KiB read buffer, which grows
 only for a message longer than that: an idle socket costs about 18 KiB (measured on macOS), so
