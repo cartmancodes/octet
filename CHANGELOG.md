@@ -891,6 +891,10 @@ Claude Code and Codex CLIs.
   NAT share these. With no client-address header, a peer's 33rd connection
   still sending its request (256 for an IPv6 /48) is dropped at accept. A
   client-address header that is not an address counts as the socket's peer.
+  A hub refused so (429 or 4429) logs that the relay's limit of connections
+  from one network address was reached and that it tries again, and
+  `octet pair` says the relay refused the hub for that limit, rather than
+  that it can't reach the relay.
 - A hub's control connection on the relay refuses a binary message over
   1 KiB from its frame head and closes with 1009; one of 1 KiB or less still
   closes with 1003.

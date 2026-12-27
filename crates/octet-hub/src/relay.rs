@@ -48,7 +48,7 @@ use tokio::{
 };
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async_with_config,
-    tungstenite::{Message, protocol::WebSocketConfig},
+    tungstenite::{self, Message, protocol::WebSocketConfig},
 };
 
 /// Connections the hub holds at once, dialling, in the handshake or authenticated.
@@ -79,6 +79,17 @@ const SILENT_WITHIN: Duration = RELAY_PINGS_EVERY
     .saturating_add(Duration::from_secs(10));
 /// The relay's close code for a registration a newer one replaced.
 const REPLACED: u16 = 4409;
+/// The relay's close code for a registration over its limit of channels from one network
+/// address.
+const LIMITED: u16 = 4429;
+/// The HTTP status the relay answers, before the upgrade, a socket over its limit of sockets from
+/// one network address.
+const LIMITED_STATUS: u16 = 429;
+/// Why a dial failed when the relay refused it for its limit of connections from one network
+/// address (a 429 answer or a 4429 close): said in plain words, as no outage.
+pub(crate) const RELAY_LIMITED: &str = "the relay's limit of connections from one network \
+     address was reached (other hubs or phones behind the same address count toward it); trying \
+     again later";
 /// The span [`CONNECTS_PER_MINUTE`] counts over, and how long an id is remembered.
 const MINUTE: Duration = Duration::from_secs(60);
 /// Logged when another hub registered the same channel.
@@ -99,6 +110,9 @@ pub(crate) enum RelayState {
     Off,
     /// Dialling, registering, or waiting to try again.
     Connecting,
+    /// As `Connecting`, after the relay refused the last try for its limit of connections from
+    /// one network address ([`RELAY_LIMITED`]). `status` names it `connecting` too.
+    Limited,
     /// The relay holds the hub's channel.
     Registered,
 }
@@ -108,7 +122,7 @@ impl RelayState {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Off => "off",
-            Self::Connecting => "connecting",
+            Self::Connecting | Self::Limited => "connecting",
             Self::Registered => "registered",
         }
     }
@@ -290,12 +304,21 @@ pub(crate) async fn run(
     let mut backoff = Backoff::default();
     // Whether the last dial failed too: a run of failures is logged once.
     let mut failing = false;
+    // Whether the relay refused the last dial for its per-address limit.
+    let mut limited = false;
+    let connecting = |limited: bool| {
+        if limited {
+            RelayState::Limited
+        } else {
+            RelayState::Connecting
+        }
+    };
     loop {
         state.send_replace(RelayState::Off);
         if wanted.wait_for(|wanted| *wanted).await.is_err() {
             return;
         }
-        state.send_replace(RelayState::Connecting);
+        state.send_replace(connecting(limited));
         let ending = tokio::select! {
             ending = dialer.session(&state, &log) => ending,
             unwanted = wanted.wait_for(|wanted| !*wanted) => {
@@ -306,17 +329,20 @@ pub(crate) async fn run(
                 continue;
             }
         };
-        state.send_replace(RelayState::Connecting);
         match ending {
             Ending::Failed(reason) => {
-                if !failing {
+                // A change between the limit and another failure is logged too.
+                let now_limited = reason == RELAY_LIMITED;
+                if !failing || now_limited != limited {
                     log(&format!("Couldn't register with the relay: {reason}"));
                 }
                 failing = true;
+                limited = now_limited;
             }
             Ending::Lost { held } => {
                 log("Lost the relay; dialling it again");
                 failing = false;
+                limited = false;
                 if held >= STABLE {
                     backoff.reset();
                 }
@@ -324,9 +350,11 @@ pub(crate) async fn run(
             Ending::Replaced => {
                 log(&format!("{ANOTHER_HUB}; trying again later"));
                 failing = false;
+                limited = false;
                 backoff.replaced();
             }
         }
+        state.send_replace(connecting(limited));
         let wait = backoff.next();
         tokio::select! {
             () = sleep(wait) => {}
@@ -347,6 +375,27 @@ fn capped(limit: usize) -> WebSocketConfig {
         .max_frame_size(Some(limit))
 }
 
+/// The reason a dial that failed with `error` gives: [`RELAY_LIMITED`] for the relay's 429 answer,
+/// else the error's own words.
+fn dial_failure(error: &tungstenite::Error) -> String {
+    match error {
+        tungstenite::Error::Http(response) if response.status().as_u16() == LIMITED_STATUS => {
+            RELAY_LIMITED.to_owned()
+        }
+        other => other.to_string(),
+    }
+}
+
+/// The reason a control connection the relay closed with `code` gives: [`RELAY_LIMITED`] for
+/// 4429, else the code.
+fn close_failure(code: u16) -> String {
+    if code == LIMITED {
+        RELAY_LIMITED.to_owned()
+    } else {
+        format!("closed with {code}")
+    }
+}
+
 /// The next text message on `ws`, WebSocket pings and pongs aside; `Err` with the reason if the
 /// socket ends or sends anything else.
 async fn next_text(ws: &mut WebSocketStream<Stream>) -> Result<String, String> {
@@ -355,7 +404,7 @@ async fn next_text(ws: &mut WebSocketStream<Stream>) -> Result<String, String> {
             Some(Ok(Message::Text(text))) => return Ok(text.as_str().to_owned()),
             Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {}
             Some(Ok(Message::Close(Some(frame)))) => {
-                return Err(format!("closed with {}", u16::from(frame.code)));
+                return Err(close_failure(u16::from(frame.code)));
             }
             Some(Ok(Message::Binary(_))) => return Err("binary on the control link".into()),
             Some(Ok(Message::Close(None))) | None => return Err("closed".into()),
@@ -406,7 +455,7 @@ impl Dialer {
         let url = format!("{}/v1/hub/{channel}", self.url);
         let (mut ws, _) = connect_async_with_config(url, Some(capped(CONTROL_LIMIT)), true)
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| dial_failure(&error))?;
         let challenge = next_text(&mut ws).await?;
         let challenge = serde_json::from_str::<Value>(&challenge)
             .ok()
@@ -492,6 +541,37 @@ async fn dial(url: String, keys: Arc<HubKeys>, seat: Seat, arrivals: mpsc::Sende
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The relay's limit of connections from one address, a 429 answer before the upgrade or a
+    /// 4429 close, is said in plain words; every other failure keeps its own.
+    #[test]
+    fn a_relay_limit_refusal_is_said_in_plain_words() {
+        let answered = |status: u16| {
+            let response = tungstenite::http::Response::builder()
+                .status(status)
+                .body(None)
+                .expect("a response");
+            dial_failure(&tungstenite::Error::Http(Box::new(response)))
+        };
+        assert_eq!(answered(429), RELAY_LIMITED);
+        assert!(RELAY_LIMITED.contains("limit of connections from one network address"));
+        assert!(RELAY_LIMITED.contains("trying again later"));
+        for status in [403, 503, 500] {
+            let said = answered(status);
+            assert_ne!(said, RELAY_LIMITED, "{status}");
+            assert!(said.contains(&status.to_string()), "{status}: {said}");
+        }
+        assert_ne!(
+            dial_failure(&tungstenite::Error::ConnectionClosed),
+            RELAY_LIMITED
+        );
+        assert_eq!(close_failure(4429), RELAY_LIMITED);
+        for code in [1000, 1008, 4409, 4404, 4428, 4430] {
+            assert_eq!(close_failure(code), format!("closed with {code}"));
+        }
+        // The control socket's status names it as it names any dialling.
+        assert_eq!(RelayState::Limited.as_str(), "connecting");
+    }
 
     #[test]
     fn a_seat_is_given_back_and_the_room_holds_sixty_four_and_thirty_two_waiting() {

@@ -181,10 +181,12 @@ sockets 313 (or 20 /48s).
 The trade-off is people behind one address. Carrier-grade NAT on mobile networks, and offices, put
 many users behind one IPv4 address, and they share its allowance: 64 sockets is about three Macs
 with 16 phones each, or some 60 phones at once, and 8 registered hubs. Past that, the next one is
-refused (429, or 4429 for a registration) and retries on its reconnect schedule. Of one channel's
-places, one address may hold only 2 that still wait for the hub's data connection: three phones of
-one household that connect in the same instant (the hub splices in milliseconds) see the third
-retry.
+refused (429, or 4429 for a registration) and retries on its reconnect schedule. A hub refused so
+logs `Couldn't register with the relay: the relay's limit of connections from one network address
+was reached …; trying again later`, and `octet pair` says the relay refused the hub for that limit,
+rather than that it can't reach the relay. Of one channel's places, one address may hold only 2 that
+still wait for the hub's data connection: three phones of one household that connect in the same
+instant (the hub splices in milliseconds) see the third retry.
 
 **Someone who knows a channel id** (a revoked phone, anyone who saw the pairing QR code) can still
 keep that channel's phones out by holding its 16 places, coming back as each one ends. A place the
