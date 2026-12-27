@@ -989,9 +989,9 @@ Claude Code and Codex CLIs.
   `webpki-roots` 1.0.10, `serde_json` 1.0.157, `snow` 0.10.2,
   `curve25519-dalek` 5.1.0 and `rustix` 1.1.6, and the manifests require
   `snow` 0.10.2 and `rustix` 1.1.6. With `snow`, the phone link's cipher
-  crates moved: `chacha20poly1305` 0.10.1 to 0.11.0, `poly1305` 0.8.0 to
-  0.9.1, `aead` 0.5.2 to 0.6.1 and `cipher` 0.4.4 to 0.5.3 (with `inout`
-  0.2.6 and `universal-hash` 0.6.1 under them).
+  crates moved: `chacha20poly1305` 0.10.1 to 0.11.0, `chacha20` 0.9.1 to
+  0.10.2, `poly1305` 0.8.0 to 0.9.1, `aead` 0.5.2 to 0.6.1 and `cipher`
+  0.4.4 to 0.5.3 (with `inout` 0.2.6 and `universal-hash` 0.6.1 under them).
 - `.gitignore` covers `.env*`, key and certificate files (`*.p8`, `*.p12`,
   `*.pem`, `*.pfx`, `*.jks`, `*.keystore`, `*.mobileprovision`),
   service-account keys and the app's generated `ios/` and `android/`
