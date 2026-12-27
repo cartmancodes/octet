@@ -653,11 +653,16 @@ Each snapshot is kept alive by a ref, `refs/octet-fleet/<run>/<seq>`.
 > fleet snapshot or a phone read goes on with the unfiltered content instead of failing. The
 > phone's commit is not affected: it passes no overrides.
 
-> **No hook runs in a snapshot.** Every git command the snapshots make runs with
-> `-c core.hooksPath=/dev/null`, so neither a hooks folder the repository's config names nor a hook
-> in `.git/hooks` runs. A hook defined by a `hook.*` key, which that setting does not switch off,
-> stops the run instead: when the repository's own config sets one, the snapshot fails with a
-> message that names the key and says to move it to your global git config.
+> **No hook from a hooks folder runs in a snapshot.** Every git command the snapshots make runs with
+> `-c core.hooksPath=/dev/null`, so git runs no hook from the repository's hooks folder
+> (`.git/hooks`) or from a folder `core.hooksPath` names. That setting does not switch off a hook
+> defined by a `hook.*` key. When the repository's own config sets one, the snapshot fails, with a
+> message that names the key (not its value) and says: if you did not set it, remove it
+> (`git config --local --unset-all <key>` in that repository); a hook of your own belongs in your
+> global git config. While the key is there, `octet fleet stop` of a run in that repository is
+> refused the same way, so remove the key, then stop or resume. A `hook.*` key in your own global
+> config is yours and is left alone: a git that supports hooks defined in config runs it during the
+> snapshots.
 
 > **sparse checkouts are refused** at validation (`core.sparseCheckout` set, or any index entry
 > with `skip-worktree`): clearing the flag would record the absent files as deleted, and keeping
