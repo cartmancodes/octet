@@ -57,15 +57,22 @@ fn nameable(name: &[u8]) -> bool {
     !name.iter().any(|b| matches!(b, b'=' | 0 | b'\n' | b'\r'))
 }
 
+/// The name of the filter driver that `key` marks required (`filter.<name>.required`), if it
+/// does.
+fn filter_required(key: &[u8]) -> Option<&[u8]> {
+    key.strip_prefix(b"filter.")?.strip_suffix(b".required")
+}
+
 /// The `-c` options that switch off, for one git call, every filter driver the repository's own
 /// config defines, from what `git config --list --show-scope -z` printed: for each driver whose
 /// `clean`, `smudge` or `process` the `local` or `worktree` scope sets (or a file either
 /// includes), `filter.<name>.clean=`, `.smudge=`, `.process=` and `.required=false`, each after
 /// a `-c`. Git reads `-c` after every config file and runs no command that is empty, so the
-/// driver does nothing and the files pass as they are. Each driver comes once, in the order
-/// listed, named by the exact bytes git listed (so an argument may not be UTF-8). Drivers of the
-/// user's global and system config, and a repository setting that names no program (a
-/// `required` alone), are left alone.
+/// driver does nothing and the files pass as they are. A driver the repository only marks
+/// `required` gets `.required=false` alone: the repository cannot make git fail for a driver
+/// with no program, and the user's own program for it still runs. Each driver comes once, in
+/// the order listed, named by the exact bytes git listed (so an argument may not be UTF-8).
+/// Drivers of the user's global and system config are otherwise left alone.
 ///
 /// # Errors
 ///
@@ -73,22 +80,34 @@ fn nameable(name: &[u8]) -> bool {
 /// [`FilterRefusal::Unnameable`] for the first driver whose name `-c` cannot carry.
 pub fn repo_filter_overrides(listing: &[u8]) -> Result<Vec<OsString>, FilterRefusal> {
     let keys = repository_keys(listing).ok_or(FilterRefusal::NotWhole)?;
-    let mut names: Vec<&[u8]> = Vec::new();
-    for name in keys.into_iter().filter_map(filter_program) {
+    // Each driver once, and whether the repository sets a program of it.
+    let mut drivers: Vec<(&[u8], bool)> = Vec::new();
+    for key in keys {
+        let (name, program) = match (filter_program(key), filter_required(key)) {
+            (Some(name), _) => (name, true),
+            (None, Some(name)) => (name, false),
+            (None, None) => continue,
+        };
         if !nameable(name) {
             return Err(FilterRefusal::Unnameable(name.to_vec()));
         }
-        if !names.contains(&name) {
-            names.push(name);
+        match drivers.iter_mut().find(|(listed, _)| *listed == name) {
+            Some((_, listed)) => *listed |= program,
+            None => drivers.push((name, program)),
         }
     }
-    let overrides = names.iter().flat_map(|name| {
-        ["clean=", "smudge=", "process=", "required=false"].map(|setting| {
+    let overrides = drivers.iter().flat_map(|&(name, program)| {
+        let settings: &[&str] = if program {
+            &["clean=", "smudge=", "process=", "required=false"]
+        } else {
+            &["required=false"]
+        };
+        settings.iter().flat_map(move |setting| {
             let option = [&b"filter."[..], name, b".", setting.as_bytes()].concat();
             [OsString::from("-c"), OsString::from_vec(option)]
         })
     });
-    Ok(overrides.flatten().collect())
+    Ok(overrides.collect())
 }
 
 #[cfg(test)]
@@ -128,13 +147,12 @@ mod tests {
     }
 
     #[test]
-    fn the_users_own_drivers_and_settings_that_name_no_program_are_left_alone() {
+    fn the_users_own_drivers_and_other_settings_are_left_alone() {
         let mine = listing(&[
             ("system", b"filter.lfs.clean\ngit-lfs clean -- %f"),
             ("global", b"filter.mine.process\nmine"),
             ("command", b"filter.cmd.clean\ncat"),
-            ("local", b"filter.lfs.required\ntrue"),
-            ("local", b"filter.a=b.required\ntrue"),
+            ("global", b"filter.lfs.required\ntrue"),
             ("local", b"core.bare\nfalse"),
             ("local", b"filterx.y.clean\ncat"),
             ("local", b"filter.clean\ncat"),
@@ -142,6 +160,49 @@ mod tests {
         ]);
         assert_eq!(repo_filter_overrides(&mine), Ok(vec![]));
         assert_eq!(repo_filter_overrides(b""), Ok(vec![]));
+    }
+
+    /// A repository-level `required` alone gets `required=false` alone: a
+    /// repository cannot make git fail for a driver with no program, and
+    /// the user's own program for that driver still runs.
+    #[test]
+    fn a_repository_required_alone_is_only_made_not_required() {
+        let required = |name: &[u8]| {
+            vec![
+                b"-c".to_vec(),
+                [&b"filter."[..], name, b".required=false"].concat(),
+            ]
+        };
+        let alone = listing(&[
+            ("global", b"filter.g.clean\nmine"),
+            ("local", b"filter.g.required\ntrue"),
+        ]);
+        let got = repo_filter_overrides(&alone).expect("overrides");
+        assert_eq!(shown(&got), required(b"g"));
+        let worktree = listing(&[("worktree", b"filter.w.x.required\ntrue")]);
+        let got = repo_filter_overrides(&worktree).expect("overrides");
+        assert_eq!(shown(&got), required(b"w.x"));
+        // With a program of the repository's too, before or after it: the
+        // four overrides, once.
+        for entries in [
+            [
+                ("local", &b"filter.g.required\ntrue"[..]),
+                ("local", b"filter.g.clean\nevil"),
+            ],
+            [
+                ("local", &b"filter.g.smudge\nevil"[..]),
+                ("local", b"filter.g.required\ntrue"),
+            ],
+        ] {
+            let got = repo_filter_overrides(&listing(&entries)).expect("overrides");
+            assert_eq!(shown(&got), off(b"g"), "{entries:?}");
+        }
+        // A `required` alone whose name `-c` cannot carry is refused too.
+        let bad = listing(&[("local", b"filter.a=b.required\ntrue")]);
+        assert_eq!(
+            repo_filter_overrides(&bad),
+            Err(FilterRefusal::Unnameable(b"a=b".to_vec()))
+        );
     }
 
     #[test]

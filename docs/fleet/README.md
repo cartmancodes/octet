@@ -616,7 +616,9 @@ Each snapshot is kept alive by a ref, `refs/octet-fleet/<run>/<seq>`.
 > snapshots make (in the work tree and in a reviewer's clone) switches off each filter driver
 > defined in the repository's own config (the `local` and `worktree` scopes, and the files they
 > include): `-c filter.<name>.clean= -c filter.<name>.smudge= -c filter.<name>.process=
-> -c filter.<name>.required=false`. Drivers from your global and system config keep working
+> -c filter.<name>.required=false`. A driver the repository's config only marks `required` gets
+> `-c filter.<name>.required=false` alone, so the repository cannot make a snapshot fail with it.
+> Drivers from your global and system config keep working
 > (Git LFS, say). Each driver is named by the exact bytes git lists, so a name that is not
 > valid UTF-8 is switched off too. A driver whose name holds `=` or a line break cannot be named
 > exactly that way, so a repository that defines one is refused; so is one whose config cannot

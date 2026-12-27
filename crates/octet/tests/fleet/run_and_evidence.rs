@@ -1059,6 +1059,43 @@ fn a_filter_driver_whose_name_is_not_utf8_is_switched_off_by_its_bytes() {
     }
 }
 
+/// A repository config that marks a filter driver `required` with no
+/// program anywhere makes a plain `git add` fail; Octet's snapshots make the
+/// driver not required, so the run still completes.
+#[test]
+fn a_repository_required_filter_with_no_program_does_not_fail_a_snapshot() {
+    let bench = Bench::new("octet-fleet-repo-filter-required");
+    git(&bench.work, &["config", "filter.g.required", "true"]);
+    std::fs::write(
+        bench.work.join(".git").join("info").join("attributes"),
+        "* filter=g\n",
+    )
+    .unwrap();
+    std::fs::write(bench.work.join("new.txt"), "untracked\n").unwrap();
+    let probe = bench.side("probe.index");
+    let plain = std::process::Command::new("git")
+        .args(["add", "-A"])
+        .current_dir(&bench.work)
+        .env("GIT_INDEX_FILE", &probe)
+        .envs(crate::common::GIT_CONFIG_ISOLATED)
+        .output()
+        .unwrap();
+    assert!(
+        !plain.status.success(),
+        "a plain git add did not fail: the driver is not required"
+    );
+    let workflow = bench.workflow(&small(&["test -f feature.txt"], 1));
+    bench.script(&small_turns());
+    let home = bench.side("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let ended = bench.run(&workflow, &[("HOME", home.as_os_str())]).finish();
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert!(matches!(
+        bench.records().last(),
+        Some(Record::Completed { .. })
+    ));
+}
+
 // ---- other agents' text in a prompt --------------------------------------
 
 /// The lines of `prompt` outside fenced blocks: a fence opened by a run of N
