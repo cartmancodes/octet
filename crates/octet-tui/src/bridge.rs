@@ -1917,6 +1917,42 @@ mod tests {
         );
     }
 
+    /// The approval text the state frame carries to the hub, and on to the phone, is the text the
+    /// dialog shows: every hidden character a token (`\u{202e}`, `\u{200b}`), in the action, the
+    /// command, each file, the folder and the scope, a command's line break kept, and a run of
+    /// padding sent whole (the terminal and the phone each draw it as a count; it is not sent as
+    /// one).
+    #[test]
+    fn the_state_frame_carries_the_approvals_hidden_characters_as_tokens() {
+        let (mut app, _) = demo();
+        crate::test_support::idle(&mut app);
+        let odd = format!("a\u{202e}b\u{200b}c{}d", " ".repeat(20));
+        let shown = format!("a\\u{{202e}}b\\u{{200b}}c{}d", " ".repeat(20));
+        app.event(octet_core::Event::Approval {
+            id: 7,
+            detail: String::new(),
+            summary: octet_core::ApprovalSummary {
+                action: odd.clone(),
+                command: Some(format!("{odd}\n{odd}")),
+                files: vec![odd.clone(), "plain.txt".into()],
+                cwd: Some(odd.clone()),
+                scope: odd.clone(),
+            },
+        });
+        let state = state_json(&app);
+        let summary = &state["approvals"][0]["summary"];
+        assert_eq!(summary["action"], shown);
+        assert_eq!(summary["command"], format!("{shown}\n{shown}"));
+        assert_eq!(summary["files"], json!([shown, "plain.txt"]));
+        assert_eq!(summary["cwd"], shown);
+        assert_eq!(summary["scope"], shown);
+        conforms("StateInfo", &state);
+        // The line sent to the hub holds no raw hidden character either.
+        let line = state_line(&state);
+        assert!(!line.contains(['\u{202e}', '\u{200b}']), "{line}");
+        assert!(line.contains("a\\\\u{202e}b"), "{line}");
+    }
+
     #[test]
     fn a_huge_approval_is_clipped_so_the_state_line_fits() {
         let (mut app, _) = demo();
