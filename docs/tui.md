@@ -153,7 +153,7 @@ respected. The minimum usable size is 38 columns by 12 rows.
 | F1 | Help |
 | Ctrl+C twice | Quit, as in Claude Code: on an idle, empty prompt the first press shows "Press Ctrl+C again to quit", and a second within 1.5 seconds stops vendor children, finishes journal writes and exits |
 | Ctrl+Z | Restore terminal and suspend; use the shell's `fg` to return |
-| A / D / Esc in an approval | Allow once / deny / deny, from 0.4 s after the dialog appears (PgUp/PgDn read the full request) |
+| A / D / Esc in an approval | Allow once / deny / deny, from 0.4 s after the dialog appears (PgUp/PgDn read the full request; `A` waits until its last line has been shown) |
 
 Bracketed paste preserves newlines and tabs without submitting them (a tab
 shows as spaces to the next stop of four, and is sent as a tab). A rejected
@@ -401,7 +401,14 @@ and `Allows: This request only, once`. A Codex command approval names the
 folder Codex sends with it. Codex's file-change request names no folder, so
 its approval names the session's folder, as Claude's approvals do. Below
 that, under the heading "Full request · PgUp/PgDn", is the complete request as
-the vendor sent it, then the keys row. No character of what you are asked
+the vendor sent it, then the keys row. A run of more than eight of one blank
+character in the command shows as a count (`␠×6000`), and a command of more
+than three lines ends with `… N more lines in the full request`; a lead cut to
+fit a small window says so. When the full request does not fit, its heading
+says how many lines are below (`Full request · 67 more lines · PgDn`), the box
+keeps eight rows where the window has room, PgUp/PgDn move by the rows shown (eight
+at most, so none is skipped), and `A` does not allow until the request's last line
+has been on screen, with a hint saying so; `D` and Esc always deny. No character of what you are asked
 to allow is dropped: in the action, the command, the files, the folder and the
 full request, every control character (C0, C1, ESC), bidirectional control,
 zero-width or other invisible formatting character, tag character and U+2028/U+2029

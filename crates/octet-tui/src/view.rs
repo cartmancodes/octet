@@ -9,6 +9,7 @@ use ratatui::{
     prelude::*,
     widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
 };
+use std::fmt::Write as _;
 use unicode_width::UnicodeWidthStr;
 
 // Warm charcoal and burgundy surfaces with readable, muted crimson accents.
@@ -401,7 +402,9 @@ fn overlays(frame: &mut Frame, area: Rect, app: &mut App, cursor: (u16, u16)) {
         );
     } else if let Some(asked) = app.overlay.approvals.front() {
         let count = app.overlay.approvals.len();
-        approval(frame, area, asked, &mut app.overlay.approval_scroll, count);
+        let shown = approval(frame, area, asked, &mut app.overlay.approval_scroll, count);
+        app.overlay.approval_page = shown.page;
+        app.overlay.approval_read |= shown.end;
         app.overlay.approval_drawn();
     } else if let Some(wait) = app.pairing.as_mut()
         && let Some(question) = &wait.question
@@ -848,17 +851,45 @@ fn wrapped<S: AsRef<str>>(lines: &[S], width: usize) -> Vec<String> {
         .flat_map(|line| transcript::wrap(line.as_ref(), width))
         .collect()
 }
-/// The approval's lead: what it would do, its command (3 lines at most), its files (5 at most),
-/// where, and what allowing grants.
+/// The longest run of one blank character a command shows as it is; a longer run (padding that
+/// would push the rest out of the dialog) is drawn as a count: `␠×6000`.
+const BLANK_RUN: usize = 8;
+/// `line` with each run of more than [`BLANK_RUN`] of one blank character as that character's
+/// token and the run's length: `␠×6000` for spaces, `\u{a0}×300` for others.
+fn blanks_counted(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        let mut run = 1;
+        while c.is_whitespace() && chars.next_if_eq(&c).is_some() {
+            run += 1;
+        }
+        if run > BLANK_RUN {
+            let _ = if c == ' ' {
+                write!(out, "␠×{run}")
+            } else {
+                write!(out, "\\u{{{:x}}}×{run}", u32::from(c))
+            };
+        } else {
+            out.extend(std::iter::repeat_n(c, run));
+        }
+    }
+    out
+}
+/// The approval's lead: what it would do, its command (3 lines at most, padding counted), its
+/// files (5 at most), where, and what allowing grants.
 pub(crate) fn summary_lines(summary: &octet_core::ApprovalSummary) -> Vec<String> {
     let mut lines = vec![summary.action.clone()];
     if let Some(command) = &summary.command {
         let all: Vec<&str> = command.lines().collect();
         for (n, line) in all.iter().take(3).enumerate() {
+            let line = blanks_counted(line);
             lines.push(format!("{} {line}", if n == 0 { "$" } else { " " }));
         }
         if all.len() > 3 {
-            lines.push("  …".into());
+            let more = all.len() - 3;
+            let s = if more == 1 { "" } else { "s" };
+            lines.push(format!("  … {more} more line{s} in the full request"));
         }
     }
     lines.extend(summary.files.iter().take(5).cloned());
@@ -882,20 +913,29 @@ fn fit_lead(rows: Vec<String>, room: usize, tail: usize) -> Vec<String> {
     let head = if free > 1 { free - 1 } else { free };
     let mut fitted: Vec<String> = rows[..head].to_vec();
     if free > 1 {
-        fitted.push("…".into());
+        fitted.push(LEAD_CUT.into());
     }
     fitted.extend_from_slice(&rows[rows.len() - tail..]);
     fitted
 }
+/// What stands for the lead's rows a small dialog cuts.
+const LEAD_CUT: &str = "… (cut: all of it is in the full request)";
 /// The fewest rows the approval's full request keeps: its borders and one line.
 const REQUEST_ROWS: u16 = 3;
+/// What the approval dialog showed of its full request.
+struct RequestShown {
+    /// Its rows on screen (0 when the box did not fit).
+    page: u16,
+    /// Its last row was on screen.
+    end: bool,
+}
 fn approval(
     frame: &mut Frame,
     area: Rect,
     asked: &crate::app::Asked,
     scroll: &mut u16,
     count: usize,
-) {
+) -> RequestShown {
     let area = modal(area, 86, 24);
     frame.render_widget(Clear, area);
     // Framed where there is room, so on a wide screen it reads as a dialog
@@ -921,11 +961,17 @@ fn approval(
         width,
     )
     .len();
-    // The heading, the keys and the smallest request box (a border and one line) keep their
-    // rows, so the full request can always be scrolled to before it is allowed.
+    // The full request's rows, at the box's inner width (the dialog's, less the box's borders).
+    let rows = wrapped(&asked.detail.lines().collect::<Vec<_>>(), width);
+    // The heading and the keys keep their rows. The request box keeps a page (its borders and up
+    // to `APPROVAL_PAGE` rows) where the screen has room after the lead's first row and the rows
+    // that must stay; it never gets less than its borders and one line.
+    let room = area.height.saturating_sub(3);
+    let page = REQUEST_ROWS - 1 + cells(rows.len()).clamp(1, crate::app::APPROVAL_PAGE);
+    let must = cells(kept + 1).min(room.saturating_sub(REQUEST_ROWS));
     let lead = fit_lead(
         wrapped(&lines, width),
-        usize::from(area.height.saturating_sub(3 + REQUEST_ROWS)),
+        usize::from(room.saturating_sub(page).max(must)),
         kept,
     );
     // The keys keep their rows; the lead comes next; the full request takes what is left.
@@ -953,15 +999,20 @@ fn approval(
         .style(Style::default().fg(FG).bg(PANEL)),
         lead_area,
     );
-    let inner = usize::from(request.width.saturating_sub(2));
-    let rows = wrapped(&asked.detail.lines().collect::<Vec<_>>(), inner);
     let visible = request.height.saturating_sub(2);
     *scroll = (*scroll).min(cells(rows.len()).saturating_sub(visible));
-    if request.height >= REQUEST_ROWS {
+    let below = cells(rows.len()).saturating_sub(scroll.saturating_add(visible));
+    let shown = request.height >= REQUEST_ROWS;
+    if shown {
+        let title = match below {
+            0 => " Full request · PgUp/PgDn ".to_owned(),
+            1 => " Full request · 1 more line · PgDn ".to_owned(),
+            n => format!(" Full request · {n} more lines · PgDn "),
+        };
         frame.render_widget(
             Paragraph::new(rows.join("\n"))
                 .scroll((*scroll, 0))
-                .block(card(" Full request · PgUp/PgDn "))
+                .block(card(&title))
                 .style(Style::default().bg(PANEL).fg(MUTED)),
             request,
         );
@@ -971,6 +1022,10 @@ fn approval(
             .style(Style::default().fg(AMBER).bg(PANEL)),
         keys,
     );
+    RequestShown {
+        page: if shown { visible } else { 0 },
+        end: shown && below == 0,
+    }
 }
 
 pub(crate) mod transcript;

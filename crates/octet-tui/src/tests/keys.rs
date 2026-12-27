@@ -498,8 +498,9 @@ async fn an_answer_key_right_after_an_approval_is_ignored() {
     );
     assert_eq!(app.overlay.approvals.len(), 1);
     // Once the dialog has been up a moment, the same key answers.
-    // Shown on screen a moment ago.
+    // Shown on screen a moment ago, its one-line request whole.
     app.overlay.approval_shown = std::time::Instant::now().checked_sub(Duration::from_secs(1));
+    app.overlay.approval_read = true;
     key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
     assert!(matches!(
         vendor.sent.borrow().as_slice(),
@@ -1710,4 +1711,45 @@ async fn the_composer_never_shows_a_stale_layout_after_an_edit() {
     app.composer.editor.set("edited outside".into());
     let screen = drawn(&mut app, "the external editor");
     assert!(screen.contains("edited outside") && !screen.contains("from history"));
+}
+#[tokio::test]
+async fn allow_waits_until_the_end_of_a_long_request_was_on_screen() {
+    use ratatui::{Terminal, backend::TestBackend};
+    let draw = |app: &mut crate::app::App| {
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|frame| crate::view::draw(frame, app))
+            .unwrap();
+    };
+    let mut app = app();
+    let vendor = RecordingVendor::default();
+    let detail = (0..60)
+        .map(|n| format!("L{n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.event(crate::test_support::approval(7, &detail));
+    draw(&mut app);
+    app.overlay.approval_shown = std::time::Instant::now().checked_sub(Duration::from_secs(1));
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(vendor.sent.borrow().is_empty(), "allowed unread");
+    assert!(app.status_line.contains("PgDn"), "{}", app.status_line);
+    // Read to its end, it can be allowed.
+    for _ in 0..20 {
+        key_action(&mut app, &vendor, key(KeyCode::PageDown)).await;
+        draw(&mut app);
+    }
+    assert!(app.overlay.approval_read);
+    app.overlay.approval_shown = std::time::Instant::now().checked_sub(Duration::from_secs(1));
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    assert!(matches!(
+        vendor.sent.borrow().as_slice(),
+        [Command::Answer { id: 7, allow: true }]
+    ));
+    // Deny never needs reading.
+    app.event(crate::test_support::approval(8, &detail));
+    draw(&mut app);
+    app.overlay.approval_shown = std::time::Instant::now().checked_sub(Duration::from_secs(1));
+    key_action(&mut app, &vendor, key(KeyCode::Char('d'))).await;
+    assert_eq!(vendor.sent.borrow().len(), 2);
+    assert!(app.overlay.approvals.is_empty());
 }

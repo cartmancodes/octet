@@ -522,17 +522,26 @@ async fn approval_key(app: &mut App, vendor: &dyn Vendor, key: KeyEvent, id: u64
         KeyCode::Char('d' | 'D') | KeyCode::Esc => Some(false),
         _ => None,
     };
+    let page = app
+        .overlay
+        .approval_page
+        .clamp(1, crate::app::APPROVAL_PAGE);
     if answer.is_some() && !app.overlay.approval_armed() {
         // Typed as the dialog opened: never an answer.
         app.hint("The approval just opened; press A or D again to answer");
+    } else if answer == Some(true) && !app.overlay.approval_read {
+        // What Allow runs must have been on screen, to its last line.
+        app.hint(
+            "Read the whole request first: PgDn to its end (a larger window shows more), then A",
+        );
     } else if let Some(allow) = answer {
         if let Err(error) = answer_approval(app, vendor, id, allow) {
             app.error(error);
         }
     } else if key.code == KeyCode::PageDown {
-        app.overlay.approval_scroll = app.overlay.approval_scroll.saturating_add(8);
+        app.overlay.approval_scroll = app.overlay.approval_scroll.saturating_add(page);
     } else if key.code == KeyCode::PageUp {
-        app.overlay.approval_scroll = app.overlay.approval_scroll.saturating_sub(8);
+        app.overlay.approval_scroll = app.overlay.approval_scroll.saturating_sub(page);
     } else if ctrl_c {
         cancel_turn(app, vendor).await;
     }

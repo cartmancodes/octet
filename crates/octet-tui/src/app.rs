@@ -334,6 +334,12 @@ pub(crate) struct Overlays {
     /// unseen. Answer keys wait `APPROVAL_ARM` after that, so a key typed as
     /// the dialog appears cannot answer it.
     pub(crate) approval_shown: Option<std::time::Instant>,
+    /// The end of the front approval's full request has been on screen: until then `A` does
+    /// not allow it.
+    pub(crate) approval_read: bool,
+    /// How many rows of the full request the dialog last showed: PgUp/PgDn move by that many
+    /// (eight at most), so no row is skipped.
+    pub(crate) approval_page: u16,
     pub(crate) help: bool,
     /// Lines scrolled past at the top of the help screen.
     pub(crate) help_scroll: u16,
@@ -342,6 +348,9 @@ pub(crate) struct Overlays {
     pub(crate) palette_query: String,
     pub(crate) selection: usize,
 }
+/// The most rows PgUp/PgDn move the approval's full request, and the fewest it shows when the
+/// request has that many and the screen has room.
+pub(crate) const APPROVAL_PAGE: u16 = 8;
 /// How long answer keys wait after an approval is shown.
 pub(crate) const APPROVAL_ARM: std::time::Duration = std::time::Duration::from_millis(400);
 impl Overlays {
@@ -350,6 +359,7 @@ impl Overlays {
     pub(crate) fn front_changed(&mut self) {
         self.approval_scroll = 0;
         self.approval_shown = None;
+        self.approval_read = false;
     }
     /// Something covers the dialog (help, the palette, the editor): it must
     /// be seen again before a key answers it.
@@ -463,6 +473,8 @@ impl App {
                 approvals: VecDeque::new(),
                 approval_scroll: 0,
                 approval_shown: None,
+                approval_read: false,
+                approval_page: APPROVAL_PAGE,
                 help: false,
                 help_scroll: 0,
                 palette: false,
