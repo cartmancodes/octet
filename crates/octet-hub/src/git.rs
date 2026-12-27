@@ -666,8 +666,8 @@ impl Git {
     /// look is not seen (the window is the time `add` takes to start, and the hub only learns of
     /// a turn when its bridge says so). The config is looked at once, before the status and
     /// `add`: a change to it after that look is not seen either, which needs something writing
-    /// in that short window (a turn that starts and ends inside it passes too, as does a
-    /// submodule staged there).
+    /// while `status` runs and until `add` starts (a turn that starts and ends inside that time
+    /// passes too, as does a submodule staged there).
     pub(crate) async fn commit(
         &self,
         ws: &Path,

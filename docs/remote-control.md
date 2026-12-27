@@ -741,10 +741,15 @@ It then creates no socket and no file, and the hub and the phone never see it.
   for as long as they keep it up; nothing is read or changed, and the desk is unaffected.
   They can also hold a channel's 16 places at the relay, each for about 10 seconds, and by
   coming back keep its phones out for as long as they like. The relay caps, per address, the
-  channels and sockets held, the places still waiting for the hub, and the handshakes under
-  way, and answers a socket past its cap with HTTP 429 before the upgrade. With the connect
-  rate, that makes holding the 16 places take 4 to 8 addresses at once; it raises the cost and
-  does not end it.
+  channels and sockets held and the places still waiting for the hub (2 of a channel's 16 per
+  address), and answers a socket past its address's cap with HTTP 429 before the upgrade. It
+  caps the handshakes under way per address only when no client-address header is set; behind
+  a proxy, where every peer is the proxy, only the relay-wide ceiling of 2,000 handshakes
+  applies, and a connection past it is closed unread. (A socket past the relay-wide ceiling of
+  20,000 is answered 503, not 429.) An address is an IPv4 address or an IPv6 /64, one address
+  each. With the connect rate, holding the 16 places takes at least 4 addresses at once, and
+  8 once the hub ignores connects (2 waiting places each); it raises the cost and does not end
+  it.
 - **A photographed or copied pairing link** works once, expires in 10 minutes, and still
   needs your yes at the Mac. Whoever uses it first is the one the Mac holds: the Mac shows
   a code, and your own phone shows no code, so you answer no ([The confirmation
@@ -853,8 +858,8 @@ It then creates no socket and no file, and the hub and the phone never see it.
   `Subproject commit` lines) but not changes made only inside it, and a commit
   from the phone is refused, with `commit at the desk`, when the workspace holds
   a submodule. These checks (the repository's config, and the submodules) are made once, just
-  before `status` and `add`: a change to `.git/config`, or a submodule staged, in that short
-  window is not seen.
+  before `status` and `add`: a change to `.git/config`, or a submodule staged, while `status`
+  runs and until `add` starts is not seen.
 - The phone can't run any other slash command, `!` shell commands or `/goal`,
   edit files outside a session, push or open a pull request, or see sessions
   started with `--no-remote`.
