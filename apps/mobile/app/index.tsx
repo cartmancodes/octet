@@ -206,7 +206,7 @@ export default function Inbox() {
         )}
       </View>
       {all.asking ? (
-        <AllowAllSheet items={all.items} skipped={all.skipped} armed={all.armed} busy={all.busy} onAllow={all.press} onCancel={all.close} />
+        <AllowAllSheet items={all.items} newer={all.newer} skipped={all.skipped} armed={all.armed} busy={all.busy} onAllow={all.press} onCancel={all.close} />
       ) : null}
     </View>
   );

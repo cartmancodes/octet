@@ -221,7 +221,10 @@ that was cut stays cut until the app is reopened.
 - **Inbox.** The live sessions in three tabs (Needs you, Running, Done). An approval is answered
   right on its card. **Allow all N once** first lists, in a sheet that scrolls, every request it
   will allow (its session and its command's first line); **Allow N once** there (behind Face ID when
-  that is on) answers the ones still open and still as listed. A request
+  that is on) answers the ones still open and still as listed. The sheet keeps the list it opened
+  with: a request that arrives or changes while it is up is not added, is never sent by it, and is
+  counted in one line (`1 more arrived or changed since this list opened …`); one that leaves drops
+  out and the count follows. Closing and opening it again lists afresh. A request
   the Mac shortened, or one holding a hidden character (see the permission card), offers **Review**
   in place of Allow, and Allow all leaves it out.
 - **New session / Resume.** Tap the chips for the Mac, folder, engine and model, and mode, write

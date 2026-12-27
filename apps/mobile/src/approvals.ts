@@ -283,8 +283,12 @@ export interface AllowAllItem {
 export interface AllowAll {
   /** The approvals it would answer. */
   count: number;
-  /** Each of them, in the order the cards are. */
+  /** Each of them, in the order the cards are; with the sheet up, only those listed when it opened
+   * that still wait as they were (the set its button sends). */
   items: readonly AllowAllItem[];
+  /** With the sheet up: requests that arrived, or changed, since it opened. They are not in it and
+   * are never sent by it; they stay waiting. */
+  newer: number;
   /** Requests waiting on Needs you that it leaves out: shortened or altered (reviewed in their
    * session), not counting those of a Mac it cannot reach. */
   skipped: number;
@@ -303,7 +307,7 @@ export interface AllowAll {
   busy: boolean;
   /** Why the last press did not answer them all, in words, while the batch is the same; else null. */
   failure: string | null;
-  /** Answers the batch, when armed (the sheet's button). The same function until the batch or what
+  /** Answers the sheet's snapshot (`items`), when armed (the sheet's button). The same function until the batch or what
    * it reads changes. */
   press: () => void;
 }
@@ -344,7 +348,18 @@ export function useAllowAll({ needs, ready, macs, showing, covered, send, ledger
   );
   const keys = useMemo(() => answerable.map((a) => approvalKey(a.session, a.approval)), [answerable]);
   const batchKey = keys.join("\n");
-  const items = useMemo(() => answerable.map((a, i) => listed(keys[i] ?? "", a.item, a.approval)), [answerable, keys]);
+  // The sheet's snapshot: the keys it listed when it opened. While it is up it lists, and its button
+  // sends, only those still answerable as they were (a key holds the summary, so a request that
+  // changed is not one of them); what arrived or changed since is counted, never listed or sent.
+  const [snapshot, setSnapshot] = useState<ReadonlySet<string> | null>(null);
+  const asking = snapshot !== null;
+  const included = useMemo(
+    () => (snapshot ? answerable.filter((_, i) => snapshot.has(keys[i] ?? "")) : answerable),
+    [snapshot, answerable, keys],
+  );
+  const includedKeys = useMemo(() => included.map((a) => approvalKey(a.session, a.approval)), [included]);
+  const newer = snapshot ? keys.filter((k) => !snapshot.has(k)).length : 0;
+  const items = useMemo(() => included.map((a, i) => listed(includedKeys[i] ?? "", a.item, a.approval)), [included, includedKeys]);
   const skipped = useMemo(
     () => needs.filter((i) => i.approval && i.shortened && (!several || ready.has(i.mac ?? ""))).length,
     [needs, several, ready],
@@ -353,10 +368,9 @@ export function useAllowAll({ needs, ready, macs, showing, covered, send, ledger
   const show = showing && answerable.length >= ALL_FROM;
   // The sheet: open only while Allow all shows. Its button arms `ARM_MS` after it opens and again
   // after its list changes, so a tap meant for one list never allows another.
-  const [asking, setAsking] = useState(false);
-  if (asking && !show) setAsking(false);
+  if (asking && !show) setSnapshot(null);
   const buttonArmed = useArm(batchKey, reachable && show && !covered && !asking);
-  const sheetArmed = useArm(`sheet\n${batchKey}`, reachable && show && !covered && asking);
+  const sheetArmed = useArm(`sheet\n${includedKeys.join("\n")}`, reachable && show && !covered && asking && included.length > 0);
   const armed = asking ? sheetArmed : buttonArmed;
 
   // What is drawn, which Macs can be reached, and whether every link is down or something is over
@@ -380,7 +394,7 @@ export function useAllowAll({ needs, ready, macs, showing, covered, send, ledger
     const since = new Map(drops.current);
     setBatchError(null);
     let taken = 0;
-    const result = await allowAll(answerable, async ({ session, approval }) => {
+    const result = await allowAll(included, async ({ session, approval }) => {
       // Each still drawn as it was when pressed (so shown and armed), still the session's front
       // one, and not answered from its card; and the link never dropped meanwhile. A request that
       // closed or arrived since is left alone.
@@ -404,20 +418,20 @@ export function useAllowAll({ needs, ready, macs, showing, covered, send, ledger
     });
     if (result === "unavailable" && alive()) setBatchError({ batch, text: NO_FACE_ID });
     if (taken > 0) successTap();
-  }, [answerable, batchKey, alive, ledger, send, down, readyNow, shown]);
+  }, [included, batchKey, alive, ledger, send, down, readyNow, shown]);
   const { busy, go } = useSingleFlight(allowEvery);
   const press = useCallback(() => {
     if (!armed || down.current) return;
-    setAsking(false);
+    setSnapshot(null);
     go();
   }, [armed, go, down]);
   const ask = useCallback(() => {
-    if (armed && !down.current) setAsking(true);
-  }, [armed, down]);
-  const close = useCallback(() => setAsking(false), []);
+    if (armed && !down.current) setSnapshot(new Set(keys));
+  }, [armed, down, keys]);
+  const close = useCallback(() => setSnapshot(null), []);
   return useMemo(
-    () => ({ count: answerable.length, items, skipped, asking, ask, close, show, armed, busy, failure: shownFailure, press }),
-    [answerable.length, items, skipped, asking, ask, close, show, armed, busy, shownFailure, press],
+    () => ({ count: answerable.length, items, newer, skipped, asking, ask, close, show, armed, busy, failure: shownFailure, press }),
+    [answerable.length, items, newer, skipped, asking, ask, close, show, armed, busy, shownFailure, press],
   );
 }
 
