@@ -11,13 +11,13 @@ use crate::headless::{INTERRUPTED, TERMINATED, denied, invisible, plain, prompt_
 use octet_core::{ApprovalSummary, Event, event_json};
 use octet_fleet::{
     Approver, FleetEvent, RunEnd, RunnerError, RunnerIo, Signals, Start,
-    definition::{self, Workflow},
+    definition::{self, Kind, SessionPolicy, Workflow},
     ownership::OwnershipError,
     record::{AttemptId, CandidateId, Decision, Finding, PauseReason, Record},
     recover, snapshot,
     snapshot::SnapshotError,
     store::{self, StoreError},
-    validate::{CoreHost, Resolved, Step, ValidationError, validate},
+    validate::{CoreHost, Refs, Resolved, Step, ValidationError, validate},
 };
 use serde_json::{Value, json};
 use std::fmt::Write as _;
@@ -331,46 +331,157 @@ async fn validate_command(
 
 // ---- trust -------------------------------------------------------------
 
-/// What the workflow would execute, for the trust prompt: each step's engine,
-/// absolute binary and mode, and every test command.
+/// What the workflow would execute and tell the agents, for the trust
+/// prompt: its limits, and for each step its engine, absolute binary (with
+/// its content hash when pinned), mode and sign-in, its kind, model, effort,
+/// approval timeout and session, what feeds it, every test command, and its
+/// role's instructions in full. It shows every value of the resolved
+/// workflow, whose JSON the trust hash is of, and nothing else.
 ///
 /// Every value is shown whole and as it is: a character that would hide or
 /// reorder text (a control character, a bidirectional or zero-width one) is
-/// shown escaped (`\u{202e}`), a binary path's line break too, and each line
-/// of a multi-line command on a line of its own.
+/// shown escaped (`\u{202e}`), a binary path's line break too, each line of
+/// a multi-line command on a line of its own, and each line of instructions
+/// on a line of its own after `| `, so it reads as quoted text.
 fn trust_summary(resolved: &Resolved) -> String {
+    let octet_fleet::definition::Limits {
+        max_rounds,
+        transient_retries,
+    } = resolved.limits;
     let mut text = format!("Workflow {} would run:\n", visible(&resolved.name));
+    let _ = writeln!(
+        text,
+        "  limits: max_rounds {max_rounds} (backward jumps per edge), transient_retries \
+         {transient_retries} (retries of a transient vendor failure)"
+    );
     for Step {
-        id, profile, refs, ..
+        id,
+        kind,
+        instructions,
+        profile,
+        session,
+        refs,
     } in &resolved.steps
     {
+        let octet_fleet::validate::ResolvedProfile {
+            engine,
+            binary,
+            model,
+            effort,
+            mode,
+            approval_timeout_secs,
+            auth,
+            binary_hash,
+        } = profile;
         let _ = writeln!(
             text,
             "  {}: {} {}{} (mode {}{})",
             visible(id),
-            visible(&profile.engine),
-            visible(&profile.binary.display().to_string()),
-            profile
-                .binary_hash
+            visible(engine),
+            visible(&binary.display().to_string()),
+            binary_hash
                 .as_deref()
                 .map_or_else(String::new, |hash| format!(
                     " (content {}, checked before every launch)",
                     visible(hash)
                 )),
-            visible(&profile.mode),
-            profile
-                .auth
-                .as_deref()
+            visible(mode),
+            auth.as_deref()
                 .map_or_else(String::new, |auth| format!(", sign-in {}", visible(auth)))
         );
-        if let octet_fleet::validate::Refs::Tests { commands, .. } = refs {
+        let kind = match kind {
+            Kind::Document => "document",
+            Kind::Verdict => "verdict",
+            Kind::Change => "change",
+            Kind::Tests => "tests",
+        };
+        let session = match session {
+            SessionPolicy::Fresh => "a fresh session",
+            SessionPolicy::Continue => "continues the session of the step it revises",
+        };
+        let _ = writeln!(
+            text,
+            "      {kind} step; model {}; effort {}; approval timeout {approval_timeout_secs} s; \
+             {session}",
+            model
+                .as_deref()
+                .map_or_else(|| "the engine's default".to_owned(), visible),
+            effort
+                .as_deref()
+                .map_or_else(|| "the engine's default".to_owned(), visible),
+        );
+        let feeds = feeds(resolved, refs);
+        let _ = writeln!(text, "      {feeds}");
+        if let Refs::Tests { commands, .. } = refs {
             for command in commands {
                 let lines: Vec<String> = command.split('\n').map(visible).collect();
                 let _ = writeln!(text, "      $ {}", lines.join("\n        "));
             }
         }
+        let _ = writeln!(text, "      instructions:");
+        for line in instructions.split('\n') {
+            let _ = writeln!(text, "        | {}", visible(line));
+        }
     }
     text
+}
+
+/// What feeds a step, by the IDs of the steps `refs` names, for the trust
+/// prompt.
+fn feeds(resolved: &Resolved, refs: &Refs) -> String {
+    let name = |index: usize| {
+        resolved
+            .steps
+            .get(index)
+            .map_or_else(|| format!("step {index}"), |step| visible(&step.id))
+    };
+    match refs {
+        Refs::Document { inputs } | Refs::Change { inputs } if inputs.is_empty() => {
+            "builds on the task alone".to_owned()
+        }
+        Refs::Document { inputs } | Refs::Change { inputs } => {
+            let inputs: Vec<String> = inputs
+                .iter()
+                .map(|input| {
+                    format!(
+                        "{}, approved by {}",
+                        name(input.document),
+                        name(input.approval)
+                    )
+                })
+                .collect();
+            format!("builds on {}", inputs.join("; "))
+        }
+        Refs::ReviewDocument { document } => format!("reviews {}", name(*document)),
+        Refs::Tests {
+            change,
+            timeout_secs,
+            ..
+        } => format!(
+            "tests {}; each command may take {timeout_secs} s",
+            name(*change)
+        ),
+        Refs::ReviewChange { change, evidence } => format!(
+            "reviews {}, with the evidence of {}",
+            name(*change),
+            name(*evidence)
+        ),
+    }
+}
+
+/// The line that comes first in the trust prompt of a workflow file inside
+/// the work tree `repo_top`: whoever can commit to the repository wrote it.
+fn from_the_repository(workflow: &Path, repo_top: &Path) -> Option<String> {
+    let real = std::fs::canonicalize(workflow).ok()?;
+    let top = std::fs::canonicalize(repo_top).ok()?;
+    real.starts_with(&top).then(|| {
+        format!(
+            "This workflow came with the repository: {} is inside the work tree, so whoever \
+             can change the repository wrote it. Read every step, command and instruction \
+             below before you trust it.",
+            visible(&real.display().to_string())
+        )
+    })
 }
 
 /// `text` on one line with every control or invisible formatting character
@@ -1405,7 +1516,9 @@ async fn run_command(
     let interactive = terminal() && !from_stdin;
     let signals = watch_signals()?;
     let prompter = Prompter::new();
+    let notice = from_the_repository(&workflow_path(&spec, &cwd), &repo.top);
     let asked = Asked {
+        notice,
         trust,
         interactive,
         signals: &signals,
@@ -1436,6 +1549,9 @@ async fn run_command(
 
 /// How the trust question may be answered: `--trust`, or a terminal.
 struct Asked<'a> {
+    /// A line said before anything else, when the workflow came with the
+    /// repository.
+    notice: Option<String>,
     trust: bool,
     interactive: bool,
     signals: &'a Signals,
@@ -1459,6 +1575,9 @@ async fn decide_trust(
         return Ok(None);
     }
     let shape = shape_hash(repo_top, resolved).await?;
+    if let Some(notice) = &asked.notice {
+        say(&format!("{notice}\n"));
+    }
     for line in changed_binaries(data_dir, &shape, resolved).await? {
         say(&format!("{line}\n"));
     }
@@ -1667,6 +1786,108 @@ mod tests {
             "{text}"
         );
         assert_eq!(shell_word("/work/\u{202e}x"), None);
+    }
+
+    /// Every value the trust hash covers is shown: changing any one value of
+    /// the resolved workflow (its JSON, which is what is hashed) changes the
+    /// prompt. Instructions are shown whole, line by line, as data.
+    #[test]
+    fn the_trust_prompt_shows_every_value_the_trust_hash_covers() {
+        struct Anywhere;
+        impl octet_fleet::validate::Host for Anywhere {
+            fn engine_known(&self, _: &str) -> bool {
+                true
+            }
+            fn check_effort(&self, _: &str, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn resolve_binary(&self, engine: &str, _: Option<&Path>) -> Option<PathBuf> {
+                Some(PathBuf::from(format!("/bin/{engine}")))
+            }
+            fn default_claude_auth(&self) -> Result<String, String> {
+                Ok("subscription".into())
+            }
+        }
+        let shipped = include_str!("../../../docs/fleet/research-plan-build.yaml");
+        let workflow = definition::parse(shipped).unwrap();
+        let mut resolved = validate(&workflow, &Anywhere).unwrap();
+        // Every optional value present, so it is in the JSON to change.
+        for step in &mut resolved.steps {
+            step.profile.model = Some("a-model".into());
+            step.profile.effort = Some("high".into());
+            step.profile.binary_hash = Some("0123abcd".into());
+        }
+        resolved.steps[0].instructions = "Line one.\n  research: claude /bin/x (mode ask)".into();
+        let text = trust_summary(&resolved);
+        assert!(text.contains("Line one."), "{text}");
+        assert!(text.contains("| Line one.\n"), "{text}");
+        assert!(
+            text.contains("|   research: claude /bin/x (mode ask)\n"),
+            "{text}"
+        );
+        let json = serde_json::to_value(&resolved).unwrap();
+        let mut leaves = Vec::new();
+        collect_leaves(&json, String::new(), &mut leaves);
+        assert!(leaves.len() > 50, "{leaves:?}");
+        for pointer in leaves {
+            let mut changed = json.clone();
+            let leaf = changed.pointer_mut(&pointer).unwrap();
+            let other = alternative(leaf);
+            *leaf = other.clone();
+            let other_workflow: Resolved = serde_json::from_value(changed)
+                .unwrap_or_else(|e| panic!("{pointer} as {other}: {e}"));
+            assert_ne!(
+                trust_summary(&other_workflow),
+                text,
+                "changing {pointer} to {other} is not shown"
+            );
+        }
+    }
+
+    /// The JSON pointer of every leaf of `value`.
+    fn collect_leaves(value: &serde_json::Value, at: String, out: &mut Vec<String>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for (key, value) in map {
+                    collect_leaves(value, format!("{at}/{key}"), out);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for (n, value) in items.iter().enumerate() {
+                    collect_leaves(value, format!("{at}/{n}"), out);
+                }
+            }
+            _ => out.push(at),
+        }
+    }
+
+    /// Another value for a leaf: another label for an enum's, else a changed
+    /// text or number.
+    fn alternative(leaf: &serde_json::Value) -> serde_json::Value {
+        use serde_json::Value;
+        const LABELS: [[&str; 2]; 6] = [
+            ["document", "change"],
+            ["verdict", "tests"],
+            ["change", "document"],
+            ["tests", "verdict"],
+            ["fresh", "continue"],
+            ["continue", "fresh"],
+        ];
+        match leaf {
+            Value::String(text) => {
+                if let Some([_, other]) = LABELS.iter().find(|[label, _]| label == text) {
+                    return Value::from(*other);
+                }
+                Value::from(format!("{text}x"))
+            }
+            Value::Number(n) => {
+                let n = n.as_u64().unwrap();
+                Value::from(if n > 0 { n - 1 } else { n + 1 })
+            }
+            Value::Null => Value::from("x"),
+            Value::Bool(b) => Value::from(!b),
+            _ => unreachable!("not a leaf"),
+        }
     }
 
     #[test]

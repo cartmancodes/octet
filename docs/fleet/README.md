@@ -284,24 +284,53 @@ fenced JSON block:
 ## The trust prompt
 
 Running a project's workflow is a trust decision: it names binaries to execute and shell
-commands to run. At `run`, Octet resolves the workflow and shows what it would execute, each
-step's absolute binary path and mode, and every test command:
+commands to run, and its role instructions tell the agents what to do (a coder told to fetch and
+run a script, a reviewer told to approve everything). At `run`, Octet resolves the workflow and
+shows all of it: the limits, and for each step its engine, absolute binary path (with its content
+hash when it is inside the work tree or the data directory), mode and sign-in, its kind, model,
+effort, approval timeout and session, what feeds it, every test command, and the role's
+instructions in full. When the workflow file is inside the work tree (as
+`.octet/workflows/NAME.yaml` is), the first line says that it came with the repository:
 
 ```
+This workflow came with the repository: /Users/me/app/.octet/workflows/real-run.yaml is inside the work tree, so whoever can change the repository wrote it. Read every step, command and instruction below before you trust it.
 Workflow real-run would run:
-  plan: claude /Users/me/.local/bin/claude (mode ask)
+  limits: max_rounds 5 (backward jumps per edge), transient_retries 3 (retries of a transient vendor failure)
+  plan: claude /Users/me/.local/bin/claude (mode ask, sign-in subscription)
+      document step; model the engine's default; effort the engine's default; approval timeout 120 s; a fresh session
+      builds on the task alone
+      instructions:
+        | Write a step-by-step plan for the task.
   review_plan: antigravity /Users/me/.local/bin/agy (mode ask)
-  implement: codex /Users/me/bin/codex-terra.sh (mode accept-edits)
+      verdict step; model the engine's default; effort the engine's default; approval timeout 120 s; a fresh session
+      reviews plan
+      instructions:
+        | Review the plan. Block on anything that would not work.
+  implement: codex /Users/me/app/bin/codex-terra.sh (content 3b18e512d9a04c1e6f0e77c2a8b1f4d5e6a7b8c9, checked before every launch) (mode accept-edits)
+      change step; model the engine's default; effort the engine's default; approval timeout 120 s; continues the session of the step it revises
+      builds on plan, approved by review_plan
+      instructions:
+        | Implement what was approved.
   test: opencode /Users/me/.opencode/bin/opencode (mode accept-edits)
+      tests step; model the engine's default; effort the engine's default; approval timeout 120 s; continues the session of the step it revises
+      tests implement; each command may take 1200 s
       $ python3 -m unittest -q
-  review_change: claude /Users/me/.local/bin/claude (mode ask)
+      instructions:
+        | Add tests for the change.
+  review_change: claude /Users/me/.local/bin/claude (mode ask, sign-in subscription)
+      verdict step; model the engine's default; effort the engine's default; approval timeout 120 s; a fresh session
+      reviews implement, with the evidence of test
+      instructions:
+        | Review the change and its test evidence.
 Trust this workflow and run it? [y/N]
 ```
 
 Each value is shown whole and as it is: a control character, a bidirectional override or a
-zero-width character is shown escaped (`\u{202e}`), a line break in a binary path too, and every
-line of a multi-line test command on a line of its own, so the prompt cannot show something other
-than what would run.
+zero-width character is shown escaped (`\u{202e}`), a line break in a binary path too, every
+line of a multi-line test command on a line of its own, and every line of the instructions on a
+line of its own after `| `, so the prompt cannot show something other than what would run. The
+prompt shows every value the trust hash covers, and the hash covers every value shown. A
+workflow's `name` is the author's choice too: it is not a sign of where the workflow came from.
 
 On a terminal you answer y or n. Otherwise `--trust` is required (a refusal exits 2 and starts
 nothing). The answer is stored under `<data_dir>/fleet/trusted/<hash>`, keyed by the hash of the
