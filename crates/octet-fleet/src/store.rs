@@ -220,15 +220,20 @@ async fn bind(data_dir: &Path, id: &str, run: &RunFile) -> Result<(), StoreError
         )
     })?;
     let runs = path.parent().unwrap_or(data_dir);
-    if let Some(trusted) = runs.parent() {
-        create_private_dir(trusted).await?;
-    }
     create_private_dir(runs).await?;
     let mut file = create_private(&path).await?;
     file.write_all(&serde_json::to_vec_pretty(&Binding::of(run))?)
         .await?;
     file.sync_all().await?;
+    // Each folder made on the way down to the record, so the record is
+    // durable on first use: `runs/` in `trusted/`, `trusted/` in `fleet/`.
     sync_directory(runs).await?;
+    if let Some(trusted) = runs.parent() {
+        sync_directory(trusted).await?;
+        if let Some(fleet) = trusted.parent() {
+            sync_directory(fleet).await?;
+        }
+    }
     Ok(())
 }
 
