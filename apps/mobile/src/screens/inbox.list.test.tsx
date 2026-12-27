@@ -353,7 +353,7 @@ describe("the Inbox", () => {
       await flush(400);
       await fireEvent.press(screen.getByRole("button", { name: "Allow these 2 once" }));
       await flush(0);
-      expect(answered(rig).map((a) => a.session)).toEqual(["a", "b"]);
+      expect(answered(rig)).toEqual([{ session: "a", approval: 1, allow: true }, { session: "b", approval: 2, allow: true }]);
     });
 
     it("a request that changes while the sheet is up and changes back to what was listed is sent", async () => {
@@ -377,7 +377,7 @@ describe("the Inbox", () => {
       await flush(400);
       await fireEvent.press(screen.getByRole("button", { name: "Allow these 3 once" }));
       await flush(0);
-      expect(answered(rig).map((a) => a.session)).toEqual(["a", "b", "c"]);
+      expect(answered(rig)).toEqual([{ session: "a", approval: 1, allow: true }, { session: "b", approval: 2, allow: true }, { session: "c", approval: 3, allow: true }]);
     });
 
     it("closing the sheet and opening it again after a newcomer lists the newcomer and sends it", async () => {
@@ -401,7 +401,14 @@ describe("the Inbox", () => {
       await flush(400);
       await fireEvent.press(screen.getByRole("button", { name: "Allow these 3 once" }));
       await flush(0);
-      expect(answered(rig).map((a) => a.session).sort()).toEqual(["a", "b", "c"]);
+      expect(answered(rig)).toHaveLength(3);
+      expect(answered(rig)).toEqual(
+        expect.arrayContaining([
+          { session: "a", approval: 1, allow: true },
+          { session: "b", approval: 2, allow: true },
+          { session: "c", approval: 3, allow: true },
+        ]),
+      );
     });
 
     it("with Face ID, the sheet sends the same snapshot: a request that came while it was up is not answered", async () => {
