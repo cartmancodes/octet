@@ -602,7 +602,7 @@ K is the candidate the step is given.
 
 Each snapshot is kept alive by a ref, `refs/octet-fleet/<run>/<seq>`.
 
-> **The repository's own filter drivers never run in Octet's git.** A snapshot hashes new and
+> **Octet's git switches off the repository's own filter drivers.** A snapshot hashes new and
 > changed files, which would run any clean filter `.gitattributes` or `.git/info/attributes`
 > names, and an agent that can write `.git/config` could define one. So every git command the
 > snapshots make (in the work tree and in a reviewer's clone) switches off each filter driver
