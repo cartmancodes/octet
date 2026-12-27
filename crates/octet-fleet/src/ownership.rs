@@ -385,7 +385,7 @@ mod platform {
                 "-E",
                 "-ww",
                 "-o",
-                "pid=,ppid=,pgid=,stat=,lstart=,command=",
+                "pid=,ppid=,pgid=,uid=,stat=,lstart=,command=",
             ])
             .output()
             .await?;
@@ -396,10 +396,34 @@ mod platform {
                 String::from_utf8_lossy(&out.stderr).trim()
             )));
         }
-        Ok(String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .filter_map(parse_line)
-            .collect())
+        Ok(owned(
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .filter_map(parse_line),
+        ))
+    }
+
+    /// The listed processes, each with its marker only when it runs as the
+    /// same user as this Octet (found by its own PID in the same listing):
+    /// `ps -E` shows no environment for another user's process, so a marker
+    /// there is spelled in its arguments by that user, never set by Octet.
+    /// With Octet's own line missing, no marker is trusted.
+    pub(super) fn owned(lines: impl Iterator<Item = (u32, ProcessInfo)>) -> Vec<ProcessInfo> {
+        let lines: Vec<(u32, ProcessInfo)> = lines.collect();
+        let own = std::process::id();
+        let me = lines
+            .iter()
+            .find(|(_, process)| process.pid == own)
+            .map(|(uid, _)| *uid);
+        lines
+            .into_iter()
+            .map(|(uid, mut process)| {
+                if me != Some(uid) {
+                    process.marker = None;
+                }
+                process
+            })
+            .collect()
     }
 
     pub(super) async fn start(pid: u32) -> Option<String> {
@@ -446,28 +470,32 @@ mod platform {
         Some(token)
     }
 
-    /// One `pid ppid pgid stat Www Mmm dd hh:mm:ss yyyy command…` line; a `stat` starting with
-    /// `Z` is a zombie.
-    pub(super) fn parse_line(line: &str) -> Option<ProcessInfo> {
+    /// One `pid ppid pgid uid stat Www Mmm dd hh:mm:ss yyyy command…` line, as the process's
+    /// user ID and the process; a `stat` starting with `Z` is a zombie.
+    pub(super) fn parse_line(line: &str) -> Option<(u32, ProcessInfo)> {
         let mut rest = line;
         let pid = token(&mut rest)?.parse().ok()?;
         let ppid = token(&mut rest)?.parse().ok()?;
         let pgid = token(&mut rest)?.parse().ok()?;
+        let uid = token(&mut rest)?.parse().ok()?;
         let exited = token(&mut rest)?.starts_with('Z');
         let mut start = Vec::with_capacity(5);
         for _ in 0..5 {
             start.push(token(&mut rest)?);
         }
         let command = rest.trim().to_string();
-        Some(ProcessInfo {
-            pid,
-            ppid,
-            pgid,
-            start: start.join(" "),
-            marker: marker_in(&command),
-            command,
-            exited,
-        })
+        Some((
+            uid,
+            ProcessInfo {
+                pid,
+                ppid,
+                pgid,
+                start: start.join(" "),
+                marker: marker_in(&command),
+                command,
+                exited,
+            },
+        ))
     }
 }
 
@@ -1136,8 +1164,9 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_ps_line_is_parsed_into_its_fields() {
-        let line = "  812   799   799 S+   Mon Nov  3 10:11:12 2026     sleep 30 HOME=/h OCTET_FLEET_ATTEMPT=r/1 X=y";
-        let info = platform::parse_line(line).expect("a line");
+        let line = "  812   799   799   501 S+   Mon Nov  3 10:11:12 2026     sleep 30 HOME=/h OCTET_FLEET_ATTEMPT=r/1 X=y";
+        let (uid, info) = platform::parse_line(line).expect("a line");
+        assert_eq!(uid, 501);
         assert_eq!((info.pid, info.ppid, info.pgid), (812, 799, 799));
         assert!(!info.exited);
         assert_eq!(info.start, "Mon Nov 3 10:11:12 2026");
@@ -1149,14 +1178,50 @@ mod tests {
         );
         assert!(platform::parse_line("not a line").is_none());
         // An argument that spells a marker comes before the environment's.
-        let line = "  813   799   799 Ss   Mon Nov  3 10:11:12 2026     sh -c OCTET_FLEET_ATTEMPT=x/9 \
-                    HOME=/h OCTET_FLEET_ATTEMPT=r/1";
-        let info = platform::parse_line(line).expect("a line");
+        let line = "  813   799   799   501 Ss   Mon Nov  3 10:11:12 2026     sh -c \
+                    OCTET_FLEET_ATTEMPT=x/9 HOME=/h OCTET_FLEET_ATTEMPT=r/1";
+        let (_, info) = platform::parse_line(line).expect("a line");
         assert_eq!(info.marker.as_deref(), Some("r/1"));
         // A zombie: exited, waiting to be reaped.
-        let line = "  814   799   799 Z    Mon Nov  3 10:11:12 2026     <defunct>";
-        assert!(platform::parse_line(line).expect("a line").exited);
+        let line = "  814   799   799   501 Z    Mon Nov  3 10:11:12 2026     <defunct>";
+        assert!(platform::parse_line(line).expect("a line").1.exited);
         assert_eq!(platform::marker_in("a b"), None);
+    }
+
+    /// Another user's process can spell the attempt's marker in its
+    /// arguments (`ps -E` shows no environment for it, so its arguments are
+    /// the last tokens): it is never verified by that marker, and so never
+    /// blocks `stop`. The current user's own marked process still is.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_marker_on_another_users_process_is_not_trusted() {
+        let own = std::process::id();
+        let lines = [
+            format!("{own} 1 {own} 501 S Mon Nov  3 10:11:12 2026 octet fleet run"),
+            "50662 50660 50660 502 SN Mon Nov  3 10:11:12 2026 /usr/bin/perl -e sleep 30 \
+             OCTET_FLEET_ATTEMPT=r/3"
+                .to_owned(),
+            "50663 1 50663 0 S Mon Nov  3 10:11:12 2026 sh OCTET_FLEET_ATTEMPT=r/3".to_owned(),
+            "50700 1 50700 501 S Mon Nov  3 10:11:12 2026 vendor HOME=/h OCTET_FLEET_ATTEMPT=r/4"
+                .to_owned(),
+        ];
+        let list = platform::owned(lines.iter().filter_map(|line| platform::parse_line(line)));
+        let marker = |pid: u32| list.iter().find(|p| p.pid == pid).unwrap().marker.clone();
+        assert_eq!(marker(50662), None);
+        assert_eq!(marker(50663), None);
+        assert_eq!(marker(50700).as_deref(), Some("r/4"));
+        assert_eq!(check(&list, "r/3", &[], &[], &[]), ProcessCheck::Clear);
+        assert_eq!(
+            check(&list, "r/4", &[], &[], &[]),
+            ProcessCheck::Verified(vec![50700])
+        );
+        // With the current user's line missing, no marker is trusted.
+        let list = platform::owned(
+            lines[1..]
+                .iter()
+                .filter_map(|line| platform::parse_line(line)),
+        );
+        assert!(list.iter().all(|process| process.marker.is_none()));
     }
 
     #[cfg(target_os = "linux")]

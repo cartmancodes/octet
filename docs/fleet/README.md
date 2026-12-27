@@ -614,7 +614,10 @@ there because macOS hides the environment of Apple's own binaries (`/bin/sh`, `s
 from `ps`, so the marker cannot be seen on a run's shell children. A live verified parent really
 started its child, and an orphan is reparented to PID 1, so no stranger is verified this way.
 Octet itself and the processes that started it (its parent, that one's parent, and so on: a
-tmux server a coder once started, say) are never counted, even when they carry a marker.
+tmux server a coder once started, say) are never counted, even when they carry a marker. On
+macOS a marker counts only on a process of the same user as Octet: `ps` shows no environment for
+another user's process, so a marker seen there is spelled in its arguments, and another account
+could otherwise make its own process look like the run's and hold up `stop`.
 
 > `kill` signals **only verified processes** (SIGTERM, SIGKILL after 5 s), then the check runs
 > again.
