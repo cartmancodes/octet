@@ -427,8 +427,12 @@ and `Allows: This request only, once`. A Codex command approval names the
 folder Codex sends with it. Codex's file-change request names no folder, so
 its approval names the session's folder, as Claude's approvals do. Below
 that, under the heading "Full request · PgUp/PgDn", is the complete request as
-the vendor sent it, then the keys row. A run of more than eight of one blank
-character in the command shows as a count (`␠×6000`), and a command of more
+the vendor sent it, then the keys row. A run of more than eight characters that
+draw as blank or as nothing (any whitespace, the Braille blank U+2800, the
+Hangul fillers, escaped tokens) shows as a count, in the command and in the full
+request: `␠×6000` for one kind, `[␠×100 \u{a0}×100]` for a mix. In the full
+request an indentation of up to 40 spaces stays as it is, and three or more
+blank lines in a row show as one `(N blank lines)` row. A command of more
 than three lines ends with `… N more lines in the full request`; a lead cut to
 fit a small window says so. When the full request does not fit, its heading
 says how many lines are below (`Full request · 67 more lines · PgDn`), the box

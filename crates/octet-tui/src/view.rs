@@ -892,28 +892,124 @@ fn wrapped<S: AsRef<str>>(lines: &[S], width: usize) -> Vec<String> {
         .flat_map(|line| transcript::wrap(line.as_ref(), width))
         .collect()
 }
-/// The longest run of one blank character a command shows as it is; a longer run (padding that
+/// The longest run of blank-rendering units a line shows as it is; a longer run (padding that
 /// would push the rest out of the dialog) is drawn as a count: `␠×6000`.
 const BLANK_RUN: usize = 8;
-/// `line` with each run of more than [`BLANK_RUN`] of one blank character as that character's
-/// token and the run's length: `␠×6000` for spaces, `\u{a0}×300` for others.
+/// The longest indentation of spaces a line of the full request keeps as it is (JSON and YAML
+/// nest with spaces); deeper indentation is padding and drawn as a count.
+const INDENT_KEPT: usize = 40;
+/// The fewest blank lines in a row the full request draws as one `(N blank lines)` row.
+const BLANK_LINES: usize = 3;
+/// The length of the escaped `\u{hex}` token at the start of `text`, if one is there (consent
+/// text shows every invisible character so).
+fn token_len(text: &str) -> Option<usize> {
+    let body = text.strip_prefix("\\u{")?;
+    let end = body.find('}')?;
+    (1..=6)
+        .contains(&end)
+        .then_some(())
+        .filter(|()| body[..end].bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(|()| 3 + end + 1)
+}
+/// `line` as the units it is drawn in: each escaped `\u{hex}` token, and each other character.
+fn units(line: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = line;
+    while let Some(c) = rest.chars().next() {
+        let len = token_len(rest).unwrap_or(c.len_utf8());
+        out.push(&rest[..len]);
+        rest = &rest[len..];
+    }
+    out
+}
+/// Whether `unit` draws as blank or as nothing: whitespace of any kind, the Braille blank, the
+/// Hangul fillers, or an escaped (invisible) character.
+fn padding(unit: &str) -> bool {
+    const BLANK: [char; 5] = ['\u{2800}', '\u{3164}', '\u{115f}', '\u{1160}', '\u{ffa0}'];
+    token_len(unit).is_some()
+        || unit
+            .chars()
+            .all(|c| c.is_whitespace() || BLANK.contains(&c))
+}
+/// How a run counts `unit`: `␠` for a space, a token as itself, any other as its token.
+fn unit_symbol(unit: &str) -> String {
+    match unit {
+        " " => "␠".to_owned(),
+        _ if token_len(unit).is_some() => unit.to_owned(),
+        _ => unit.chars().fold(String::new(), |mut out, c| {
+            let _ = write!(out, "\\u{{{:x}}}", u32::from(c));
+            out
+        }),
+    }
+}
+/// `line` with each run of more than [`BLANK_RUN`] blank-rendering units drawn as a count: one
+/// kind as `␠×6000` or `\u{a0}×300`; mixed kinds as each kind's count, in order of first
+/// appearance: `[␠×100 \u{a0}×100]`.
 fn blanks_counted(line: &str) -> String {
+    let units = units(line);
     let mut out = String::with_capacity(line.len());
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
-        let mut run = 1;
-        while c.is_whitespace() && chars.next_if_eq(&c).is_some() {
-            run += 1;
+    let mut at = 0;
+    while at < units.len() {
+        let run = units[at..].iter().take_while(|unit| padding(unit)).count();
+        if run == 0 {
+            out.push_str(units[at]);
+            at += 1;
+            continue;
         }
         if run > BLANK_RUN {
-            let _ = if c == ' ' {
-                write!(out, "␠×{run}")
+            let mut kinds: Vec<(&str, usize)> = Vec::new();
+            for unit in &units[at..at + run] {
+                match kinds.iter_mut().find(|(kind, _)| kind == unit) {
+                    Some((_, count)) => *count += 1,
+                    None => kinds.push((unit, 1)),
+                }
+            }
+            let counts: Vec<String> = kinds
+                .iter()
+                .map(|(kind, count)| format!("{}×{count}", unit_symbol(kind)))
+                .collect();
+            if let [one] = counts.as_slice() {
+                out.push_str(one);
             } else {
-                write!(out, "\\u{{{:x}}}×{run}", u32::from(c))
-            };
+                let _ = write!(out, "[{}]", counts.join(" "));
+            }
         } else {
-            out.extend(std::iter::repeat_n(c, run));
+            units[at..at + run]
+                .iter()
+                .for_each(|unit| out.push_str(unit));
         }
+        at += run;
+    }
+    out
+}
+/// The full request's lines as the dialog draws them: padding counted (indentation of up to
+/// [`INDENT_KEPT`] spaces kept), and each run of [`BLANK_LINES`] or more blank lines as one
+/// `(N blank lines)` row, so padding cannot push the rest of the request out of sight.
+fn request_lines(detail: &str) -> Vec<String> {
+    let blank = |line: &str| units(line).iter().all(|unit| padding(unit));
+    let mut out = Vec::new();
+    let mut lines = detail.lines().peekable();
+    while let Some(line) = lines.next() {
+        if blank(line) {
+            let mut run = vec![line];
+            while let Some(next) = lines.next_if(|next| blank(next)) {
+                run.push(next);
+            }
+            if run.len() >= BLANK_LINES {
+                out.push(format!("({} blank lines)", run.len()));
+            } else {
+                out.extend(run.into_iter().map(blanks_counted));
+            }
+            continue;
+        }
+        let rest = line.trim_start_matches(' ');
+        let indent = line.len() - rest.len();
+        let kept = indent <= INDENT_KEPT && !units(rest).first().is_some_and(|unit| padding(unit));
+        out.push(if kept {
+            format!("{}{}", &line[..indent], blanks_counted(rest))
+        } else {
+            blanks_counted(line)
+        });
     }
     out
 }
@@ -1004,7 +1100,7 @@ fn approval(
     )
     .len();
     // The full request's rows, at the box's inner width (the dialog's, less the box's borders).
-    let rows = wrapped(&asked.detail.lines().collect::<Vec<_>>(), width);
+    let rows = wrapped(&request_lines(&asked.detail), width);
     // The heading and the keys keep their rows. The request box keeps a page (its borders and up
     // to `APPROVAL_PAGE` rows) where the screen has room after the lead's first row and the rows
     // that must stay; it never gets less than its borders and one line.
