@@ -481,9 +481,10 @@ fn feeds(resolved: &Resolved, refs: &Refs) -> String {
 
 /// The line that comes first in the trust prompt of a workflow file inside
 /// the work tree `repo_top`: whoever can commit to the repository wrote it.
-/// Inside means the file really is there, or the path as given goes through
-/// the work tree's top (a link in `.octet/workflows/` to a file elsewhere
-/// was still chosen by the repository).
+/// Inside means the file really is there, or a folder on the path as given
+/// is really in the work tree (a link in `.octet/workflows/` to a file
+/// elsewhere was still chosen by the repository, however the path to that
+/// folder was typed).
 fn from_the_repository(workflow: &Path, repo_top: &Path) -> Option<String> {
     let top = std::fs::canonicalize(repo_top).ok()?;
     let given = std::path::absolute(workflow).ok()?;
@@ -491,7 +492,7 @@ fn from_the_repository(workflow: &Path, repo_top: &Path) -> Option<String> {
     let really_inside = real.as_ref().is_some_and(|real| real.starts_with(&top));
     let given_inside = given
         .ancestors()
-        .any(|folder| std::fs::canonicalize(folder).is_ok_and(|folder| folder == top));
+        .any(|folder| std::fs::canonicalize(folder).is_ok_and(|folder| folder.starts_with(&top)));
     (really_inside || given_inside).then(|| {
         let link = match &real {
             Some(real) if *real != given => {
@@ -1785,6 +1786,12 @@ mod tests {
         }
         // A folder link in the tree is still a path in the tree.
         assert!(from_the_repository(&linked_folder.join("outside.yaml"), &top).is_some());
+        // So is a path typed through a link outside the tree to a folder
+        // inside it (`~/flows` -> `<top>/.octet/workflows`), to a committed
+        // link there to a file outside.
+        let flows = temp.path().join("flows");
+        std::os::unix::fs::symlink(&workflows, &flows).unwrap();
+        assert!(from_the_repository(&flows.join("linked.yaml"), &top).is_some());
         assert_eq!(from_the_repository(&outside, &top), None);
     }
 

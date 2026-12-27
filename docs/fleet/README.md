@@ -309,9 +309,9 @@ shows all of it: the limits, and for each step its engine, absolute binary path 
 hash when it is inside the work tree or the data directory), mode and sign-in, its kind, model,
 effort, approval timeout and session, what feeds it, every test command, and the role's
 instructions in full. When the workflow file is inside the work tree (as
-`.octet/workflows/NAME.yaml` is), or the path to it goes through the work tree (a link there to a
-file elsewhere was still chosen by the repository; the prompt then adds where the file really
-is), the first line says that it came with the repository:
+`.octet/workflows/NAME.yaml` is), or a folder on the path to it is in the work tree, however that
+path was typed (a link there to a file elsewhere was still chosen by the repository; the prompt
+then adds where the file really is), the first line says that it came with the repository:
 
 ```
 This workflow came with the repository: /Users/me/app/.octet/workflows/real-run.yaml is inside the work tree, so whoever can change the repository wrote it. Read every step, command and instruction below before you trust it.
