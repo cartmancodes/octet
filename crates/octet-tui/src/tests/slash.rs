@@ -650,6 +650,31 @@ mod remote_control {
         }
     }
 
+    /// An approval that arrives and closes between two frames was never drawn over the question,
+    /// but the keys typed meanwhile went to it: the question is covered from the moment the
+    /// approval arrives, so one Y afterwards does not say yes.
+    #[tokio::test(start_paused = true)]
+    async fn an_approval_that_comes_and_goes_between_frames_still_covers_the_question() {
+        use std::time::Duration;
+        let hub = Hub::new(vec![question(HELD, false)]);
+        let mut app = app();
+        open(&mut app, &hub).await;
+        told(&mut app).await;
+        screen(&mut app);
+        crate::clock::advance(Duration::from_secs(3));
+        // No frame from here until the approval has gone.
+        app.event(crate::test_support::approval(9, "rm -rf build"));
+        for c in "please add a cache".chars() {
+            press(&mut app, KeyCode::Char(c)).await;
+        }
+        app.event(octet_core::Event::ApprovalClosed(9));
+        crate::clock::advance(Duration::from_millis(100));
+        screen(&mut app);
+        crate::clock::advance(Duration::from_millis(500));
+        press(&mut app, KeyCode::Char('y')).await;
+        assert_eq!(asking(&app).as_deref(), Some(ASKS), "one Y said yes");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn the_pairing_question_seen_again_after_focus_returns_is_a_fresh_view() {
         let quiet = crate::app::APPROVAL_ARM + std::time::Duration::from_millis(50);

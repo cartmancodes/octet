@@ -1364,6 +1364,11 @@ impl App {
                 // Keys reach an approval before the palette, so it must not wait under one: the
                 // palette closes, and (taking no keys while an approval is open) stays closed.
                 self.overlay.palette = false;
+                // Keys reach it before the pairing question too, from now on, frame or no frame:
+                // the question is covered now, not only once a frame draws the approval over it.
+                if let Some(wait) = self.pairing.as_mut() {
+                    wait.hidden();
+                }
             }
             Event::ApprovalClosed(id) => {
                 let front = self.overlay.approvals.front().map(|asked| asked.id);
