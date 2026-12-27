@@ -18,10 +18,20 @@ fn folder(prefix: &str) -> octet_testkit::TempDir {
     dir
 }
 
-/// Runs `git` in `dir` with a fixed identity; the trimmed standard output.
+/// Keeps a command's `git` from reading the user's global or the system's git config (signing,
+/// hooks, templates, a default branch), so a scratch repository behaves the same on every machine.
+fn without_user_git_config(command: &mut Command) -> &mut Command {
+    command
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+}
+
+/// Runs `git` in `dir` with a fixed identity and no signing; the trimmed standard output.
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let mut command = Command::new("git");
+    let out = without_user_git_config(&mut command)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+        .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
         .args(args)
         .current_dir(dir)
         .output()
@@ -50,7 +60,8 @@ fn tagged_repository() -> octet_testkit::TempDir {
 }
 
 fn check(dir: &Path, tag: &str) -> std::process::Output {
-    Command::new(script("release-tag-check.sh"))
+    let mut command = Command::new(script("release-tag-check.sh"));
+    without_user_git_config(&mut command)
         .args([tag, "Cargo.toml"])
         .current_dir(dir)
         .output()

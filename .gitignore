@@ -24,6 +24,7 @@
 !.env.example
 *.p8
 *.p12
+*.pfx
 *.pem
 *.jks
 *.keystore
