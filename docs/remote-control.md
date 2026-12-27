@@ -141,7 +141,9 @@ phone's name too. So:
 
 - **A phone connected right now is never replaced.** If the phone of that name is
   connected to the hub at that moment (when the new phone asks, or when you answer), the
-  pairing is refused and its link is spent. The Mac says `Refused: "NAME" is connected right
+  pairing is refused and its link is spent. When the new phone asks, the hub first gives the
+  old phone's link two seconds to close, since a phone pairing again closes its old link just
+  before, and the code shows only after that. The Mac says `Refused: "NAME" is connected right
   now, so a phone pairing under its name can't replace it; to replace it, revoke it first
   (octet hub revoke)`, and the new phone is told the same. If you did mean to replace it,
   run `octet hub revoke NAME`, then `octet pair` again.

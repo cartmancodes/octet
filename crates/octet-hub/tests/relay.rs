@@ -1093,14 +1093,21 @@ async fn a_pairing_under_the_name_of_a_connected_phone_is_refused_and_it_stays_p
     let mut env = Env::new();
     env.start(&relay.url()).await;
     let (_, old_key, mut old) = connected(&env, "Owner phone").await;
-    // A copied link, used under the owner's phone's name while that phone is connected.
+    // A copied link, used under the owner's phone's name while that phone is connected: the
+    // hub gives that phone's link a moment to close, then refuses.
     let link = pair_link(&env.run).await;
     let mac = waiting(&env, &link.attempt).await;
     let mut copied = Phone::connect(&link, &PhoneKey::new())
         .await
         .expect("connects");
+    let began = Instant::now();
     copied.send(&pair_frame(&link.secret, "Owner phone")).await;
     assert_eq!(copied.recv().await, connected_to_the_phone("Owner phone"));
+    let waited = began.elapsed();
+    assert!(
+        (Duration::from_millis(1_500)..Duration::from_secs(5)).contains(&waited),
+        "refused after {waited:?}"
+    );
     assert!(copied.closes().await);
     // The Mac is told, and asked nothing.
     assert_eq!(
@@ -1131,6 +1138,37 @@ async fn a_pairing_under_the_name_of_a_connected_phone_is_refused_and_it_stays_p
         .map(|d| (d.name.clone(), d.key.clone()))
         .collect();
     assert_eq!(keys, [("Owner phone".to_owned(), old_key.public_hex())]);
+}
+
+#[tokio::test]
+async fn a_re_pairing_whose_old_link_closes_just_after_it_asks_goes_on_to_the_question() {
+    let relay = Relay::start().await;
+    let mut env = Env::new();
+    env.start(&relay.url()).await;
+    let (_, _, mut old) = connected(&env, "Owner phone").await;
+    // The phone closes its old link and pairs again at once: the `pair` reaches the hub before
+    // the relay has told it the old link closed.
+    let link = pair_link(&env.run).await;
+    let mac = waiting(&env, &link.attempt).await;
+    let key = PhoneKey::new();
+    let mut phone = Phone::connect(&link, &key).await.expect("connects");
+    phone.send(&pair_frame(&link.secret, "Owner phone")).await;
+    sleep(Duration::from_millis(300)).await;
+    old.close().await;
+    let code = phone.recv().await;
+    assert_eq!(code["type"], "pair_code", "{code}");
+    let question = mac.await.expect("answered");
+    assert_eq!(question["replaces"], true, "{question}");
+    assert_eq!(question["code"], code["code"], "{question}");
+    let pending = question["pending"].as_str().expect("an id");
+    assert_eq!(
+        pair_answer(&env.run, pending, true).await,
+        json!({"paired": true, "device": "Owner phone"})
+    );
+    assert_eq!(phone.recv().await["type"], "paired");
+    let store = Store::open(&env.root).await.expect("the store");
+    assert_eq!(store.devices().len(), 1);
+    assert_eq!(store.devices()[0].key, key.public_hex());
 }
 
 #[tokio::test]

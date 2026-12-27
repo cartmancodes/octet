@@ -16,7 +16,10 @@
 //! a copied link can make too. So a pairing that would replace a device connected right now
 //! (one of its connections said hello) is refused, its secret spent, the phone and the Mac told
 //! to revoke that device first if replacing it is meant; that is looked at as the phone is held
-//! and again at the owner's yes. The question for one that replaces a device says when that
+//! and again at the owner's yes. As the phone is held, a device still connected is first given
+//! two seconds to go (a phone pairing again closes its old link first, and the relay tells the
+//! hub of that close after the new `pair` may have come): meanwhile the pairing holds the one
+//! pairing place, with no code sent and no question put. The question for one that replaces a device says when that
 //! device was last seen (`replaces_last_seen`, seconds since the epoch).
 use super::{AfterSave, Hub};
 use crate::{
@@ -30,6 +33,11 @@ use tokio::{sync::oneshot, time::Instant};
 
 /// How long the owner has to answer a held pairing.
 const ANSWER_WITHIN: Duration = Duration::from_secs(120);
+/// How long a pairing under the name of a connected device waits for that device's links to
+/// close before it is refused: a phone that pairs again closes its old link first, and the
+/// relay tells the hub of that close after the phone has moved on. Checked every second, and at
+/// once as a link closes.
+const GONE_WITHIN: Duration = Duration::from_secs(2);
 /// How many codes there are: six digits.
 const CODES: u32 = 1_000_000;
 /// A draw at or past this, the last whole million a `u32` holds, is drawn again: every code is
@@ -69,6 +77,9 @@ struct Held {
     replaces: Option<u64>,
     /// When it is refused unanswered.
     deadline: Instant,
+    /// While the device it would replace is still connected: when it is refused if that device
+    /// has not gone by then. No code is sent and no question put until then.
+    until_gone: Option<Instant>,
     /// Once the owner said yes: hears how the save went.
     saving: Option<oneshot::Sender<Value>>,
 }
@@ -176,16 +187,11 @@ impl Hub {
             .iter()
             .find(|device| device.name == *name)
             .map(|device| device.last_seen);
-        if replaces.is_some() && self.connected_as(name) {
-            let (to_the_phone, at_the_mac) =
-                (connected_to_the_phone(name), connected_at_the_mac(name));
-            self.let_go(conn, req, &to_the_phone);
-            if let Some(waiter) = self.pairings.waiter.take() {
-                let _ = waiter.send(json!({ "error": at_the_mac }));
-            }
-            return;
-        }
-        let held = Held {
+        // A device connected right now is never replaced; one whose link is closing is given
+        // [`GONE_WITHIN`] to go, holding the one pairing place meanwhile.
+        let connected = replaces.is_some() && self.connected_as(name);
+        let now = Instant::now();
+        self.pairings.held = Some(Held {
             pending: fresh_id(),
             conn,
             req,
@@ -193,17 +199,55 @@ impl Hub {
             attempt: self.pairings.attempt.clone(),
             code: draw_code(),
             replaces,
-            deadline: Instant::now() + ANSWER_WITHIN,
+            deadline: now + ANSWER_WITHIN,
+            until_gone: connected.then_some(now + GONE_WITHIN),
             saving: None,
-        };
-        let frame = pair_code(req, &held.code);
-        if let Some(waiter) = self.pairings.waiter.take() {
-            let _ = waiter.send(question(&held));
-        }
-        self.pairings.held = Some(held);
+        });
         // The relay link stays up for it, and its 10 seconds no longer run.
         self.await_answer(conn, true);
+        if !connected {
+            self.put_question();
+        }
+    }
+
+    /// Sends the held phone its code and puts the question to the Mac's waiter, if one waits;
+    /// the owner's two minutes start now.
+    fn put_question(&mut self) {
+        let Some(held) = self.pairings.held.as_mut() else {
+            return;
+        };
+        held.until_gone = None;
+        held.deadline = Instant::now() + ANSWER_WITHIN;
+        let (conn, frame) = (held.conn, pair_code(held.req, &held.code));
+        let asked = question(held);
+        if let Some(waiter) = self.pairings.waiter.take() {
+            let _ = waiter.send(asked);
+        }
         self.send(conn, &frame);
+    }
+
+    /// A pairing held until the device it would replace has gone: once that device has no
+    /// connection, the question is put; past its [`GONE_WITHIN`] with the device still
+    /// connected, it is refused, the phone and the Mac told to revoke that device first.
+    fn settle_until_gone(&mut self, now: Instant) {
+        let Some((name, until)) = self
+            .pairings
+            .held
+            .as_ref()
+            .and_then(|held| Some((held.pairing.device.name.clone(), held.until_gone?)))
+        else {
+            return;
+        };
+        if !self.connected_as(&name) {
+            self.put_question();
+        } else if now >= until
+            && let Some(held) = self.pairings.held.take()
+        {
+            self.let_go(held.conn, held.req, &connected_to_the_phone(&name));
+            if let Some(waiter) = self.pairings.waiter.take() {
+                let _ = waiter.send(json!({ "error": connected_at_the_mac(&name) }));
+            }
+        }
     }
 
     /// `pair_secret`: a new secret in place of any no phone has used (a `pair_wait` on that one
@@ -244,7 +288,8 @@ impl Hub {
     }
 
     /// `pair_wait` for `attempt`: `expired` for any attempt but the newest, or a phone held
-    /// through another; else the held phone's question at once; `expired` with no pairing open;
+    /// through another; else the held phone's question at once (once any device it would replace
+    /// has gone); `expired` with no pairing open;
     /// another waiter's refusal; or else, `reply` kept, the question once a phone is held.
     pub(super) fn wait_for_phone(&mut self, attempt: &str, reply: oneshot::Sender<Value>) {
         let held_elsewhere = self
@@ -254,9 +299,14 @@ impl Hub {
             .is_some_and(|held| held.attempt.as_deref() != Some(attempt));
         if !self.current_attempt(attempt) || held_elsewhere {
             let _ = reply.send(expired());
-        } else if let Some(held) = self.pairings.held.as_ref().filter(|h| h.saving.is_none()) {
+        } else if let Some(held) = self
+            .pairings
+            .held
+            .as_ref()
+            .filter(|h| h.saving.is_none() && h.until_gone.is_none())
+        {
             let _ = reply.send(question(held));
-        } else if !self.store.pairing_open(SystemTime::now()) {
+        } else if self.pairings.held.is_none() && !self.store.pairing_open(SystemTime::now()) {
             let _ = reply.send(expired());
         } else if self
             .pairings
@@ -273,11 +323,9 @@ impl Hub {
     /// `pair_answer` for the held pairing `pending`: no refuses the phone; yes saves its device
     /// off the loop, and `reply` hears once it is saved ([`paired_saved`](Self::paired_saved)).
     pub(super) fn answer(&mut self, pending: String, accept: bool, reply: oneshot::Sender<Value>) {
-        let Some(mut held) = self
-            .pairings
-            .held
-            .take_if(|held| held.pending == pending && held.saving.is_none())
-        else {
+        let Some(mut held) = self.pairings.held.take_if(|held| {
+            held.pending == pending && held.saving.is_none() && held.until_gone.is_none()
+        }) else {
             let error = match self.pairings.ended {
                 Some((ref ended, reason)) if *ended == pending => reason,
                 _ => NOT_WAITING,
@@ -350,6 +398,7 @@ impl Hub {
     /// Every second: refuses the held phone whose two minutes are up, and answers `expired` to a
     /// waiter whose secret has run out (one whose client left is let go).
     pub(super) fn pairing_tick(&mut self, now: Instant) {
+        self.settle_until_gone(now);
         if let Some(held) = self
             .pairings
             .held
@@ -383,6 +432,8 @@ impl Hub {
         {
             self.pairings.ended = Some((held.pending, PHONE_LEFT));
         }
+        // The device a held pairing waits on may have just gone.
+        self.settle_until_gone(Instant::now());
     }
 
     /// Refuses the `pair` (`req`) of the phone on `conn`, held or not (a held one taken from
