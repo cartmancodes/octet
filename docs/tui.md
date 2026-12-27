@@ -875,9 +875,10 @@ octet auth clear-key             # remove the stored key
   `/bin`, `/usr/local/bin`, `/run/current-system/sw/bin`, then
   `/etc/profiles/per-user/<you>/bin` (your name looked up from your user id,
   not `$USER`) and `/nix/var/nix/profiles/default/bin`, those two only when
-  root owns them. A `secret-tool` found in none of them counts as no keychain
-  when the store is chosen; if the keychain was chosen before, Octet says
-  `secret-tool` is in none of those folders and points to the
+  root owns them and neither their group nor others may write in them. A
+  `secret-tool` found in none of them counts as no keychain when the store
+  is chosen; if the keychain was chosen before, Octet says `secret-tool` is
+  in none of those folders and points to the
   `"key_store": "file"` setting below. It is shown
   only redacted, such as `sk-ant-usr…abcd`, and is masked in everything a
   session journals or sends. Octet hands it only to the `claude` process, in

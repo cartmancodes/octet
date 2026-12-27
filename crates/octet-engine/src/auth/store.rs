@@ -200,11 +200,19 @@ fn user_named(passwd: &[u8], uid: u32) -> Option<std::ffi::OsString> {
     })
 }
 
-/// Whether root owns `folder` (links followed), so no other user can put a
+/// Whether `folder` (links followed) is root's alone: owned by root, and
+/// writable by neither its group nor others, so no other user can put a
 /// program in it.
 fn root_owned(folder: &Path) -> bool {
     use std::os::unix::fs::MetadataExt as _;
-    std::fs::metadata(folder).is_ok_and(|meta| meta.is_dir() && meta.uid() == 0)
+    std::fs::metadata(folder)
+        .is_ok_and(|meta| meta.is_dir() && only_root_writes(meta.uid(), meta.mode()))
+}
+
+/// Whether an owner `uid` and permission bits `mode` leave writing to root
+/// alone.
+fn only_root_writes(uid: u32, mode: u32) -> bool {
+    uid == 0 && mode & 0o022 == 0
 }
 
 /// `<base>/<name>/bin`, the NixOS per-user profile's folder, when `name` is
@@ -221,7 +229,8 @@ fn per_user_bin(base: &Path, name: &std::ffi::OsStr) -> Option<PathBuf> {
 /// Every folder the Linux tool is looked for in, in order, found once:
 /// [`SYSTEM_BIN`], then the user's NixOS per-user profile
 /// ([`NIX_PER_USER`]`/<name>/bin`, the name from [`own_user_name`]) and the
-/// default Nix profile ([`NIX_DEFAULT_BIN`]), each only when root owns it.
+/// default Nix profile ([`NIX_DEFAULT_BIN`]), each only when it is root's
+/// alone ([`root_owned`]).
 fn tool_folders() -> &'static [PathBuf] {
     static FOLDERS: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
     FOLDERS.get_or_init(|| {
@@ -902,6 +911,20 @@ mod tests {
                 per_user_bin(Path::new("/"), std::ffi::OsStr::new(name)),
                 None
             );
+        }
+        // Root's alone: no group or other write bit either. `/tmp` is root's
+        // but anyone may write in it.
+        assert!(!root_owned(Path::new("/tmp")));
+        assert!(root_owned(Path::new("/usr/bin")));
+        for (uid, mode, alone) in [
+            (0, 0o40755, true),
+            (0, 0o40555, true),
+            (0, 0o40775, false),
+            (0, 0o40757, false),
+            (0, 0o41777, false),
+            (501, 0o40755, false),
+        ] {
+            assert_eq!(only_root_writes(uid, mode), alone, "{uid} {mode:o}");
         }
         let folders = tool_folders();
         assert_eq!(
