@@ -2076,8 +2076,12 @@ mod tests {
         assert!(text.contains("Subproject commit"), "{text}");
 
         // The submodule's gitfile pointed at another repository, whose own config names a
-        // filter.
+        // filter. Its HEAD is a commit of its own: a repository made as the submodule's was, in
+        // the same second, would have the very commit the top recorded, and show no change.
         let other = committed("octet-git-other");
+        std::fs::write(other.path().join("other.txt"), "other\n").expect("write");
+        git_in(other.path(), &["add", "-A"]);
+        git_in(other.path(), &["commit", "-q", "-m", "Elsewhere"]);
         let elsewhere = filter_marker(bin.path(), marks.path(), "elsewhere");
         git_in(other.path(), &["config", "filter.sub.clean", &elsewhere]);
         let gitdir = format!("gitdir: {}\n", other.path().join(".git").display());
