@@ -205,7 +205,9 @@ that was cut stays cut until the app is reopened.
   only fills the field; you confirm the Mac it names and tap **Pair**. After pairing, one offer to
   turn on notifications.
 - **Inbox.** The live sessions in three tabs (Needs you, Running, Done). An approval is answered
-  right on its card; **Allow all N once** answers the ones still open and fully shown.
+  right on its card; **Allow all N once** answers the ones still open and fully shown. A request
+  the Mac shortened, or one holding a hidden character (see the permission card), offers **Review**
+  in place of Allow, and Allow all leaves it out.
 - **New session / Resume.** Tap the chips for the Mac, folder, engine and model, and mode, write
   the prompt and start; or resume a recent session. The folder chip offers the folders of the
   Mac's sessions and recent sessions, and those in its `hub.json` `workspaces`. The model chip
@@ -217,7 +219,11 @@ that was cut stays cut until the app is reopened.
   linked to the Mac: time in the background or offline is not counted, and the Mac's next list
   decides.
 - **Conversation.** The transcript, the model and mode menu, the permission card, the prompt line
-  with its slash menu, and a key bar for the terminal's keys. Words in the prompt that were not
+  with its slash menu, and a key bar for the terminal's keys. The permission card draws every
+  character of what Allow runs: a control, bidi or invisible character (an escape, a zero-width
+  space, a line separator, a tab) shows as its code, `\u{1b}`, as the desk shows it, and a real
+  newline as a line break. A request holding one says `Hidden characters` and is allowed (by
+  **Allow** or the key bar's **y**) only once **Show full request** has been opened. Words in the prompt that were not
   sent (a draft) are there again after you leave the conversation or close the app, and go when
   they are sent or the session ends. Drafts stay on the phone (app storage, at most 16 sessions),
   are never logged or sent by the app, and go with their Mac when you unpair it; on Android the
@@ -364,8 +370,8 @@ shows no switch for it.
   away starts one again. Unpairing a Mac stops any background send to it, then
   tells it `clear_activity` as well as "notifications off".
 - **The names and commands** the widget shows come from the phone only: the app writes each waiting
-  approval's session name (at most 80 characters) and command (folded like the Permission card, at
-  most 200) to the App Group `group.dev.octet.mobile`, at most 64 of them, newest first, whenever the
+  approval's session name (at most 80 characters) and command (folded and drawn like the Permission
+  card, hidden characters as their code, at most 200) to the App Group `group.dev.octet.mobile`, at most 64 of them, newest first, whenever the
   approvals change, keyed by the Mac's channel id and the session. Both are marked
   privacy-sensitive, so iOS hides them on a locked phone when set to. Unpairing a Mac removes its
   entries.

@@ -11,6 +11,9 @@ import type { Send } from "./send";
 /** What VoiceOver says when a request comes to the front. */
 export const ANNOUNCED = "Approval waiting";
 
+/** Allow while an altered request's full request is not open: nothing is sent. */
+const notYet = (): Promise<boolean> => Promise.resolve(false);
+
 /** A session's front approval and how to answer it: what the Permission card shows, and what the
  * key bar's y, n and esc and the prompt line's deny-then-prompt answer, through the same guards. */
 export interface Permission {
@@ -20,8 +23,14 @@ export interface Permission {
   more: number;
   /** The ids of the approvals waiting, front first. The same array until one comes or goes. */
   waiting: readonly number[];
-  /** The guards and the answer (`useApprovalAnswer`) for `front`. */
+  /** The guards and the answer (`useApprovalAnswer`) for `front`; its Allow sends nothing while
+   * `held`. */
   answer: ApprovalAnswer;
+  /** The front request is altered (`PendingApproval.altered`) and its full request has not been
+   * opened: Allow (the card's, and the key bar's y) waits for that. */
+  held: boolean;
+  /** The user opened the front request's full request: an altered one can be allowed now. */
+  openedFull: () => void;
   /** The front request as the user sees it: its id and what it asks. New for each request, and
    * for the same one once its content is filled in. Empty when none waits. */
   look: string;
@@ -64,9 +73,18 @@ export function usePermission(session: string, approvals: PendingApproval[], { s
   // announced there (both would speak twice). Its record filling in later is the same request.
   const frontId = front?.id;
   useAnnounce(frontId !== undefined ? ANNOUNCED : null, frontId);
-  const answer = useApprovalAnswer(session, front, { send, offline, covered, isOpen, onAnswered });
+  const base = useApprovalAnswer(session, front, { send, offline, covered, isOpen, onAnswered });
   const look = front ? `${front.id}:${JSON.stringify(front.summary)}` : "";
+  // An altered request is allowed only once its full request was opened: for this look of it (the
+  // same request filled in again is a new look, opened again).
+  const [opened, setOpened] = useState("");
+  const held = front?.altered === true && opened !== look;
+  const openedFull = useCallback(() => setOpened(look), [look]);
+  const answer = useMemo(() => (held ? { ...base, allow: notYet } : base), [held, base]);
   const ids = waiting.map((a) => a.id).join(",");
   const waitingIds = useMemo(() => (ids === "" ? [] : ids.split(",").map(Number)), [ids]);
-  return useMemo(() => ({ front, more, waiting: waitingIds, answer, look }), [front, more, waitingIds, answer, look]);
+  return useMemo(
+    () => ({ front, more, waiting: waitingIds, answer, look, held, openedFull }),
+    [front, more, waitingIds, answer, look, held, openedFull],
+  );
 }

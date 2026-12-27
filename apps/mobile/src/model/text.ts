@@ -174,6 +174,92 @@ export function field(raw: unknown, limit: number): string {
   return fieldCut(raw, limit).text;
 }
 
+/** The invisible formatting characters the desk escapes too (`headless::invisible`,
+ * crates/octet/src/headless.rs): the soft hyphen, the Arabic and Syriac format marks, the
+ * zero-width characters and the joiners, bidi marks, overrides and isolates, the word joiner and
+ * invisible operators, the deprecated format controls, the byte order mark, interlinear
+ * annotation, Kaithi, Egyptian, shorthand and musical format controls, and the tag characters. */
+const FORMAT: readonly (readonly [number, number])[] = [
+  [0x00ad, 0x00ad],
+  [0x0600, 0x0605],
+  [0x061c, 0x061c],
+  [0x06dd, 0x06dd],
+  [0x070f, 0x070f],
+  [0x0890, 0x0891],
+  [0x08e2, 0x08e2],
+  [0x180e, 0x180e],
+  [0x200b, 0x200f],
+  [0x202a, 0x202e],
+  [0x2060, 0x2064],
+  [0x2066, 0x206f],
+  [0xfeff, 0xfeff],
+  [0xfff9, 0xfffb],
+  [0x110bd, 0x110bd],
+  [0x110cd, 0x110cd],
+  [0x13430, 0x1343f],
+  [0x1bca0, 0x1bca3],
+  [0x1d173, 0x1d17a],
+  [0xe0001, 0xe0001],
+  [0xe0020, 0xe007f],
+];
+const isFormat = (cp: number): boolean => FORMAT.some(([from, to]) => cp >= from && cp <= to);
+
+/** Whether `cp` is drawn as a token in text a person consents to: every control character (but a
+ * newline where `lines` keeps it), every invisible formatting character, the line and paragraph
+ * separators, and a lone surrogate (which no Rust string holds, so only a hostile hub sends). */
+const isHidden = (cp: number, lines: boolean): boolean =>
+  cp === 0x0a ? !lines : isControl(cp) || isFormat(cp) || cp === 0x2028 || cp === 0x2029 || isSurrogate(cp);
+
+/** The token drawn for code point `cp`: `\u{9d}`, lower-case hex with no padding, as the desk draws it. */
+export const hiddenToken = (cp: number): string => `\\u{${cp.toString(16)}}`;
+
+/** A token `consentCut` drew: text that holds one held a character it would not draw as it is
+ * (or the six characters of a token, typed: that too is reviewed first). */
+const TOKEN = /\\u\{[0-9a-f]{1,6}\}/;
+
+/** Only printable ASCII, and newlines where they are kept: nothing to draw as a token. */
+const PLAIN_LINE = /^[\x20-\x7e]*$/;
+
+/**
+ * Text a person consents to (what an approval asks: its action, command, files, folder and full
+ * request), drawn whole: no character is ever dropped. Each character `isHidden` names is drawn as
+ * its token (`\u{1b}`); a newline stays a line break where `lines` says (a command, the full
+ * request), and is a token elsewhere. At most `limit` characters, cut before a token rather than
+ * through it; `cut` says the end was dropped. Its cost is bounded by `limit`, however long `raw`
+ * is. Anything that is not a string is empty.
+ */
+export function consentCut(raw: unknown, limit: number, lines: boolean): { text: string; cut: boolean } {
+  const s = typeof raw === "string" ? raw : "";
+  const head = s.length > limit ? s.slice(0, limit) : s;
+  if ((lines ? PLAIN : PLAIN_LINE).test(head)) return { text: head, cut: head.length < s.length };
+  let text = "";
+  for (const c of s) {
+    const cp = c.codePointAt(0) ?? 0;
+    const piece = isHidden(cp, lines) ? hiddenToken(cp) : c;
+    if (text.length + piece.length > limit) return { text, cut: true };
+    text += piece;
+  }
+  return { text, cut: false };
+}
+
+/** `consentCut`'s text alone. */
+export const consent = (raw: unknown, limit: number, lines: boolean): string => consentCut(raw, limit, lines).text;
+
+/** Whether `text` holds a token `consentCut` draws. */
+export const hasHidden = (text: string): boolean => TOKEN.test(text);
+
+/** Whether an approval's summary, as cleaned, holds a character that is drawn as a token: such a
+ * request is altered, and takes a shortened request's path (reviewed before it can be allowed). */
+export function isAltered(summary: { action: string; command?: string | null; files: readonly string[]; cwd?: string | null; scope: string }): boolean {
+  return (
+    hasHidden(summary.action) ||
+    hasHidden(summary.command ?? "") ||
+    summary.files.some(hasHidden) ||
+    hasHidden(summary.cwd ?? "") ||
+    hasHidden(summary.scope)
+  );
+}
+
 /** `field`, and whether its end was dropped to fit `limit`. */
 export function fieldCut(raw: unknown, limit: number): { text: string; cut: boolean } {
   const s = typeof raw === "string" ? raw : "";

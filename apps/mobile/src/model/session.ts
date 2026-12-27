@@ -12,7 +12,7 @@ import type {
 import { isObj } from "../util/guards";
 import { EMPTY_TRANSCRIPT, TranscriptDraft, type Entry, type Transcript } from "./transcript";
 import { ENGINES, MODES, PHASES, count, member } from "./enums";
-import { SHORT_CHARS, field, fieldCut, isHubClipped, isMoreFiles } from "./text";
+import { SHORT_CHARS, consentCut, field, hasHidden, isAltered, isHubClipped, isMoreFiles } from "./text";
 
 /** An approval waiting, with the request as the journal recorded it (empty when only the
  * terminal UI's state frame told of it). */
@@ -21,6 +21,10 @@ export interface PendingApproval extends ApprovalInfo {
   /** The command or the detail is not whole: the phone cut it to fit, or the Mac sent it
    * shortened. The sheet says so, since Allow runs what the Mac has. */
   cut?: boolean;
+  /** It holds a character drawn as a `\u{…}` token (a control, bidi or invisible character): it
+   * is reviewed before it can be allowed, as a shortened one is, and the card opens its full
+   * request before Allow. */
+  altered?: boolean;
   /** The journal's record of it, whole, came: a state frame's shorter summary does not replace it. */
   journaled?: boolean;
 }
@@ -144,21 +148,27 @@ const str = (x: unknown, limit: number): string => field(x, limit);
 const optStr = (x: unknown, limit: number): string | null | undefined =>
   x === undefined ? undefined : x === null ? null : typeof x === "string" ? str(x, limit) : null;
 
-/** A summary cleaned and bounded, and whether its command is not whole, or its files are not
- * shown at all (the bridge's reduced edit: `["+N more"]`). */
-function cleanSummary(raw: unknown): { summary: ApprovalSummary; cut: boolean } {
+/** A summary cleaned and bounded, drawn whole (`consentCut`: what it asks is consented to, so no
+ * character of it is dropped), whether some of it is not whole (a field cut to fit, the hub's mark of
+ * a cut, or the bridge's reduced edit: `["+N more"]`), and whether it holds a character drawn as a
+ * token. */
+function cleanSummary(raw: unknown): { summary: ApprovalSummary; cut: boolean; altered: boolean } {
   const s = isObj(raw) ? raw : {};
-  const files = Array.isArray(s.files) ? s.files.slice(0, MAX_FILES).map((f) => str(f, SHORT_CHARS * 4)) : [];
-  const out: ApprovalSummary = { action: str(s.action, TEXT_CHARS), files, scope: str(s.scope, SHORT_CHARS) };
-  let cut = files.length === 1 && isMoreFiles(files[0] ?? "");
+  let cut = false;
+  const one = (x: unknown, limit: number, lines = false): string => {
+    const got = consentCut(x, limit, lines);
+    cut = cut || got.cut;
+    return got.text;
+  };
+  const files = Array.isArray(s.files) ? s.files.slice(0, MAX_FILES).map((f) => one(f, SHORT_CHARS * 4)) : [];
+  const out: ApprovalSummary = { action: one(s.action, TEXT_CHARS), files, scope: one(s.scope, SHORT_CHARS) };
+  cut = cut || (files.length === 1 && isMoreFiles(files[0] ?? ""));
   if (typeof s.command === "string") {
-    const command = fieldCut(s.command, DETAIL_CHARS);
-    out.command = command.text;
-    cut = cut || command.cut || isHubClipped(command.text);
+    out.command = one(s.command, DETAIL_CHARS, true);
+    cut = cut || isHubClipped(out.command);
   } else if (s.command !== undefined) out.command = null;
-  const cwd = optStr(s.cwd, SHORT_CHARS * 4);
-  if (cwd !== undefined) out.cwd = cwd;
-  return { summary: out, cut };
+  if (s.cwd !== undefined) out.cwd = typeof s.cwd === "string" ? one(s.cwd, SHORT_CHARS * 4) : null;
+  return { summary: out, cut, altered: isAltered(out) };
 }
 
 function cleanApprovals(raw: unknown, known: readonly PendingApproval[], closed: readonly number[]): PendingApproval[] {
@@ -173,8 +183,8 @@ function cleanApprovals(raw: unknown, known: readonly PendingApproval[], closed:
       out.push(had); // the journal's whole request, not the state frame's shortened summary
       continue;
     }
-    const { summary, cut } = cleanSummary(a.summary);
-    out.push({ id, summary, detail: had?.detail ?? "", cut });
+    const { summary, cut, altered } = cleanSummary(a.summary);
+    out.push({ id, summary, detail: had?.detail ?? "", cut, altered });
   }
   return out;
 }
@@ -259,9 +269,16 @@ function setJournals(v: SessionView, journals: string[]): void {
 function approve(approvals: PendingApproval[], data: unknown): PendingApproval[] {
   if (!isObj(data) || typeof data.id !== "number" || !Number.isSafeInteger(data.id)) return approvals;
   const id = data.id;
-  const detail = fieldCut(typeof data.detail === "string" ? data.detail : "", DETAIL_CHARS);
-  const { summary, cut } = cleanSummary(data.summary);
-  const made: PendingApproval = { id, summary, detail: detail.text, cut: cut || detail.cut, journaled: true };
+  const detail = consentCut(typeof data.detail === "string" ? data.detail : "", DETAIL_CHARS, true);
+  const { summary, cut, altered } = cleanSummary(data.summary);
+  const made: PendingApproval = {
+    id,
+    summary,
+    detail: detail.text,
+    cut: cut || detail.cut,
+    altered: altered || hasHidden(detail.text),
+    journaled: true,
+  };
   const at = approvals.findIndex((a) => a.id === id);
   if (at >= 0) {
     // Listed already, from a state frame that told only the summary: the journal's record fills it in.
