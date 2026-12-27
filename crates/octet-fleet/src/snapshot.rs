@@ -10,7 +10,9 @@
 //! Every git command here turns `core.fsmonitor`, `core.untrackedCache` and
 //! `core.ignoreStat` off, so no stat cache can hide a change, and
 //! `core.splitIndex` off, so no index write leaves a file in the user's git
-//! directory; and it runs without the `GIT_*` variables a hook may have
+//! directory; it points `core.hooksPath` at `/dev/null`, so no hook runs,
+//! whether the repository's config names its folder or it sits in the git
+//! directory's; and it runs without the `GIT_*` variables a hook may have
 //! exported, so the repository is the one named by the working directory.
 
 use std::ffi::{OsStr, OsString};
@@ -22,10 +24,12 @@ use octet_proc::git::FilterRefusal;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-/// The config every git command runs with: no cache may hide a change, and
-/// the scratch index is written whole (a split index would write a
-/// `sharedindex.*` file into the user's git directory).
-const CONFIG: [&str; 8] = [
+/// The config every git command runs with: no cache may hide a change, the
+/// scratch index is written whole (a split index would write a
+/// `sharedindex.*` file into the user's git directory), and no hook runs (a
+/// step that can write `.git/config` or `.git/hooks` must not get a command
+/// run by Octet's own git).
+const CONFIG: [&str; 10] = [
     "-c",
     "core.fsmonitor=false",
     "-c",
@@ -34,6 +38,8 @@ const CONFIG: [&str; 8] = [
     "core.ignoreStat=false",
     "-c",
     "core.splitIndex=false",
+    "-c",
+    "core.hooksPath=/dev/null",
 ];
 
 /// Variables an outer git (a hook, a script) exports that would point git at
@@ -109,6 +115,13 @@ pub enum SnapshotError {
          off for Octet's snapshots; remove it from .git/config"
     )]
     UnswitchableFilter(String),
+    /// The repository's own config sets a `hook.*` key, which defines a hook
+    /// that `core.hooksPath` does not switch off. The key, as git listed it.
+    #[error(
+        "the repository's git config sets {0:?}, which defines a hook git would run during \
+         Octet's snapshots; move it to your global git config"
+    )]
+    RepositoryHook(String),
     /// Git could not be run, or a file could not be copied.
     #[error("snapshot I/O: {0}")]
     Io(#[from] std::io::Error),
@@ -199,9 +212,11 @@ where
 /// [`octet_proc::git::repo_filter_overrides`], which the hub shares. A step
 /// that can write `.git/config` or `.git/info/attributes` must not get a
 /// command run by Octet's own git; drivers from the global and system config
-/// keep working. A listing that cannot be read whole, or a driver name `-c`
-/// cannot spell byte for byte (one that holds `=`, a line break or NUL), is
-/// an error; a name that is not UTF-8 is passed as the bytes git listed.
+/// keep working. A listing that cannot be read whole, a driver name `-c`
+/// cannot spell byte for byte (one that holds `=`, a line break or NUL), or
+/// a `hook.*` key at repository level (a hook `core.hooksPath` does not
+/// switch off) is an error; a name that is not UTF-8 is passed as the bytes
+/// git listed.
 async fn repo_filter_overrides(dir: &Path) -> Result<Vec<OsString>, SnapshotError> {
     let args = ["config", "--list", "--show-scope", "-z"];
     let mut cmd = Command::new("git");
@@ -224,6 +239,13 @@ async fn repo_filter_overrides(dir: &Path) -> Result<Vec<OsString>, SnapshotErro
     if !out.status.success() {
         return Err(failed(
             String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        ));
+    }
+    let keys = octet_proc::git::repository_keys(&out.stdout)
+        .ok_or_else(|| failed("the config listing is not whole".to_owned()))?;
+    if let Some(key) = keys.iter().find(|key| key.starts_with(b"hook.")) {
+        return Err(SnapshotError::RepositoryHook(
+            String::from_utf8_lossy(key).into_owned(),
         ));
     }
     octet_proc::git::repo_filter_overrides(&out.stdout).map_err(|refusal| match refusal {
@@ -650,8 +672,8 @@ fn resolve(path: &Path) -> std::io::Result<PathBuf> {
 ///
 /// The clone shares the repository's objects, so `commit` (kept under a ref
 /// there) arrives with it; refs are not cloned, the clone has no remote (a
-/// push from it cannot reach the user's refs), and the user's hooks do not
-/// run.
+/// push from it cannot reach the user's refs), and no hook runs (as for every
+/// git command here).
 ///
 /// # Errors
 ///
@@ -673,12 +695,10 @@ async fn clone_with_env(
     env: &[(&str, &str)],
 ) -> Result<PathBuf, SnapshotError> {
     let target = std::path::absolute(into)?;
-    let no_hooks = ["-c", "core.hooksPath=/dev/null"];
     let mut clone = command_in(
         &repo.top,
-        no_hooks
+        ["clone", "--quiet", "--shared", "--no-checkout"]
             .into_iter()
-            .chain(["clone", "--quiet", "--shared", "--no-checkout"])
             // A user's `clone.defaultRemoteName` must not rename it.
             .chain(["--origin", "origin"]),
     )
@@ -688,11 +708,7 @@ async fn clone_with_env(
     exec(clone, &[]).await?;
     // No remote: a vendor's `git push` from the clone must not reach the
     // user's refs (the objects come through the alternates anyway).
-    git(
-        &target,
-        no_hooks.into_iter().chain(["remote", "remove", "origin"]),
-    )
-    .await?;
+    git(&target, ["remote", "remove", "origin"]).await?;
     let checkout = [
         "checkout",
         "--quiet",
@@ -701,7 +717,7 @@ async fn clone_with_env(
         object_id(commit)?,
         "--",
     ];
-    git(&target, no_hooks.into_iter().chain(checkout)).await?;
+    git(&target, checkout).await?;
     let cwd = repo.cwd_in(into)?;
     // A directory with nothing tracked in it is not in the checkout.
     tokio::fs::create_dir_all(&cwd).await?;

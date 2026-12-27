@@ -919,6 +919,11 @@ Claude Code and Codex CLIs.
   line break) fails the snapshot rather than running. A driver the
   repository only marks `required` is made not required, in the snapshots
   and in the phone's reads.
+- No hook runs under the git commands of fleet's snapshots, in the work
+  tree or a reviewer's clone: they run with `core.hooksPath` set to
+  `/dev/null`. A repository whose own git config sets a `hook.*` key fails
+  the snapshot, with a message that names the key and says to move it to
+  your global git config.
 - A fleet workflow's `max_rounds` is at most 50 and `transient_retries` at
   most 20, and `--rounds` above 50 is refused.
 - Fleet writes each prompt file new inside a reviewer's clone or an

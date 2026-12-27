@@ -1096,6 +1096,116 @@ fn a_repository_required_filter_with_no_program_does_not_fail_a_snapshot() {
     ));
 }
 
+/// Writes executable `post-index-change` and `reference-transaction` hooks
+/// into `hooks`, each touching `<marker>-<hook>` when it runs.
+fn touching_hooks(hooks: &Path, marker: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::create_dir_all(hooks).unwrap();
+    for hook in ["post-index-change", "reference-transaction"] {
+        let path = hooks.join(hook);
+        std::fs::write(
+            &path,
+            format!("#!/bin/sh\ntouch '{}-{hook}'\n", marker.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+/// Whether either hook of [`touching_hooks`] left its marker.
+fn hooks_ran(marker: &Path) -> Vec<&'static str> {
+    ["post-index-change", "reference-transaction"]
+        .into_iter()
+        .filter(|hook| {
+            let mut name = marker.as_os_str().to_owned();
+            name.push(format!("-{hook}"));
+            Path::new(&name).exists()
+        })
+        .collect()
+}
+
+/// No hook runs under the git commands of Octet's snapshots (the work
+/// tree's, the scratch clones' and the refs that keep them), whether the
+/// repository's config names the hooks folder (`core.hooksPath`) or the
+/// hooks sit in `.git/hooks`. A plain `git add` and `git update-ref` run
+/// them, so they are live. The run completes.
+#[test]
+fn no_hook_runs_in_a_snapshot() {
+    for case in ["hooks-path", "git-hooks"] {
+        let bench = Bench::new("octet-fleet-repo-hooks");
+        let marker = bench.side(&format!("{case}-ran"));
+        let hooks = if case == "hooks-path" {
+            let hooks = bench.work.join("tools").join("h");
+            git(
+                &bench.work,
+                &["config", "core.hooksPath", &hooks.display().to_string()],
+            );
+            hooks
+        } else {
+            bench.work.join(".git").join("hooks")
+        };
+        touching_hooks(&hooks, &marker);
+        std::fs::write(bench.work.join("new.txt"), "untracked\n").unwrap();
+        let probe = bench.side("probe.index");
+        crate::common::git_with(
+            &bench.work,
+            &["add", "-A"],
+            &[("GIT_INDEX_FILE", probe.as_os_str())],
+        );
+        let head = git(&bench.work, &["rev-parse", "HEAD"]);
+        git(&bench.work, &["update-ref", "refs/probe/1", head.trim()]);
+        assert_eq!(
+            hooks_ran(&marker),
+            ["post-index-change", "reference-transaction"],
+            "{case}: the hooks are not live"
+        );
+        for hook in ["post-index-change", "reference-transaction"] {
+            let mut name = marker.as_os_str().to_owned();
+            name.push(format!("-{hook}"));
+            std::fs::remove_file(name).unwrap();
+        }
+        let workflow = bench.workflow(&small(&["test -f feature.txt"], 1));
+        bench.script(&small_turns());
+        let home = bench.side("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let ended = bench.run(&workflow, &[("HOME", home.as_os_str())]).finish();
+        assert_eq!(ended.code, Some(0), "{case}: {}", ended.stderr);
+        assert!(
+            matches!(bench.records().last(), Some(Record::Completed { .. })),
+            "{case}"
+        );
+        let kept = git(&bench.work, &["for-each-ref", "refs/octet-fleet"]);
+        assert!(!kept.is_empty(), "{case}: no snapshot was kept");
+        assert!(
+            hooks_ran(&marker).is_empty(),
+            "{case}: {:?} ran",
+            hooks_ran(&marker)
+        );
+    }
+}
+
+/// A hook the repository's own config defines with a `hook.*` key, which
+/// `core.hooksPath` does not switch off, stops the run before any step:
+/// the message names the key and says to move it to the global config.
+#[test]
+fn a_repository_hook_key_stops_the_run() {
+    for key in ["hook.lint.command", "hook.Up.Per.event"] {
+        let bench = Bench::new("octet-fleet-repo-hook-key");
+        git(&bench.work, &["config", key, "true"]);
+        let workflow = bench.workflow(&small(&["test -f feature.txt"], 1));
+        bench.script(&small_turns());
+        let ended = bench.run(&workflow, &[]).finish();
+        assert_ne!(ended.code, Some(0), "{key}: {}", ended.stderr);
+        // Git keeps a subsection's case (`Up.Per`) as written.
+        assert!(
+            ended.stderr.contains(key) && ended.stderr.contains("global git config"),
+            "{key}: {}",
+            ended.stderr
+        );
+        assert!(bench.played().is_empty(), "{key}");
+    }
+}
+
 // ---- other agents' text in a prompt --------------------------------------
 
 /// The lines of `prompt` outside fenced blocks: a fence opened by a run of N

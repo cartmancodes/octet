@@ -627,6 +627,12 @@ Each snapshot is kept alive by a ref, `refs/octet-fleet/<run>/<seq>`.
 > process a step left running could add a driver between the listing and the command, and that one
 > would run.
 
+> **No hook runs in a snapshot.** Every git command the snapshots make runs with
+> `-c core.hooksPath=/dev/null`, so neither a hooks folder the repository's config names nor a hook
+> in `.git/hooks` runs. A hook defined by a `hook.*` key, which that setting does not switch off,
+> stops the run instead: when the repository's own config sets one, the snapshot fails with a
+> message that names the key and says to move it to your global git config.
+
 > **sparse checkouts are refused** at validation (`core.sparseCheckout` set, or any index entry
 > with `skip-worktree`): clearing the flag would record the absent files as deleted, and keeping
 > it would hide edits.
