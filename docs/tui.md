@@ -102,7 +102,10 @@ octet --rpc                                              # JSON-line commands on
   and Antigravity may run it as their own command, Codex reads it as a
   message, and none of them gets the notice. An approval arrives
   as an `approval` event with its `id`; unanswered, it is denied when the
-  approval window ends. A command that cannot be read gets an `error` line.
+  approval window ends. An `id` is never reused within one Octet process,
+  across reconnects too, so an `answer` to an approval that is gone gets the
+  notice `That approval is no longer active` and allows nothing else. A
+  command that cannot be read gets an `error` line.
   Commands sent before the `ready` event, and prompts sent while a turn
   runs, wait their turn in order (up to 64), so a script can be piped in.
   An `answer` is sent at once (once `ready`), ahead of any prompt waiting
@@ -205,7 +208,10 @@ removes them. `cd` and `export` do not carry over between commands.
 The file list comes from `git ls-files` (tracked and untracked, not
 ignored) or, outside git, a walk that skips hidden folders, `target` and
 `node_modules`, up to 50,000 files and folders. A `git` that hangs is
-stopped after 10 seconds and the walk used instead. Ctrl+G's draft is written
+stopped after 10 seconds and the walk used instead. That `git ls-files` runs
+no program the workspace's `.git/config` names (`core.fsmonitor=false`),
+takes no optional lock, and gets none of Octet's own `GIT_*` variables, as
+the hub's git calls do. Ctrl+G's draft is written
 to a file in a private (0700) folder of its own, removed with it. While the
 editor is open, Octet keeps receiving the vendor's output and repaints when
 you return; an approval that arrives meanwhile rings the bell and its timer
@@ -630,7 +636,25 @@ Antigravity loads a workspace's `.agents/` configuration: `hooks.json`,
 `mcp_config.json` and the files under `plugins/`. A hook runs a command with
 no approval request, so Octet starts Antigravity in a workspace with such files
 only once you trust them. Without that, the session does not start and names
-the files. `/trust` records the workspace (its path and a fingerprint of the
+the files. Octet checks the folder it starts in and every folder above it up
+to the repository's top (the nearest folder with a `.git`), or up to the
+filesystem root outside a repository, since Antigravity may load a parent's
+`.agents/` too (not verified with a real `agy`). A `.git` entry of any kind,
+folder or file, ends the walk, so a submodule's or a linked worktree's top
+is its own top. Outside a repository, a folder inside your home folder is
+checked up to, but not including, the home folder, whose own `.agents/` is
+yours, as long as the home folder is your own: owned by you, with no write
+permission for its group or others (with `HOME=/tmp`, say, the walk goes
+on to the root). Starting in the home folder itself checks it and walks on
+to the root. A folder above whose configuration Octet cannot check (a
+file it cannot read, or past the limits below) cannot be trusted, so
+Antigravity does not start below it: the refusal names the folder and the
+reason, and you start Octet in a folder outside it or bring that folder's
+`.agents/` within the limits. Each folder is trusted on its own: a refusal
+for a folder above names it, and you trust it by starting Octet in that
+folder and typing `/trust` there; `--trust-workspace-config` covers every
+checked folder as it was at the start. `/trust` records the workspace (its
+path and a fingerprint of the
 files) as trusted, in `antigravity/trusted-workspaces.json` beside the
 journals, and reconnects; it is refused during a turn and for another
 provider. `--trust-workspace-config` trusts, for one run (`--print` too), the
@@ -845,7 +869,17 @@ octet auth clear-key             # remove the stored key
   back to the key's default workspace; a key scoped to a workspace needs none.
 - **Where it lives.** The key is kept in the OS keychain (the macOS Keychain,
   or the Linux Secret Service). Only when a machine has no keychain service
-  does it go in an owner-only (0600) file in the data folder. It is shown
+  does it go in an owner-only (0600) file in the data folder. Octet runs the
+  keychain tool by its absolute path, never through `PATH`: macOS's
+  `/usr/bin/security`, and Linux's `secret-tool` from the first of `/usr/bin`,
+  `/bin`, `/usr/local/bin`, `/run/current-system/sw/bin`, then
+  `/etc/profiles/per-user/<you>/bin` (your name looked up from your user id,
+  not `$USER`) and `/nix/var/nix/profiles/default/bin`, those two only when
+  root owns them and neither their group nor others may write in them. A
+  `secret-tool` found in none of them counts as no keychain when the store
+  is chosen; if the keychain was chosen before, Octet says `secret-tool` is
+  in none of those folders and points to the
+  `"key_store": "file"` setting below. It is shown
   only redacted, such as `sk-ant-usr…abcd`, and is masked in everything a
   session journals or sends. Octet hands it only to the `claude` process, in
   its environment. The commands, hooks and MCP servers Claude runs inherit
@@ -943,8 +977,12 @@ bring, and runs them.
   `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`),
   `<workspace>/.claude/settings.json` and
   `<workspace>/.claude/settings.local.json`, the later file winning for a
-  name, as Claude reads them. Only that map is read. A file that cannot be
-  read is skipped with a one-line notice at connect.
+  name, as Claude reads them, except that the workspace's files can only turn
+  a plugin off. A plugin's hooks run code, and a repository is not yours to
+  vouch for, so a plugin that only the workspace turns on is not loaded: one
+  notice at connect names those plugins and says to enable them in your own
+  settings file. Only that map is read. A file that cannot be read is skipped
+  with a one-line notice at connect.
 - **What stays off on Claude:** the rest of your Claude settings (permission
   rules, settings hooks, default mode) and your MCP servers. Octet still
   answers the approvals a vendor asks for: in `ask` and `accept-edits` its

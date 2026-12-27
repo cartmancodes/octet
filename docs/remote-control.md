@@ -750,7 +750,9 @@ It then creates no socket and no file, and the hub and the phone never see it.
   phone app adds a Face ID or fingerprint check of its own.
 - Allowing an approval from the phone allows that one request, once. The
   phone can't add permission rules, and a denied or expired approval stays
-  denied.
+  denied. An approval's number is never reused by the same octet, even after
+  its vendor reconnects, so a late answer to an approval that is gone allows
+  nothing else.
 - The phone can start sessions only in workspaces that appear in your recent
   sessions or in the `workspaces` list of `hub.json` in the data directory,
   and at most eight phone-started sessions run at once. The hub's answer to

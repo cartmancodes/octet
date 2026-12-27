@@ -118,6 +118,17 @@ pub(crate) fn deadline_after(d: Duration) -> tokio::time::Instant {
     now.checked_add(d).unwrap_or_else(|| now + ABOUT_NEVER)
 }
 
+/// The last approval number given out in this process.
+static APPROVAL_IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The next approval number. Numbers are never reused within one Octet
+/// process, so a session that reconnects (a new vendor connection under the
+/// same interface and hub session) keeps counting, and a late answer to a
+/// request from before the reconnect, such as a phone's, names no new one.
+pub(crate) fn next_approval_id() -> u64 {
+    APPROVAL_IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+}
+
 /// What marks a cut in a text: where [`short`] ended it, or where a stderr
 /// tail starts mid-line. Key mode's mask treats it as a cut (a key's start
 /// may end just before it, a key's end start just after it).

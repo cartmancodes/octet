@@ -4,6 +4,12 @@
 //! Octet starts it only in a workspace whose configuration the user trusted,
 //! remembered by a fingerprint of the files, and checks before every prompt
 //! that the configuration has not changed since.
+//!
+//! Antigravity may also load the `.agents` configuration of a folder above
+//! the workspace (not verified against a real `agy`), so the check covers the
+//! workspace and every folder above it up to the repository's top (the
+//! nearest folder holding a `.git`), or up to the filesystem root outside a
+//! repository. Each folder with configuration must be trusted on its own.
 use super::{guarded, settings};
 use crate::live::Config;
 use serde_json::{Value, json};
@@ -57,24 +63,190 @@ pub struct TrustedAtStart {
     /// The fingerprint found at the start; `None` when there was no
     /// configuration, or it could not be read, so only an empty one passes.
     fingerprint: Option<String>,
+    /// The same for each folder above the workspace that had configuration
+    /// Octet could read at the start (see [`above`]).
+    above: Vec<(PathBuf, String)>,
 }
 
 impl TrustedAtStart {
-    /// What the workspace `cwd` holds now, for a run started with the flag.
+    /// What the workspace `cwd` and the folders above it hold now, for a run
+    /// started with the flag.
     #[must_use]
     pub fn capture(cwd: &Path) -> Self {
-        Self {
-            fingerprint: antigravity_workspace_config(cwd)
+        let fingerprint = |folder: &Path| {
+            antigravity_workspace_config(folder)
                 .ok()
                 .flatten()
-                .map(|found| found.fingerprint),
+                .map(|found| found.fingerprint)
+        };
+        Self {
+            fingerprint: fingerprint(cwd),
+            above: above(cwd)
+                .into_iter()
+                .filter_map(|folder| Some((folder.clone(), fingerprint(&folder)?)))
+                .collect(),
         }
     }
 
-    /// Whether `fingerprint` is the configuration found at the start.
-    fn accepts(&self, fingerprint: &str) -> bool {
-        self.fingerprint.as_deref() == Some(fingerprint)
+    /// Whether `fingerprint` is the configuration found at the start in
+    /// `folder` (`None`: the workspace itself).
+    fn accepts(&self, folder: Option<&Path>, fingerprint: &str) -> bool {
+        match folder {
+            None => self.fingerprint.as_deref() == Some(fingerprint),
+            Some(folder) => self
+                .above
+                .iter()
+                .any(|(known, found)| known == folder && found == fingerprint),
+        }
     }
+}
+
+/// The folders above `cwd` whose `.agents` configuration Antigravity may
+/// load too, nearest first: each parent up to the repository's top (the
+/// nearest folder, `cwd` included, holding a `.git` entry of any kind, so a
+/// submodule's or linked worktree's top is its own top), or up to the
+/// filesystem root when there is no repository. Outside a repository, a
+/// start inside the home folder stops below it when that folder is the
+/// user's own (owned by them, writable by no one else): its `.agents` is the
+/// user's, not a workspace's (a start in the home folder itself still walks
+/// to the root). Resolved, links followed; none when `cwd`
+/// cannot be resolved (Antigravity cannot start there).
+fn above(cwd: &Path) -> Vec<PathBuf> {
+    above_in(cwd, crate::live::home_dir().as_deref(), own_uid())
+}
+
+/// The process's own uid, found without `unsafe`: the owner of
+/// `/proc/self` (Linux), else of a file this process creates in the
+/// temporary folder and removes at once (read through the open file, so a
+/// path swapped meanwhile changes nothing). Found once; `None` when neither
+/// works.
+fn own_uid() -> Option<u32> {
+    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+    static UID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    *UID.get_or_init(|| {
+        if let Ok(meta) = std::fs::metadata("/proc/self") {
+            return Some(meta.uid());
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos());
+        let probe = std::env::temp_dir().join(format!("octet-uid-{}-{nanos}", std::process::id()));
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&probe)
+            .ok()?;
+        let uid = file.metadata().ok().map(|meta| meta.uid());
+        let _ = std::fs::remove_file(&probe);
+        uid
+    })
+}
+
+/// [`above`] with `home` as the user's home folder and `uid` as the
+/// process's own.
+fn above_in(cwd: &Path, home: Option<&Path>, uid: Option<u32>) -> Vec<PathBuf> {
+    let Ok(start) = cwd.canonicalize() else {
+        return Vec::new();
+    };
+    let is_top = |folder: &Path| folder.join(".git").symlink_metadata().is_ok();
+    let mut folders = Vec::new();
+    if is_top(&start) {
+        return folders;
+    }
+    for folder in start.ancestors().skip(1) {
+        folders.push(folder.to_path_buf());
+        if is_top(folder) {
+            return folders;
+        }
+    }
+    // No repository: a start below the home folder stops short of it, when
+    // that folder is the user's own (`HOME=/tmp` is not).
+    let home = home
+        .and_then(|home| home.canonicalize().ok())
+        .filter(|home| start != *home && start.starts_with(home) && users_own(home, uid));
+    if let Some(home) = home {
+        folders.retain(|folder| folder.starts_with(&home) && *folder != home);
+    }
+    folders
+}
+
+/// Whether `folder` is owned by `uid` and no one else, its group included,
+/// may write in it. Not when either cannot be found.
+fn users_own(folder: &Path, uid: Option<u32>) -> bool {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    let Some(uid) = uid else {
+        return false;
+    };
+    std::fs::metadata(folder).is_ok_and(|meta| {
+        meta.is_dir() && meta.uid() == uid && meta.permissions().mode() & 0o022 == 0
+    })
+}
+
+/// The configuration found for the workspace `cwd`: its own (folder `None`),
+/// then that of each folder [`above`] it that has some, nearest first.
+///
+/// # Errors
+///
+/// When a folder's configuration cannot be checked; for a folder above, the
+/// error names it.
+fn configurations(cwd: &Path) -> Result<Vec<(Option<PathBuf>, WorkspaceConfig)>, String> {
+    let mut found = Vec::new();
+    if let Some(own) = antigravity_workspace_config(cwd)? {
+        found.push((None, own));
+    }
+    for folder in above(cwd) {
+        let config = workspace_config(&folder).map_err(|why| why.in_folder_above(&folder))?;
+        if let Some(config) = config {
+            found.push((Some(folder), config));
+        }
+    }
+    Ok(found)
+}
+
+/// `folder` as a message names it, control characters shown as `?`.
+fn shown(folder: &Path) -> String {
+    show(folder.as_os_str().as_bytes())
+}
+
+/// What the check hands on for [`unchanged`]: the workspace's own
+/// fingerprint (empty when it has none), then for each folder above with
+/// configuration a NUL, its fingerprint, a newline and its path. With nothing
+/// above, that is the workspace's fingerprint alone. `None` when no folder
+/// has configuration.
+fn accepted(found: &[(Option<PathBuf>, WorkspaceConfig)]) -> Option<String> {
+    if found.is_empty() {
+        return None;
+    }
+    let mut text = String::new();
+    for (folder, config) in found {
+        match folder {
+            None => text.insert_str(0, &config.fingerprint),
+            Some(folder) => {
+                let _ = write!(
+                    text,
+                    "\0{}\n{}",
+                    config.fingerprint,
+                    folder.as_os_str().to_string_lossy()
+                );
+            }
+        }
+    }
+    Some(text)
+}
+
+/// The fingerprint [`accepted`] recorded for `folder` (`None`: the workspace).
+fn accepted_for<'a>(accepted: Option<&'a str>, folder: Option<&Path>) -> Option<&'a str> {
+    let mut parts = accepted?.split('\0');
+    let own = parts.next().filter(|own| !own.is_empty());
+    let Some(folder) = folder else {
+        return own;
+    };
+    let folder = folder.as_os_str().to_string_lossy();
+    parts
+        .filter_map(|part| part.split_once('\n'))
+        .find(|(_, path)| *path == folder)
+        .map(|(fingerprint, _)| fingerprint)
 }
 
 /// What a path is, links followed.
@@ -99,30 +271,85 @@ fn show(path: &[u8]) -> String {
         .collect()
 }
 
-/// What Octet says when `rel` cannot be read.
-fn cannot_read(rel: &[u8], reason: impl Display) -> String {
-    format!("Octet cannot read this workspace's {}: {reason}", show(rel))
+/// Why a folder's `.agents` configuration cannot be checked. Said one way
+/// for the workspace itself ([`Unchecked::in_workspace`]) and another for a
+/// folder above it ([`Unchecked::in_folder_above`]).
+#[derive(Debug)]
+enum Unchecked {
+    /// `path`, relative to the folder, cannot be read, for `reason`.
+    Unreadable { path: Vec<u8>, reason: String },
+    /// The plugins folder has more than `MAX_FILES` entries, or folders
+    /// nested deeper than `MAX_DEPTH`.
+    TooMany,
+    /// More than `MAX_BYTES` of configuration in all.
+    TooBig,
 }
 
-/// The error for a plugins folder past `MAX_FILES` or `MAX_DEPTH`.
-fn too_many() -> String {
-    format!(
-        "Octet cannot check this workspace's {PLUGINS}: more than {MAX_FILES} files, \
-         or folders nested deeper than {MAX_DEPTH}"
-    )
+impl Unchecked {
+    /// What Octet says when the workspace's own configuration cannot be
+    /// checked.
+    fn in_workspace(&self) -> String {
+        match self {
+            Self::Unreadable { path, reason } => {
+                format!(
+                    "Octet cannot read this workspace's {}: {reason}",
+                    show(path)
+                )
+            }
+            Self::TooMany => format!(
+                "Octet cannot check this workspace's {PLUGINS}: more than {MAX_FILES} files, \
+                 or folders nested deeper than {MAX_DEPTH}"
+            ),
+            Self::TooBig => format!(
+                "Octet cannot check this workspace's .agents configuration: \
+                 more than {} MiB of files",
+                MAX_BYTES / (1024 * 1024)
+            ),
+        }
+    }
+
+    /// The refusal when a folder above the workspace cannot be checked: it
+    /// cannot be fingerprinted, so it cannot be trusted either.
+    fn in_folder_above(&self, folder: &Path) -> String {
+        let mib = MAX_BYTES / (1024 * 1024);
+        let (what, remedy) = match self {
+            Self::Unreadable { path, reason } => (
+                format!("Octet cannot read {}: {reason}", show(path)),
+                format!("make {} readable or remove it", show(path)),
+            ),
+            Self::TooMany => (
+                format!(
+                    "{PLUGINS} has more than {MAX_FILES} entries, or folders nested deeper \
+                     than {MAX_DEPTH}"
+                ),
+                format!(
+                    "keep its {PLUGINS} within {MAX_FILES} entries and {MAX_DEPTH} levels deep"
+                ),
+            ),
+            Self::TooBig => (
+                format!("its .agents configuration is more than {mib} MiB"),
+                format!("keep its .agents files within {mib} MiB in all"),
+            ),
+        };
+        format!(
+            "In {}, a folder above this workspace, {what}. A folder whose .agents \
+             configuration Octet cannot check cannot be trusted, so Antigravity cannot start \
+             below it: {remedy}, or start Octet in a folder outside it",
+            shown(folder)
+        )
+    }
 }
 
-/// The error for configuration past `MAX_BYTES`.
-fn too_big() -> String {
-    format!(
-        "Octet cannot check this workspace's .agents configuration: \
-         more than {} MiB of files",
-        MAX_BYTES / (1024 * 1024)
-    )
+/// `rel` cannot be read, for `reason`.
+fn cannot_read(rel: &[u8], reason: impl Display) -> Unchecked {
+    Unchecked::Unreadable {
+        path: rel.to_vec(),
+        reason: reason.to_string(),
+    }
 }
 
 /// What `rel` is under `cwd`.
-fn kind(cwd: &Path, rel: &[u8]) -> Result<Kind, String> {
+fn kind(cwd: &Path, rel: &[u8]) -> Result<Kind, Unchecked> {
     match std::fs::metadata(cwd.join(OsStr::from_bytes(rel))) {
         Ok(meta) if meta.is_file() => Ok(Kind::File),
         Ok(meta) if meta.is_dir() => Ok(Kind::Folder),
@@ -142,9 +369,9 @@ fn walk(
     depth: usize,
     seen: &mut usize,
     found: &mut Vec<Vec<u8>>,
-) -> Result<(), String> {
+) -> Result<(), Unchecked> {
     if depth > MAX_DEPTH {
-        return Err(too_many());
+        return Err(Unchecked::TooMany);
     }
     let entries = std::fs::read_dir(cwd.join(OsStr::from_bytes(rel)))
         .map_err(|error| cannot_read(rel, error))?;
@@ -154,7 +381,7 @@ fn walk(
         // endless or exponential.
         *seen += 1;
         if *seen > MAX_FILES {
-            return Err(too_many());
+            return Err(Unchecked::TooMany);
         }
         let mut child = rel.to_vec();
         child.push(b'/');
@@ -170,7 +397,7 @@ fn walk(
 }
 
 /// The paths of the configuration files in `cwd`, relative to it and sorted.
-fn collect(cwd: &Path) -> Result<Vec<Vec<u8>>, String> {
+fn collect(cwd: &Path) -> Result<Vec<Vec<u8>>, Unchecked> {
     let mut found = Vec::new();
     for rel in FIXED {
         match kind(cwd, rel.as_bytes())? {
@@ -202,6 +429,12 @@ fn collect(cwd: &Path) -> Result<Vec<Vec<u8>>, String> {
 /// file, or the system refuses), or there are more than 2000 entries, folders
 /// nested deeper than 16, or more than 64 MiB of files.
 pub fn antigravity_workspace_config(cwd: &Path) -> Result<Option<WorkspaceConfig>, String> {
+    workspace_config(cwd).map_err(|unchecked| unchecked.in_workspace())
+}
+
+/// [`antigravity_workspace_config`], saying why it cannot be checked as an
+/// [`Unchecked`].
+fn workspace_config(cwd: &Path) -> Result<Option<WorkspaceConfig>, Unchecked> {
     let found = collect(cwd)?;
     if found.is_empty() {
         return Ok(None);
@@ -220,7 +453,7 @@ pub fn antigravity_workspace_config(cwd: &Path) -> Result<Option<WorkspaceConfig
             .map_err(|error| cannot_read(rel, error))?;
         let len = bytes.len() as u64;
         if len > remaining {
-            return Err(too_big());
+            return Err(Unchecked::TooBig);
         }
         remaining -= len;
         hasher.update((rel.len() as u64).to_le_bytes());
@@ -378,49 +611,80 @@ fn remember(
 /// When the configuration cannot be checked, or is neither trusted nor what
 /// `config.trust_workspace` trusted when Octet started.
 pub(super) fn check(config: &Config, data_dir: &Path) -> Result<Option<String>, String> {
-    let Some(found) = antigravity_workspace_config(&config.cwd)? else {
-        return Ok(None);
-    };
-    let flagged = config
-        .trust_workspace
-        .as_ref()
-        .is_some_and(|start| start.accepts(&found.fingerprint));
-    if flagged || antigravity_trusted(data_dir, &config.cwd, &found) {
-        return Ok(Some(found.fingerprint));
+    let found = configurations(&config.cwd)?;
+    for (folder, files) in &found {
+        let flagged = config
+            .trust_workspace
+            .as_ref()
+            .is_some_and(|start| start.accepts(folder.as_deref(), &files.fingerprint));
+        let place = folder.as_deref().unwrap_or(&config.cwd);
+        if flagged || antigravity_trusted(data_dir, place, files) {
+            continue;
+        }
+        return Err(match (folder, config.trust_workspace.is_some()) {
+            (None, true) => format!(
+                "This workspace's .agents configuration changed since Octet started; \
+                 --trust-workspace-config trusts only what was there then: {}. \
+                 Review it, then type /trust in Octet's terminal interface",
+                listed(&files.files)
+            ),
+            (None, false) => format!(
+                "Antigravity would load this workspace's .agents configuration, which can run \
+                 commands without asking: {}. Review it, then type /trust in Octet's terminal \
+                 interface, or pass --trust-workspace-config",
+                listed(&files.files)
+            ),
+            (Some(folder), true) => format!(
+                "The .agents configuration in {}, a folder above this workspace, changed \
+                 since Octet started; --trust-workspace-config trusts only what was there \
+                 then: {}. Review it, then start Octet in that folder and type /trust in its \
+                 terminal interface",
+                shown(folder),
+                listed(&files.files)
+            ),
+            (Some(folder), false) => format!(
+                "Antigravity would load the .agents configuration in {}, a folder above this \
+                 workspace, which can run commands without asking: {}. Review it, then start \
+                 Octet in that folder and type /trust in its terminal interface, or pass \
+                 --trust-workspace-config",
+                shown(folder),
+                listed(&files.files)
+            ),
+        });
     }
-    if config.trust_workspace.is_some() {
-        return Err(format!(
-            "This workspace's .agents configuration changed since Octet started; \
-             --trust-workspace-config trusts only what was there then: {}. \
-             Review it, then type /trust in Octet's terminal interface",
-            listed(&found.files)
-        ));
-    }
-    Err(format!(
-        "Antigravity would load this workspace's .agents configuration, which can run \
-         commands without asking: {}. Review it, then type /trust in Octet's terminal \
-         interface, or pass --trust-workspace-config",
-        listed(&found.files)
-    ))
+    Ok(accepted(&found))
 }
 
-/// The check before every prompt: the configuration is what it was when the
-/// session started (`started_with`, the fingerprint found then; `None` when
-/// nothing was).
+/// The check before every prompt: the configuration of the workspace and
+/// the folders above it is what it was when the session started
+/// (`started_with`, what [`check`] accepted then; `None` when nothing was).
+/// Configuration removed since is no change.
 ///
 /// # Errors
 ///
 /// When the configuration differs, or cannot be checked (the error says why).
 pub(super) fn unchanged(cwd: &Path, started_with: Option<&str>) -> Result<(), String> {
-    match antigravity_workspace_config(cwd)? {
-        Some(now) if started_with != Some(now.fingerprint.as_str()) => Err(format!(
-            "This workspace's .agents configuration changed since this session started: {}. \
-             Review it, then type /trust in Octet's terminal interface, \
-             or start again with --trust-workspace-config",
-            listed(&now.files)
-        )),
-        _ => Ok(()),
+    for (folder, now) in configurations(cwd)? {
+        if accepted_for(started_with, folder.as_deref()) == Some(now.fingerprint.as_str()) {
+            continue;
+        }
+        return Err(match folder {
+            None => format!(
+                "This workspace's .agents configuration changed since this session started: {}. \
+                 Review it, then type /trust in Octet's terminal interface, \
+                 or start again with --trust-workspace-config",
+                listed(&now.files)
+            ),
+            Some(folder) => format!(
+                "The .agents configuration in {}, a folder above this workspace, changed since \
+                 this session started: {}. Review it, then start Octet in that folder and type \
+                 /trust in its terminal interface, or start again with --trust-workspace-config",
+                shown(&folder),
+                listed(&now.files)
+            ),
+        });
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -489,7 +753,10 @@ mod tests {
         let start = config(&cwd, true);
         assert_eq!(
             start.trust_workspace,
-            Some(TrustedAtStart { fingerprint: None })
+            Some(TrustedAtStart {
+                fingerprint: None,
+                above: Vec::new()
+            })
         );
         assert_eq!(check(&start, &data), Ok(None));
         put(&cwd, ".agents/hooks.json", "{}");
@@ -499,7 +766,317 @@ mod tests {
         std::fs::create_dir_all(odd.join(".agents/hooks.json")).unwrap();
         assert_eq!(
             TrustedAtStart::capture(&odd),
-            TrustedAtStart { fingerprint: None }
+            TrustedAtStart {
+                fingerprint: None,
+                above: Vec::new()
+            }
+        );
+    }
+
+    /// `path`, resolved, as a refusal names it.
+    fn named(path: &Path) -> String {
+        path.canonicalize().unwrap().display().to_string()
+    }
+
+    #[test]
+    fn configuration_in_a_folder_above_up_to_the_repository_top_refuses_the_start() {
+        let root = TempDir::new("octet-agy-trust-above");
+        let data = root.path().join("data");
+        let repo = root.path().join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let cwd = repo.join("sub/deeper");
+        std::fs::create_dir_all(&cwd).unwrap();
+        // Above the repository's top: never looked at.
+        put(root.path(), ".agents/hooks.json", "{}");
+        assert_eq!(check(&config(&cwd, false), &data), Ok(None));
+        for (folder, file) in [
+            (repo.clone(), ".agents/hooks.json"),
+            (repo.join("sub"), ".agents/mcp_config.json"),
+            (repo.join("sub"), ".agents/plugins/p/run.sh"),
+        ] {
+            put(&folder, file, "{}");
+            let error = check(&config(&cwd, false), &data).unwrap_err();
+            assert!(error.contains(&named(&folder)), "{error}");
+            assert!(error.contains(file), "{error}");
+            std::fs::remove_dir_all(folder.join(".agents")).unwrap();
+        }
+        // A `.git` file (a linked worktree, a submodule) marks the top too.
+        std::fs::remove_dir_all(repo.join(".git")).unwrap();
+        std::fs::write(repo.join("sub/.git"), "gitdir: elsewhere\n").unwrap();
+        put(&repo, ".agents/hooks.json", "{}");
+        assert_eq!(check(&config(&cwd, false), &data), Ok(None));
+    }
+
+    /// The test's own uid: the owner of a folder it just made.
+    fn me() -> u32 {
+        use std::os::unix::fs::MetadataExt as _;
+        let made = TempDir::new("octet-agy-trust-uid");
+        std::fs::create_dir_all(made.path()).unwrap();
+        std::fs::metadata(made.path()).unwrap().uid()
+    }
+
+    #[test]
+    fn the_uid_found_without_unsafe_is_the_processes_own() {
+        assert_eq!(own_uid(), Some(me()));
+    }
+
+    #[test]
+    fn a_home_folder_that_is_not_the_users_own_does_not_stop_the_walk() {
+        let uid = Some(me());
+        let root = TempDir::new("octet-agy-trust-home-owner");
+        let home = root.path().join("home");
+        let start = home.join("a/b");
+        std::fs::create_dir_all(&start).unwrap();
+        let to_root = |walked: Vec<PathBuf>| {
+            walked.last().map(PathBuf::as_path) == Some(Path::new("/"))
+                && walked.contains(&home.canonicalize().unwrap())
+        };
+        let mode = |bits| {
+            std::fs::set_permissions(&home, std::fs::Permissions::from_mode(bits)).unwrap();
+        };
+        // The user's own, writable only by them: the walk stops below it.
+        mode(0o755);
+        assert_eq!(above_in(&start, Some(&home), uid).len(), 1);
+        mode(0o700);
+        assert_eq!(above_in(&start, Some(&home), uid).len(), 1);
+        // Anyone, or the group, may write in it (`HOME=/tmp`): to `/`.
+        for bits in [0o777, 0o1777, 0o775, 0o757] {
+            mode(bits);
+            assert!(to_root(above_in(&start, Some(&home), uid)), "{bits:o}");
+        }
+        mode(0o755);
+        // Another user's (a test cannot chown without root, so the process
+        // is told another uid instead), or no uid known: to `/`.
+        let other = uid.map(|uid| uid + 1);
+        assert!(to_root(above_in(&start, Some(&home), other)));
+        assert!(to_root(above_in(&start, Some(&home), None)));
+        // A home folder that cannot be looked at: to `/`.
+        let gone = root.path().join("gone");
+        assert_eq!(
+            above_in(&start, Some(&gone), uid)
+                .last()
+                .map(PathBuf::as_path),
+            Some(Path::new("/"))
+        );
+    }
+
+    #[test]
+    fn outside_a_repository_the_walk_stops_below_the_home_folder() {
+        let uid = Some(me());
+        let root = TempDir::new("octet-agy-trust-home");
+        let home = root.path().join("home");
+        let start = home.join("a/b");
+        std::fs::create_dir_all(&start).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let resolved = |path: &Path| path.canonicalize().unwrap();
+        // Inside the home folder: up to, not including, the home folder.
+        assert_eq!(
+            above_in(&start, Some(&home), uid),
+            [resolved(&home.join("a"))]
+        );
+        assert_eq!(
+            above_in(&home.join("a"), Some(&home), uid),
+            Vec::<PathBuf>::new()
+        );
+        // The same, with the home folder named through a link.
+        let link = root.path().join("home-link");
+        symlink(&home, &link).unwrap();
+        assert_eq!(
+            above_in(&start, Some(&link), uid),
+            [resolved(&home.join("a"))]
+        );
+        // Starting in the home folder itself: every folder above, to `/`.
+        let from_home = above_in(&home, Some(&home), uid);
+        assert_eq!(from_home.first(), Some(&resolved(root.path())));
+        assert_eq!(from_home.last().map(PathBuf::as_path), Some(Path::new("/")));
+        // Outside the home folder: to `/`.
+        let elsewhere = root.path().join("elsewhere/x");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let walked = above_in(&elsewhere, Some(&home), uid);
+        assert_eq!(
+            walked.first(),
+            Some(&resolved(&root.path().join("elsewhere")))
+        );
+        assert_eq!(walked.last().map(PathBuf::as_path), Some(Path::new("/")));
+        // No home folder known: to `/`.
+        assert_eq!(
+            above_in(&start, None, uid).last().map(PathBuf::as_path),
+            Some(Path::new("/"))
+        );
+    }
+
+    #[test]
+    fn inside_a_repository_the_home_folder_changes_nothing() {
+        let uid = Some(me());
+        let root = TempDir::new("octet-agy-trust-home-repo");
+        let home = root.path().join("home");
+        let resolved = |path: &Path| path.canonicalize().unwrap();
+        // A repository inside the home folder: up to its top.
+        std::fs::create_dir_all(home.join("repo/.git")).unwrap();
+        std::fs::create_dir_all(home.join("repo/sub")).unwrap();
+        assert_eq!(
+            above_in(&home.join("repo/sub"), Some(&home), uid),
+            [resolved(&home.join("repo"))]
+        );
+        // The home folder is itself a repository's top: it is looked at.
+        std::fs::create_dir_all(home.join(".git")).unwrap();
+        std::fs::create_dir_all(home.join("notes/day")).unwrap();
+        assert_eq!(
+            above_in(&home.join("notes/day"), Some(&home), uid),
+            [resolved(&home.join("notes")), resolved(&home)]
+        );
+    }
+
+    #[test]
+    fn a_folder_above_that_cannot_be_checked_refuses_and_says_what_to_do() {
+        let root = TempDir::new("octet-agy-trust-above-unchecked");
+        let data = root.path().join("data");
+        let repo = root.path().join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let cwd = repo.join("ws");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let refused = |why: &str, remedy: &str| {
+            let expected = format!(
+                "In {}, a folder above this workspace, {why}. A folder whose .agents \
+                 configuration Octet cannot check cannot be trusted, so Antigravity cannot \
+                 start below it: {remedy}, or start Octet in a folder outside it",
+                named(&repo)
+            );
+            assert_eq!(check(&config(&cwd, false), &data).unwrap_err(), expected);
+            assert_eq!(check(&config(&cwd, true), &data).unwrap_err(), expected);
+            assert_eq!(unchanged(&cwd, None).unwrap_err(), expected);
+        };
+        // Cannot be read: a folder where a file belongs, and the reverse.
+        std::fs::create_dir_all(repo.join(".agents/hooks.json")).unwrap();
+        refused(
+            "Octet cannot read .agents/hooks.json: not a regular file",
+            "make .agents/hooks.json readable or remove it",
+        );
+        std::fs::remove_dir_all(repo.join(".agents")).unwrap();
+        put(&repo, ".agents/plugins", "a file where a folder belongs");
+        refused(
+            "Octet cannot read .agents/plugins: not a folder",
+            "make .agents/plugins readable or remove it",
+        );
+        // Too many entries under plugins/.
+        std::fs::remove_dir_all(repo.join(".agents")).unwrap();
+        std::fs::create_dir_all(repo.join(".agents/plugins")).unwrap();
+        for n in 0..=MAX_FILES {
+            std::fs::write(repo.join(format!(".agents/plugins/f{n}")), "x").unwrap();
+        }
+        refused(
+            ".agents/plugins has more than 2000 entries, or folders nested deeper than 16",
+            "keep its .agents/plugins within 2000 entries and 16 levels deep",
+        );
+        // Too many bytes.
+        std::fs::remove_dir_all(repo.join(".agents")).unwrap();
+        put(&repo, ".agents/plugins/big", "");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(repo.join(".agents/plugins/big"))
+            .unwrap()
+            .set_len(MAX_BYTES + 1)
+            .unwrap();
+        refused(
+            "its .agents configuration is more than 64 MiB",
+            "keep its .agents files within 64 MiB in all",
+        );
+        // The workspace's own messages are as before.
+        assert_eq!(
+            antigravity_workspace_config(&repo).unwrap_err(),
+            "Octet cannot check this workspace's .agents configuration: more than 64 MiB of files"
+        );
+    }
+
+    #[test]
+    fn outside_a_repository_every_folder_above_is_looked_at() {
+        let root = TempDir::new("octet-agy-trust-no-repo");
+        let data = root.path().join("data");
+        let cwd = root.path().join("a/b/c");
+        std::fs::create_dir_all(&cwd).unwrap();
+        put(root.path(), ".agents/hooks.json", "{}");
+        let error = check(&config(&cwd, false), &data).unwrap_err();
+        assert_eq!(
+            error,
+            format!(
+                "Antigravity would load the .agents configuration in {}, a folder above \
+                 this workspace, which can run commands without asking: .agents/hooks.json. \
+                 Review it, then start Octet in that folder and type /trust in its terminal \
+                 interface, or pass --trust-workspace-config",
+                named(root.path())
+            )
+        );
+    }
+
+    #[test]
+    fn each_folder_above_is_trusted_on_its_own() {
+        let root = TempDir::new("octet-agy-trust-above-each");
+        let data = root.path().join("data");
+        let repo = root.path().join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let cwd = workspace(&repo, "ws");
+        put(&repo, ".agents/hooks.json", "{}");
+        // The workspace's own trust does not cover the folder above.
+        trust_in(&data, &cwd, &found(&cwd), None).unwrap();
+        assert!(
+            check(&config(&cwd, false), &data)
+                .unwrap_err()
+                .contains(&named(&repo))
+        );
+        trust_in(&data, &repo, &found(&repo), None).unwrap();
+        let accepted = check(&config(&cwd, false), &data).unwrap();
+        assert!(accepted.is_some());
+        assert_eq!(unchanged(&cwd, accepted.as_deref()), Ok(()));
+        // A change above is seen before the next prompt and at the next start.
+        put(&repo, ".agents/hooks.json", r#"{"hooks":[]}"#);
+        let error = unchanged(&cwd, accepted.as_deref()).unwrap_err();
+        assert_eq!(
+            error,
+            format!(
+                "The .agents configuration in {}, a folder above this workspace, changed \
+                 since this session started: .agents/hooks.json. Review it, then start Octet \
+                 in that folder and type /trust in its terminal interface, or start again \
+                 with --trust-workspace-config",
+                named(&repo)
+            )
+        );
+        assert!(check(&config(&cwd, false), &data).is_err());
+        // Configuration appearing above after the start is a change too.
+        put(&repo, ".agents/hooks.json", "{}");
+        let accepted = check(&config(&cwd, false), &data).unwrap();
+        put(&repo, "sub-of-repo/.keep", "");
+        assert_eq!(unchanged(&cwd, accepted.as_deref()), Ok(()));
+        std::fs::remove_dir_all(repo.join(".agents")).unwrap();
+        let accepted = check(&config(&cwd, false), &data).unwrap();
+        put(&repo, ".agents/hooks.json", "{}");
+        assert!(
+            unchanged(&cwd, accepted.as_deref())
+                .unwrap_err()
+                .contains(&named(&repo))
+        );
+    }
+
+    #[test]
+    fn the_flag_trusts_the_folders_above_as_they_were_at_the_start() {
+        let root = TempDir::new("octet-agy-trust-above-flag");
+        let data = root.path().join("data");
+        let repo = root.path().join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let cwd = repo.join("ws");
+        std::fs::create_dir_all(&cwd).unwrap();
+        put(&repo, ".agents/hooks.json", "{}");
+        let start = config(&cwd, true);
+        assert!(check(&start, &data).unwrap().is_some());
+        put(&repo, ".agents/hooks.json", r#"{"hooks":[]}"#);
+        assert_eq!(
+            check(&start, &data).unwrap_err(),
+            format!(
+                "The .agents configuration in {}, a folder above this workspace, changed \
+                 since Octet started; --trust-workspace-config trusts only what was there \
+                 then: .agents/hooks.json. Review it, then start Octet in that folder and \
+                 type /trust in its terminal interface",
+                named(&repo)
+            )
         );
     }
 
