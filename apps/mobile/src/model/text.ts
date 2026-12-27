@@ -174,33 +174,31 @@ export function field(raw: unknown, limit: number): string {
   return fieldCut(raw, limit).text;
 }
 
-/** The invisible formatting characters the desk escapes too (`headless::invisible`,
- * crates/octet/src/headless.rs): the soft hyphen, the Arabic and Syriac format marks, the
- * zero-width characters and the joiners, bidi marks, overrides and isolates, the word joiner and
- * invisible operators, the deprecated format controls, the byte order mark, interlinear
- * annotation, Kaithi, Egyptian, shorthand and musical format controls, and the tag characters. */
+/** The invisible characters drawn as tokens, the list agreed with the desk so both draw the same:
+ * the Default_Ignorable_Code_Point ranges (the soft hyphen, the combining grapheme joiner, the Arabic
+ * letter mark, the Hangul fillers, the Khmer inherent vowels, the Mongolian selectors, the zero-width
+ * characters and joiners, bidi marks, overrides and isolates, the word joiner and invisible
+ * operators, the variation selectors, the byte order mark, the shorthand and musical format
+ * controls, and the tag and supplementary variation characters). Controls, the line and paragraph
+ * separators and lone surrogates are named in `isHidden`. */
 const FORMAT: readonly (readonly [number, number])[] = [
   [0x00ad, 0x00ad],
-  [0x0600, 0x0605],
+  [0x034f, 0x034f],
   [0x061c, 0x061c],
-  [0x06dd, 0x06dd],
-  [0x070f, 0x070f],
-  [0x0890, 0x0891],
-  [0x08e2, 0x08e2],
-  [0x180e, 0x180e],
+  [0x115f, 0x1160],
+  [0x17b4, 0x17b5],
+  [0x180b, 0x180f],
   [0x200b, 0x200f],
   [0x202a, 0x202e],
-  [0x2060, 0x2064],
-  [0x2066, 0x206f],
+  [0x2060, 0x206f],
+  [0x3164, 0x3164],
+  [0xfe00, 0xfe0f],
   [0xfeff, 0xfeff],
-  [0xfff9, 0xfffb],
-  [0x110bd, 0x110bd],
-  [0x110cd, 0x110cd],
-  [0x13430, 0x1343f],
+  [0xffa0, 0xffa0],
+  [0xfff0, 0xfff8],
   [0x1bca0, 0x1bca3],
   [0x1d173, 0x1d17a],
-  [0xe0001, 0xe0001],
-  [0xe0020, 0xe007f],
+  [0xe0000, 0xe0fff],
 ];
 const isFormat = (cp: number): boolean => FORMAT.some(([from, to]) => cp >= from && cp <= to);
 

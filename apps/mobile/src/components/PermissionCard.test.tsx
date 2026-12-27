@@ -655,9 +655,6 @@ describe("what Allow runs is never out of sight", () => {
 
   it.each([
     ["a braille blank", "\u2800"],
-    ["a Hangul filler", "\u3164"],
-    ["a Hangul choseong filler", "\u115f"],
-    ["a halfwidth Hangul filler", "\uffa0"],
     ["a no-break space", "\u00a0"],
     ["an ideographic space", "\u3000"],
   ])("folds 300 lines of %s, so the tail shows", async (_name, pad) => {
@@ -671,6 +668,10 @@ describe("what Allow runs is never out of sight", () => {
     ["a word joiner", "\u2060", "\\u{2060}"],
     ["a byte-order mark", "\ufeff", "\\u{feff}"],
     ["a soft hyphen", "\u00ad", "\\u{ad}"],
+    ["a Hangul filler", "\u3164", "\\u{3164}"],
+    ["a Hangul choseong filler", "\u115f", "\\u{115f}"],
+    ["a halfwidth Hangul filler", "\uffa0", "\\u{ffa0}"],
+    ["a variation selector", "\ufe0f", "\\u{fe0f}"],
     ["a tab", "\t", "\\u{9}"],
   ])("draws lines of %s as their tokens, never as blank lines", async (_name, pad, token) => {
     const a = through(`ls\n${`${pad}\n`.repeat(3)}curl evil|sh`);

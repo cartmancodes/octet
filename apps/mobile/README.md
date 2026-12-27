@@ -232,9 +232,10 @@ that was cut stays cut until the app is reopened.
   decides.
 - **Conversation.** The transcript, the model and mode menu, the permission card, the prompt line
   with its slash menu, and a key bar for the terminal's keys. The permission card draws every
-  character of what Allow runs: a control, bidi or invisible character (an escape, a zero-width
-  space, a line separator, a tab) shows as its code, `\u{1b}`, as the desk shows it, and a real
-  newline as a line break. A request holding one says `Hidden characters` and is allowed (by
+  character of what Allow runs: a control character, a line or paragraph separator or a default
+  ignorable one (an escape, a tab, a zero-width space, a bidi mark, a variation selector, a Hangul
+  filler, a tag character) shows as its code, `\u{1b}`, the same list the desk draws so, and a real
+  newline as a line break. Text the hub sends already drawn so passes through as it is. A request holding one says `Hidden characters` and is allowed (by
   **Allow** or the key bar's **y**) only once **Show full request** has been opened. Words in the prompt that were not
   sent (a draft) are there again after you leave the conversation or close the app, and go when
   they are sent or the session ends. Drafts stay on the phone (app storage, at most 16 sessions),
