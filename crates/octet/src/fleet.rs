@@ -481,15 +481,29 @@ fn feeds(resolved: &Resolved, refs: &Refs) -> String {
 
 /// The line that comes first in the trust prompt of a workflow file inside
 /// the work tree `repo_top`: whoever can commit to the repository wrote it.
+/// Inside means the file really is there, or the path as given goes through
+/// the work tree's top (a link in `.octet/workflows/` to a file elsewhere
+/// was still chosen by the repository).
 fn from_the_repository(workflow: &Path, repo_top: &Path) -> Option<String> {
-    let real = std::fs::canonicalize(workflow).ok()?;
     let top = std::fs::canonicalize(repo_top).ok()?;
-    real.starts_with(&top).then(|| {
+    let given = std::path::absolute(workflow).ok()?;
+    let real = std::fs::canonicalize(workflow).ok();
+    let really_inside = real.as_ref().is_some_and(|real| real.starts_with(&top));
+    let given_inside = given
+        .ancestors()
+        .any(|folder| std::fs::canonicalize(folder).is_ok_and(|folder| folder == top));
+    (really_inside || given_inside).then(|| {
+        let link = match &real {
+            Some(real) if *real != given => {
+                format!(" (really {})", visible(&real.display().to_string()))
+            }
+            _ => String::new(),
+        };
         format!(
-            "This workflow came with the repository: {} is inside the work tree, so whoever \
-             can change the repository wrote it. Read every step, command and instruction \
-             below before you trust it.",
-            visible(&real.display().to_string())
+            "This workflow came with the repository: {}{link} is inside the work tree, so \
+             whoever can change the repository wrote it. Read every step, command and \
+             instruction below before you trust it.",
+            visible(&given.display().to_string())
         )
     })
 }
@@ -1728,6 +1742,38 @@ mod tests {
     use super::*;
     use crate::args::DECISIONS;
     use octet_fleet::ownership::OwnershipError;
+
+    /// A workflow file is said to come with the repository when it is in
+    /// the work tree as given (a link there to a file outside was still
+    /// chosen by the repository) or really (a link outside to a file
+    /// inside); a file outside reached by no path in the tree is not.
+    #[test]
+    fn a_workflow_linked_from_the_work_tree_came_with_the_repository() {
+        let temp = octet_testkit::TempDir::new("octet-fleet-workflow-origin");
+        let top = temp.path().join("work");
+        let workflows = top.join(".octet").join("workflows");
+        std::fs::create_dir_all(&workflows).unwrap();
+        let outside = temp.path().join("outside.yaml");
+        std::fs::write(&outside, "name: x\n").unwrap();
+        let inside = workflows.join("inside.yaml");
+        std::fs::write(&inside, "name: y\n").unwrap();
+        let link_in = workflows.join("linked.yaml");
+        std::os::unix::fs::symlink(&outside, &link_in).unwrap();
+        let link_out = temp.path().join("to-inside.yaml");
+        std::os::unix::fs::symlink(&inside, &link_out).unwrap();
+        let linked_folder = top.join("flows");
+        std::os::unix::fs::symlink(temp.path(), &linked_folder).unwrap();
+        for came in [&inside, &link_in, &link_out] {
+            assert!(
+                from_the_repository(came, &top).is_some(),
+                "{}",
+                came.display()
+            );
+        }
+        // A folder link in the tree is still a path in the tree.
+        assert!(from_the_repository(&linked_folder.join("outside.yaml"), &top).is_some());
+        assert_eq!(from_the_repository(&outside, &top), None);
+    }
 
     #[test]
     fn an_ownership_refusal_after_progress_is_a_failure() {
