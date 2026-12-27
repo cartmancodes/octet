@@ -148,7 +148,7 @@ export interface Named {
 }
 
 /** Whether two Macs' names are the same to a person: case aside. */
-const sameName = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
+export const sameName = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
 
 /** How `mac` is named wherever its name is shown: its name, and, while another of `macs` has the
  * same name (a different Mac, perhaps a stranger's that copied it), its relay with it. */

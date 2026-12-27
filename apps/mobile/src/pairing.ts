@@ -9,7 +9,7 @@ import { isDevBuild } from "./build";
 import { NOT_A_LINK, pairLinkProblem, parsePairLink, type PairLink } from "./client/link";
 import type { Fleet } from "./fleet/fleet";
 import { useAlive } from "./hooks/useAlive";
-import { macLabel } from "./macs";
+import { macLabel, sameName } from "./macs";
 import { showToast } from "./toast";
 
 export interface Pairing {
@@ -51,7 +51,7 @@ export interface Pairing {
 function warnSameName(fleet: Fleet, id: string): void {
   const macs = fleet.snapshot().macs;
   const added = macs.find((m) => m.id === id);
-  const other = added && macs.find((m) => m.id !== id && m.macName.toLowerCase() === added.macName.toLowerCase());
+  const other = added && macs.find((m) => m.id !== id && sameName(m.macName, added.macName));
   if (!added || !other) return;
   Alert.alert(
     `Two Macs are named ${added.macName}`,
