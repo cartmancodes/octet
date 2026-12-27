@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useAgoClock } from "../src/agoClock";
 import { createAnswerLedger, useAllowAll } from "../src/approvals";
+import { AllowAllSheet } from "../src/components/AllowAllSheet";
 import { DevBuildBanner } from "../src/components/DevBuildBanner";
 import { HubBanner } from "../src/components/HubBanner";
 import { InboxCard } from "../src/components/InboxCard";
@@ -89,6 +90,8 @@ export default function Inbox() {
   const [ledger] = useState(createAnswerLedger);
   // Allow all shows, and arms, only on Needs you: coming back to it arms it again.
   const all = useAllowAll({ needs: inbox.needs, ready, macs: names, showing: tab === "needs", covered, send, ledger });
+  // Allow all's sheet is over the cards: they answer nothing while it is up.
+  const cardsCovered = covered || all.asking;
 
   // A card opens its session the one way every other surface does: back to it when it is
   // already in the stack. A plain open spends any earlier Reply; Reply asks for the prompt.
@@ -115,7 +118,7 @@ export default function Inbox() {
       <InboxCard
         item={item}
         offline={!ready.has(item.mac ?? "")}
-        covered={covered}
+        covered={cardsCovered}
         send={send}
         ledger={ledger}
         isFront={isFront}
@@ -123,9 +126,9 @@ export default function Inbox() {
         onReply={reply}
       />
     ),
-    [ready, covered, send, ledger, open, reply],
+    [ready, cardsCovered, send, ledger, open, reply],
   );
-  const extraData = useMemo(() => ({ ready, covered }), [ready, covered]);
+  const extraData = useMemo(() => ({ ready, covered: cardsCovered }), [ready, cardsCovered]);
 
   // Every paired Mac at once: a live link is kept, and waited for briefly; another is tried now.
   const { refreshing, refresh } = useFleetRefresh();
@@ -193,15 +196,18 @@ export default function Inbox() {
           <Button
             label={`Allow all ${all.count} once`}
             variant="primary"
-            disabled={!all.armed || all.busy}
+            disabled={!all.armed || all.busy || all.asking}
             busy={all.busy}
-            onPress={all.press}
+            onPress={all.ask}
             style={styles.main}
           />
         ) : (
           <Button label="New session" accessibilityLabel="Start a new session" variant="primary" onPress={openNew} style={styles.main} />
         )}
       </View>
+      {all.asking ? (
+        <AllowAllSheet items={all.items} skipped={all.skipped} armed={all.armed} busy={all.busy} onAllow={all.press} onCancel={all.close} />
+      ) : null}
     </View>
   );
 }

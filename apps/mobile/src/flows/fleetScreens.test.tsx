@@ -188,6 +188,8 @@ describe("one_mac_asleep", () => {
     await sleep(rig, "studio");
     await wait(400);
     await fireEvent.press(screen.getByRole("button", { name: "Allow all 2 once" }));
+    await wait(400);
+    await fireEvent.press(screen.getByRole("button", { name: "Allow these 2 once" }));
     await flush();
     expect(rig.sockets.all.filter((s) => s.url.includes("studio")).flatMap((s) => s.commandsOf("answer"))).toEqual([]);
     expect(socketTo(rig, "mini").commandsOf("answer").map((c) => c.session)).toEqual(["b", "c"]);

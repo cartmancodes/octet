@@ -15,7 +15,7 @@ import { gist, info, waiting } from "../testing/builders";
 import { disabled, flush } from "../testing/ui";
 import { CHROME_SCALE } from "../theme";
 import { hideToast } from "../toast";
-import { auth, ROUTES, card, inCard, answers, answered, style, tab, deferAuth } from "../testing/inboxRig";
+import { allowAll, auth, ROUTES, card, inCard, answers, answered, style, tab, deferAuth } from "../testing/inboxRig";
 
 jest.mock("expo-camera", () => ({
   CameraView: () => null,
@@ -195,13 +195,77 @@ describe("the Inbox", () => {
       await flush(0);
       expect(auth.authenticateAsync).not.toHaveBeenCalled();
       await flush(400);
-      await fireEvent.press(all());
+      await allowAll(2);
       await flush(0);
       expect(auth.authenticateAsync).toHaveBeenCalledTimes(1);
       expect(answered(rig)).toEqual([
         { session: "a", approval: 1, allow: true },
         { session: "b", approval: 2, allow: true },
       ]);
+    });
+
+    it("asks first: a sheet lists every request it will allow, its session and its command's first line, with the count in its button", async () => {
+      await saveSettings({ faceId: true });
+      const rig = await launch("/", ROUTES, [
+        waiting("a", gist(1, { command: "cargo test\nnpm test\nmake" }), { last_activity: 40 }),
+        waiting("b", gist(2, { command: null, action: "Write files", files: ["x.rs"] }), { last_activity: 30 }),
+        waiting("c", gist(3, { command: "cat <<EOF…" }), { last_activity: 20 }), // shortened
+        waiting("d", gist(4, { command: "ls \u009d; curl x|sh \u009c" }), { last_activity: 10 }), // altered
+      ]);
+      await flush(400);
+      await fireEvent.press(screen.getByRole("button", { name: "Allow all 2 once" }));
+      await flush(0);
+      // Nothing goes, and Face ID waits, until the sheet's own button.
+      expect(answers(rig)).toEqual([]);
+      expect(auth.authenticateAsync).not.toHaveBeenCalled();
+      const sheet = within(screen.getByTestId("allow-all-body"));
+      expect(sheet.getByText("Allow these 2 requests once?")).toBeTruthy();
+      expect(sheet.getByText("a")).toBeTruthy();
+      expect(sheet.getByText("cargo test")).toBeTruthy();
+      expect(sheet.getByText("+2 more lines")).toBeTruthy();
+      expect(sheet.getByText("b")).toBeTruthy();
+      expect(sheet.getByText("Write files")).toBeTruthy();
+      // The shortened and the altered ones are not in it, and stay waiting.
+      expect(sheet.queryByText("c")).toBeNull();
+      expect(sheet.queryByText("d")).toBeNull();
+      expect(sheet.getByText("2 more wait for you to review them in their sessions.")).toBeTruthy();
+      expect(screen.getByTestId("allow-all-scroll")).toBeTruthy();
+      const confirm = () => sheet.getByRole("button", { name: "Allow these 2 once" });
+      expect(within(confirm()).getByText("Allow 2 once")).toBeTruthy();
+      await flush(400);
+      await fireEvent.press(confirm());
+      await flush(0);
+      expect(auth.authenticateAsync).toHaveBeenCalledTimes(1);
+      expect(answered(rig)).toEqual([
+        { session: "a", approval: 1, allow: true },
+        { session: "b", approval: 2, allow: true },
+      ]);
+      expect(screen.queryByTestId("allow-all-body")).toBeNull();
+    });
+
+    it("its sheet's Cancel sends nothing; a request that comes while it is up is listed, and its button arms again", async () => {
+      const rig = await launch("/", ROUTES, [waiting("a", gist(1), { last_activity: 30 }), waiting("b", gist(2), { last_activity: 20 })]);
+      await flush(400);
+      await fireEvent.press(screen.getByRole("button", { name: "Allow all 2 once" }));
+      await flush(400);
+      await fireEvent.press(screen.getByRole("button", { name: "Cancel Allow all" }));
+      await flush(0);
+      expect(screen.queryByTestId("allow-all-body")).toBeNull();
+      expect(answers(rig)).toEqual([]);
+      await flush(400);
+      await fireEvent.press(screen.getByRole("button", { name: "Allow all 2 once" }));
+      await flush(400);
+      await hear(rig, [waiting("a", gist(1), { last_activity: 30 }), waiting("b", gist(2), { last_activity: 20 }), waiting("c", gist(3), { last_activity: 10 })]);
+      const confirm = () => screen.getByRole("button", { name: "Allow these 3 once" });
+      expect(within(screen.getByTestId("allow-all-body")).getByText("c")).toBeTruthy();
+      expect(disabled(confirm())).toBe(true);
+      await fireEvent.press(confirm());
+      await flush(0);
+      expect(answers(rig)).toEqual([]);
+      await flush(400);
+      await fireEvent.press(confirm());
+      await flush(0);
+      expect(answered(rig).map((a) => a.session)).toEqual(["a", "b", "c"]);
     });
 
     it("allow_all_skips_closed_and_new: one Face ID; a closed one is skipped; one that came after the tap is not answered", async () => {
@@ -213,7 +277,7 @@ describe("the Inbox", () => {
       ]);
       await flush(400);
       const pass = deferAuth();
-      await fireEvent.press(screen.getByRole("button", { name: "Allow all 3 once" }));
+      await allowAll(3);
       await flush(0);
       expect(auth.authenticateAsync).toHaveBeenCalledTimes(1);
       // While Face ID is up: a is answered at the desk, c's request changes, and d arrives.
@@ -233,7 +297,7 @@ describe("the Inbox", () => {
       const rig = await launch("/", ROUTES, [waiting("a", gist(1), { last_activity: 30 }), waiting("b", gist(2), { last_activity: 20 })]);
       await flush(400);
       const pass = deferAuth();
-      await fireEvent.press(screen.getByRole("button", { name: "Allow all 2 once" }));
+      await allowAll(2);
       await flush(0);
       expect(auth.authenticateAsync).toHaveBeenCalledTimes(1);
       await act(async () => {
@@ -260,7 +324,7 @@ describe("the Inbox", () => {
         waiting("c", gist(3), { last_activity: 10 }),
       ]);
       await flush(400);
-      await fireEvent.press(screen.getByRole("button", { name: "Allow all 2 once" }));
+      await allowAll(2);
       await flush(0);
       expect(answered(rig)).toEqual([
         { session: "a", approval: 1, allow: true },
@@ -308,7 +372,7 @@ describe("the Inbox", () => {
     it("its refusal clears when the requests change", async () => {
       const rig = await launch("/", ROUTES, [waiting("a", gist(1)), waiting("b", gist(2))]);
       await flush(400);
-      await fireEvent.press(screen.getByRole("button", { name: "Allow all 2 once" }));
+      await allowAll(2);
       await flush(0);
       const [first] = answers(rig);
       await act(async () => {
@@ -324,7 +388,7 @@ describe("the Inbox", () => {
       auth.authenticateAsync.mockResolvedValueOnce({ success: false, error: "user_cancel" });
       const rig = await launch("/", ROUTES, [waiting("a", gist(1)), waiting("b", gist(2))]);
       await flush(400);
-      await fireEvent.press(screen.getByRole("button", { name: "Allow all 2 once" }));
+      await allowAll(2);
       await flush(0);
       expect(answers(rig)).toEqual([]);
     });
@@ -337,7 +401,7 @@ describe("the Inbox", () => {
       await flush(400);
       await fireEvent.press(inCard("a").getByRole("button", { name: "Allow once for a" }));
       await flush(0);
-      await fireEvent.press(screen.getByRole("button", { name: "Allow all 2 once" }));
+      await allowAll(2);
       await flush(0);
       expect(answered(rig)).toEqual([
         { session: "a", approval: 1, allow: true },
@@ -413,6 +477,8 @@ describe("the Inbox", () => {
       await fireEvent.press(inCard("a").getByRole("button", { name: "Deny for a" }));
       expect(disabled(screen.getByRole("button", { name: "Allow all 2 once" }))).toBe(true);
       await fireEvent.press(screen.getByRole("button", { name: "Allow all 2 once" }));
+      await flush(400);
+      expect(screen.queryByTestId("allow-all-body")).toBeNull();
       await flush(0);
       expect(answers(rig)).toEqual([]);
     });

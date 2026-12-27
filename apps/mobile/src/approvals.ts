@@ -8,6 +8,7 @@ import { useLatest } from "./hooks/useLatest";
 import { useSingleFlight } from "./hooks/useSingleFlight";
 import type { InboxItem } from "./inbox";
 import { macOfKey } from "./macs";
+import { foldCommand } from "./model/command";
 import { failure, type Send } from "./send";
 import { successTap } from "./haptics";
 import { loadSettings } from "./persist";
@@ -266,19 +267,44 @@ export interface AllowAllOptions {
   ledger: AnswerLedger;
 }
 
+/** One request Allow all would answer, as its sheet lists it. */
+export interface AllowAllItem {
+  /** Its approval key (`approvalKey`). */
+  key: string;
+  /** Its session's name, and its Mac's with several. */
+  name: string;
+  macName?: string;
+  /** What it runs: its command's first line (drawn whole, as the card draws it), else its action. */
+  what: string;
+  /** Lines of its command past the first. */
+  more: number;
+}
+
 export interface AllowAll {
   /** The approvals it would answer. */
   count: number;
+  /** Each of them, in the order the cards are. */
+  items: readonly AllowAllItem[];
+  /** Requests waiting on Needs you that it leaves out: shortened or altered (reviewed in their
+   * session), not counting those of a Mac it cannot reach. */
+  skipped: number;
+  /** Its sheet is up: the list of what it will allow, and the button that does. */
+  asking: boolean;
+  /** Opens the sheet, when the bottom button is armed. Nothing is sent. */
+  ask: () => void;
+  /** Closes the sheet; nothing is sent. */
+  close: () => void;
   /** It shows: on Needs you, with `ALL_FROM` or more to answer. */
   show: boolean;
   /** `ARM_MS` have passed since this batch came into view, with some Mac reachable and nothing
-   * over the cards. */
+   * over the cards; with the sheet up, since the sheet opened or its list last changed. */
   armed: boolean;
   /** Face ID is up, or the answers are out. */
   busy: boolean;
   /** Why the last press did not answer them all, in words, while the batch is the same; else null. */
   failure: string | null;
-  /** Answers the batch, when armed. The same function until the batch or what it reads changes. */
+  /** Answers the batch, when armed (the sheet's button). The same function until the batch or what
+   * it reads changes. */
   press: () => void;
 }
 
@@ -311,16 +337,27 @@ export function useAllowAll({ needs, ready, macs, showing, covered, send, ledger
     () =>
       needs.flatMap((i) =>
         i.approval && !i.shortened && (!several || ready.has(i.mac ?? "")) && !given.has(approvalKey(i.id, i.approval))
-          ? [{ session: i.id, approval: i.approval }]
+          ? [{ session: i.id, approval: i.approval, item: i }]
           : [],
       ),
     [needs, given, ready, several],
   );
   const keys = useMemo(() => answerable.map((a) => approvalKey(a.session, a.approval)), [answerable]);
   const batchKey = keys.join("\n");
+  const items = useMemo(() => answerable.map((a, i) => listed(keys[i] ?? "", a.item, a.approval)), [answerable, keys]);
+  const skipped = useMemo(
+    () => needs.filter((i) => i.approval && i.shortened && (!several || ready.has(i.mac ?? ""))).length,
+    [needs, several, ready],
+  );
 
   const show = showing && answerable.length >= ALL_FROM;
-  const armed = useArm(batchKey, reachable && show && !covered);
+  // The sheet: open only while Allow all shows. Its button arms `ARM_MS` after it opens and again
+  // after its list changes, so a tap meant for one list never allows another.
+  const [asking, setAsking] = useState(false);
+  if (asking && !show) setAsking(false);
+  const buttonArmed = useArm(batchKey, reachable && show && !covered && !asking);
+  const sheetArmed = useArm(`sheet\n${batchKey}`, reachable && show && !covered && asking);
+  const armed = asking ? sheetArmed : buttonArmed;
 
   // What is drawn, which Macs can be reached, and whether every link is down or something is over
   // the cards, for a press awaiting Face ID: layout effects, so a change is seen in the commit that
@@ -370,10 +407,25 @@ export function useAllowAll({ needs, ready, macs, showing, covered, send, ledger
   }, [answerable, batchKey, alive, ledger, send, down, readyNow, shown]);
   const { busy, go } = useSingleFlight(allowEvery);
   const press = useCallback(() => {
-    if (armed && !down.current) go();
+    if (!armed || down.current) return;
+    setAsking(false);
+    go();
   }, [armed, go, down]);
+  const ask = useCallback(() => {
+    if (armed && !down.current) setAsking(true);
+  }, [armed, down]);
+  const close = useCallback(() => setAsking(false), []);
   return useMemo(
-    () => ({ count: answerable.length, show, armed, busy, failure: shownFailure, press }),
-    [answerable.length, show, armed, busy, shownFailure, press],
+    () => ({ count: answerable.length, items, skipped, asking, ask, close, show, armed, busy, failure: shownFailure, press }),
+    [answerable.length, items, skipped, asking, ask, close, show, armed, busy, shownFailure, press],
   );
+}
+
+/** How Allow all's sheet lists the request `approval` of card `item`. */
+function listed(key: string, item: InboxItem, approval: ApprovalInfo): AllowAllItem {
+  const { command, action } = approval.summary;
+  const lines = command ? foldCommand(command).text.split("\n") : [];
+  const out: AllowAllItem = { key, name: item.name, what: lines[0] || action, more: Math.max(0, lines.length - 1) };
+  if (item.macName !== undefined) out.macName = item.macName;
+  return out;
 }

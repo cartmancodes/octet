@@ -205,7 +205,9 @@ that was cut stays cut until the app is reopened.
   only fills the field; you confirm the Mac it names and tap **Pair**. After pairing, one offer to
   turn on notifications.
 - **Inbox.** The live sessions in three tabs (Needs you, Running, Done). An approval is answered
-  right on its card; **Allow all N once** answers the ones still open and fully shown. A request
+  right on its card. **Allow all N once** first lists, in a sheet that scrolls, every request it
+  will allow (its session and its command's first line); **Allow N once** there (behind Face ID when
+  that is on) answers the ones still open and still as listed. A request
   the Mac shortened, or one holding a hidden character (see the permission card), offers **Review**
   in place of Allow, and Allow all leaves it out.
 - **New session / Resume.** Tap the chips for the Mac, folder, engine and model, and mode, write
