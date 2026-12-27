@@ -209,14 +209,19 @@ impl Run {
     }
 }
 
-/// The prompt for a phone called `name` that `held` the code it was sent.
+/// The prompt for a phone called `name` that `held` the code it was sent: `Pair`, or `Replace`
+/// a device of its name last seen just now.
 fn prompt(held: &Held, verb: &str, name: &str) -> String {
     let code = held.code["code"].as_str().unwrap();
-    format!(
-        "Phone shows {} {}? {verb} \"{name}\" (ios)? [y/N]",
-        &code[..3],
-        &code[3..]
-    )
+    let code = format!("{} {}", &code[..3], &code[3..]);
+    if verb == "Replace" {
+        format!(
+            "Phone shows {code}? This REMOVES the paired phone \"{name}\" (last seen just now) \
+             and pairs the phone showing the code (ios) in its place. Replace \"{name}\"? [y/N]"
+        )
+    } else {
+        format!("Phone shows {code}? {verb} \"{name}\" (ios)? [y/N]")
+    }
 }
 
 /// The names of the devices paired in `directory`.
@@ -469,7 +474,8 @@ async fn the_prompt_times_out_with_pairing_timed_out() {
 #[tokio::test]
 async fn a_pairing_that_replaces_asks_replace() {
     let rig = Rig::running().await;
-    for (typed, verb) in [("y\n", "Pair"), ("n\n", "Replace")] {
+    // No is the default: Enter alone keeps the device too.
+    for (typed, verb) in [("y\n", "Pair"), ("n\n", "Replace"), ("\n", "Replace")] {
         let mut run = rig.pair(never());
         let link = run.link().await;
         let held = hold_with(&link, "Pixel").await;

@@ -101,8 +101,10 @@ Phone shows 482 913? Pair "Shubh's iPhone" (ios)? [y/N]
   holds their phone, not yours. Answer `n` (or let the two
   minutes pass), then run `octet pair` again for a fresh link.
 - The name and platform in the prompt are the phone's own claim, shown for convenience.
-  `Replace` stands in for `Pair` when a phone of that name is already paired: see [Pairing
-  a phone again](#pairing-a-phone-again).
+  When a phone of that name is already paired, the prompt says pairing REMOVES that phone
+  and when it was last seen, and asks `Replace "NAME"?`; a phone of that name that is
+  connected right now can't be replaced at all: see [Pairing a phone
+  again](#pairing-a-phone-again).
 - The link's secret is spent the moment the hub accepts a phone's `pair`, whatever you
   answer. One pairing waits at a time; a second phone meanwhile is refused and gets no
   code. If the held phone's connection closes, the question ends with it, and you start
@@ -130,9 +132,23 @@ relay, and what an operator can watch, is in [Running the relay](relay.md).
 A phone that pairs again makes a new key, so the hub cannot tell it is the same phone;
 its name decides. When you confirm a pairing under a name the hub already holds, the new
 key replaces the old one in one step: the old key's connections close, and its push and
-Live Activity tokens are dropped. The prompt says `Replace` so you can see it. This is how
-a phone comes back after a relay move, a lost `paired`, or a wiped app, without leaving its
-old key authorised. If you pair two different phones, give them different names.
+Live Activity tokens are dropped. This is how a phone comes back after a relay move, a
+lost `paired`, or a wiped app, without leaving its old key authorised. If you pair two
+different phones, give them different names.
+
+The name is only the new phone's claim, and whoever has a copied link can claim your
+phone's name too. So:
+
+- **A phone connected right now is never replaced.** If the phone of that name is
+  connected to the hub at that moment (when the new phone asks, or when you answer), the
+  pairing is refused and its link is spent. The Mac says `Refused: "NAME" is connected right
+  now, so a phone pairing under its name can't replace it; to replace it, revoke it first
+  (octet hub revoke)`, and the new phone is told the same. If you did mean to replace it,
+  run `octet hub revoke NAME`, then `octet pair` again.
+- **Otherwise the prompt says what goes.** It reads `Phone shows 482 913? This REMOVES the
+  paired phone "NAME" (last seen 3 h ago) and pairs the phone showing the code (ios) in its
+  place. Replace "NAME"? [y/N]`. Enter means no. If your phone shows no code, or the phone
+  it would remove is one you still use, answer no.
 
 ### Moving to another relay
 
@@ -715,6 +731,9 @@ It then creates no socket and no file, and the hub and the phone never see it.
   needs your yes at the Mac. Whoever uses it first is the one the Mac holds: the Mac shows
   a code, and your own phone shows no code, so you answer no ([The confirmation
   code](#the-confirmation-code)). A guess at the six digits is one in a million, once.
+  Used under the name of a paired phone, it is refused while that phone is connected, and
+  otherwise the prompt says it would remove that phone and when it was last seen
+  ([Pairing a phone again](#pairing-a-phone-again)).
 - **Forward secrecy** covers what was sent, not who sent it. Every connection uses fresh
   keys, discarded when it ends, so recording traffic and later stealing a long-term key does
   not decrypt the frames. Stealing the hub's key does reveal which phone key opened each

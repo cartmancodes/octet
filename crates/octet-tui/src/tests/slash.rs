@@ -499,7 +499,10 @@ mod remote_control {
         told(&mut app).await;
         assert_eq!(
             asking(&app).as_deref(),
-            Some("Phone shows 482 913? Replace \"Pixel\" (ios)? [y/N]")
+            Some(
+                "Phone shows 482 913? This REMOVES the paired phone \"Pixel\" and pairs the \
+                 phone showing the code (ios) in its place. Replace \"Pixel\"? [y/N]"
+            )
         );
         app.pairing.as_mut().unwrap().arm();
         press(&mut app, KeyCode::Char('n')).await;

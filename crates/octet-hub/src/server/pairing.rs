@@ -11,6 +11,13 @@
 //! (`octet pair` and the terminal UI, say) never take each other's phone. Attempts and held
 //! pairings have random ids ([`fresh_id`]), never a count: a terminal still showing a question
 //! from before the hub restarted cannot answer for a phone held since.
+//!
+//! A `pair` under the name of a paired device replaces it: the name is the phone's claim, which
+//! a copied link can make too. So a pairing that would replace a device connected right now
+//! (one of its connections said hello) is refused, its secret spent, the phone and the Mac told
+//! to revoke that device first if replacing it is meant; that is looked at as the phone is held
+//! and again at the owner's yes. The question for one that replaces a device says when that
+//! device was last seen (`replaces_last_seen`, seconds since the epoch).
 use super::{AfterSave, Hub};
 use crate::{
     link::{pair_link, split_relay},
@@ -57,8 +64,9 @@ struct Held {
     attempt: Option<String>,
     /// The six digits the phone and the Mac show.
     code: String,
-    /// Whether a device of its name was paired when it was held.
-    replaces: bool,
+    /// When the device of its name, paired when it was held, was last seen, in seconds since
+    /// the epoch; `None` when no device has its name.
+    replaces: Option<u64>,
     /// When it is refused unanswered.
     deadline: Instant,
     /// Once the owner said yes: hears how the save went.
@@ -161,11 +169,22 @@ impl Hub {
                 return;
             }
         };
+        let name = &pairing.device.name;
         let replaces = self
             .store
             .devices()
             .iter()
-            .any(|device| device.name == pairing.device.name);
+            .find(|device| device.name == *name)
+            .map(|device| device.last_seen);
+        if replaces.is_some() && self.connected_as(name) {
+            let (to_the_phone, at_the_mac) =
+                (connected_to_the_phone(name), connected_at_the_mac(name));
+            self.let_go(conn, req, &to_the_phone);
+            if let Some(waiter) = self.pairings.waiter.take() {
+                let _ = waiter.send(json!({ "error": at_the_mac }));
+            }
+            return;
+        }
         let held = Held {
             pending: fresh_id(),
             conn,
@@ -267,8 +286,17 @@ impl Hub {
             return;
         };
         if !accept {
-            self.let_go(&held, REFUSED_AT_THE_MAC);
+            self.let_go(held.conn, held.req, REFUSED_AT_THE_MAC);
             let _ = reply.send(json!({ "paired": false }));
+            return;
+        }
+        // The device it would replace connected while the owner was asked.
+        let name = &held.pairing.device.name;
+        if self.connected_as(name) {
+            let (to_the_phone, at_the_mac) =
+                (connected_to_the_phone(name), connected_at_the_mac(name));
+            self.let_go(held.conn, held.req, &to_the_phone);
+            let _ = reply.send(json!({ "error": at_the_mac }));
             return;
         }
         // In place of a device of its name, whichever that is by now.
@@ -309,7 +337,7 @@ impl Hub {
                     Ok(Err(reason)) => eprintln!("Couldn't save a paired device: {reason}"),
                     Ok(Ok(_)) => {}
                 }
-                self.let_go(&held, PAIR_NOT_SAVED);
+                self.let_go(held.conn, held.req, PAIR_NOT_SAVED);
                 json!({ "error": PAIR_NOT_SAVED })
             }
         };
@@ -328,7 +356,7 @@ impl Hub {
             .take_if(|held| held.saving.is_none() && now >= held.deadline)
         {
             self.pairings.ended = Some((held.pending.clone(), TIMED_OUT));
-            self.let_go(&held, TIMED_OUT);
+            self.let_go(held.conn, held.req, TIMED_OUT);
         }
         if self
             .pairings
@@ -357,13 +385,25 @@ impl Hub {
         }
     }
 
-    /// Refuses the phone of a held pairing, taken from [`Pairings`] already, with `reason`, and
-    /// closes it; the relay link lingers so it hears.
-    fn let_go(&mut self, held: &Held, reason: &str) {
-        self.refuse(held.conn, held.req, Code::Unpaired, reason);
-        self.close(held.conn);
+    /// Refuses the `pair` (`req`) of the phone on `conn`, held or not (a held one taken from
+    /// [`Pairings`] already), with `reason`, and closes it; the relay link lingers so it hears.
+    fn let_go(&mut self, conn: u64, req: u64, reason: &str) {
+        self.refuse(conn, req, Code::Unpaired, reason);
+        self.close(conn);
         self.linger();
         self.want_relay();
+    }
+
+    /// Whether the paired device called `name` is connected right now: one of its key's
+    /// connections said hello.
+    fn connected_as(&self, name: &str) -> bool {
+        let devices = self.store.devices();
+        let Some(device) = devices.iter().find(|device| device.name == name) else {
+            return false;
+        };
+        self.conns
+            .values()
+            .any(|state| state.device.as_ref().is_some_and(|d| d.key == device.key))
     }
 
     /// Closes every connection of the device whose key was `key`, which a pairing replaced.
@@ -381,15 +421,35 @@ impl Hub {
     }
 }
 
-/// What `pair_wait` tells the Mac of a held pairing.
+/// What `pair_wait` tells the Mac of a held pairing; `replaces_last_seen` only for one that
+/// replaces a device.
 fn question(held: &Held) -> Value {
-    json!({
+    let mut question = json!({
         "pending": held.pending,
         "code": held.code,
         "name": held.pairing.device.name,
         "platform": held.pairing.device.platform,
-        "replaces": held.replaces,
-    })
+        "replaces": held.replaces.is_some(),
+    });
+    if let Some(seen) = held.replaces {
+        question["replaces_last_seen"] = json!(seen);
+    }
+    question
+}
+
+/// What the Mac is told of a pairing refused because it would replace `name`, a device
+/// connected right now. At most 200 characters, all the terminal shows, with a name of 64.
+fn connected_at_the_mac(name: &str) -> String {
+    format!(
+        "Refused: \"{name}\" is connected right now, so a phone pairing under its name can't \
+         replace it; to replace it, revoke it first (octet hub revoke)"
+    )
+}
+
+/// What the phone is told of its pairing refused because it would replace `name`, a device
+/// connected right now.
+fn connected_to_the_phone(name: &str) -> String {
+    format!("\"{name}\" is connected right now; to replace it, revoke it on the Mac first")
 }
 
 /// What `pair_wait` hears when its secret is spent, replaced or out of time with no phone held.
