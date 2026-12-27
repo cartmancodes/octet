@@ -94,6 +94,7 @@ Run it:
 
 ```sh
 docker run -d --name octet-relay --restart unless-stopped -p 127.0.0.1:8080:8080 \
+  --ulimit nofile=65536:65536 --memory 4g \
   -e OCTET_RELAY_CLIENT_ADDRESS_HEADER=X-Forwarded-For octet-relay:<tag>
 ```
 
@@ -137,6 +138,8 @@ paired through: phones paired before the change must pair again, and `octet pair
   before the upgrade, 4429 after it) while established ones carry on. A climbing `dropped at the
   handshake ceiling` count means many connections that open and send their request slowly or
   never: a flood, not phones.
+- **Open files**: an `accept failed: Too many open files` line means the open-file limit is
+  below what the ceilings need (see [Limits](#limits)).
 - **Egress**: the platform's bandwidth graph. Each connection is read at up to 256 KiB a second
   after a 4 MiB burst, so a sustained climb means many busy phones, or someone using the relay as
   a pipe.
@@ -191,11 +194,23 @@ raise them in `crates/octet-relay/src/limits.rs`, knowing that each raise lowers
 addresses it takes to fill the relay.
 
 Memory is what bounds a relay at its ceilings. Each socket keeps an 8 KiB read buffer, which grows
-only for a message longer than that: an idle socket costs about 18 KiB (measured on macOS), so
-20,000 sockets need at least about 360 MiB, more once their buffers have grown for longer
-messages. A socket keeps the room it grew for its largest message: about 100 KiB more after a
-40 KiB message, about 160 KiB more after a 64 KiB one (measured on macOS; a second message of
-the same size adds nothing). Each spliced phone holds two sockets.
+only for a message longer than that, and keeps the room it grew for its largest message: an idle
+socket costs about 18 KiB, about 100 KiB more after a 40 KiB message, and about 160 KiB more
+after a 64 KiB one (measured on macOS; a second message of the same size adds nothing). Each
+spliced phone holds two sockets. Anyone may send one 64 KiB message through each socket they
+hold, so **size for the worst case: about 180 KiB a socket**. At the default 20,000 sockets that
+is about 3.4 GiB; give the container at least 4 GiB, or lower `sockets` in
+`crates/octet-relay/src/limits.rs` (a rebuild) to the memory you have divided by 180 KiB, less
+headroom. A relay sized below that is killed by the platform when memory runs out, which drops
+every splice at once. (One client address holds at most 64 sockets, about 11 MiB, so filling the
+relay takes hundreds of addresses; see above.)
+
+**Open files.** Each socket, and each connection still sending its request, is one open file:
+at the default ceilings the relay needs about 22,000 (20,000 sockets and 2,000 requests) and a
+few more. Many container runtimes start a process with a soft limit of 1,024, under which new
+connections fail at accept long before the ceilings, and the log fills with `accept failed: Too
+many open files`. Run the container with a limit above that (`--ulimit nofile=65536:65536` with
+`docker run`, or the platform's setting), and check the platform's real limit after a deploy.
 
 ## Updating and rolling back
 
@@ -215,7 +230,9 @@ other.
 4. Confirm `OCTET_RELAY_CLIENT_ADDRESS_HEADER` names the header the proxy writes the client's
    address to (as the last address of its last line), that only one proxy sits in front or the
    header is the outer one's, and that the relay's port is reachable only through the proxy.
-5. Confirm the health check is `GET /healthz`.
+5. Confirm the health check is `GET /healthz`, the container has at least 4 GiB of memory (or
+   `sockets` was lowered to fit; see [Limits](#limits)), and its open-file limit is above 22,000
+   (`--ulimit nofile=65536:65536` or the platform's setting).
 6. Deploy the tag. Expect every hub and phone to drop and come back within half a minute.
 7. Run `octet-relay probe wss://<host>` from outside the platform; it must print `ok`.
 8. Open the app on a phone (on cellular) and check its Mac shows as connected.
