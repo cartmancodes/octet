@@ -438,7 +438,8 @@ that, under the heading "Full request · PgUp/PgDn", is the complete request as
 the vendor sent it, then the keys row. A run of more than eight characters that
 draw as blank or as nothing (any whitespace, the Braille blank U+2800, the
 Hangul fillers, escaped tokens) shows as a count, in the command and in the full
-request, each stretch of one kind in order so nothing is lost: `␠×6000` for one
+request, each stretch of one kind in order so nothing is lost, always in brackets
+so where a count ends never depends on the text after it: `[␠×6000]` for one
 kind, `[␠×100 \u{a0}×100]` for a hundred of each, `[␠ \u{a0} ␠ \u{a0}]` for the two
 alternating. Text that only looks like a token (`\u{65}`, written by the agent) is
 text and never counted. In the full request an indentation of up to 40 spaces

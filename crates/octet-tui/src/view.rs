@@ -895,7 +895,7 @@ fn wrapped<S: AsRef<str>>(lines: &[S], width: usize) -> Vec<String> {
         .collect()
 }
 /// The longest run of blank-rendering units a line shows as it is; a longer run (padding that
-/// would push the rest out of the dialog) is drawn as a count: `␠×6000`.
+/// would push the rest out of the dialog) is drawn as a count: `[␠×6000]`.
 const BLANK_RUN: usize = 8;
 /// The longest indentation of spaces a line of the full request keeps as it is (JSON and YAML
 /// nest with spaces); deeper indentation is padding and drawn as a count.
@@ -956,9 +956,10 @@ fn unit_symbol(unit: &str) -> String {
     }
 }
 /// `line` with each run of more than [`BLANK_RUN`] padding units drawn as a count, run-length
-/// encoded in order so nothing is lost: one kind as `␠×6000` or `\u{a0}×300`; mixed kinds as
-/// each stretch of one kind in turn, `[␠×100 \u{a0}×100]` (a hundred of each, one after the
-/// other), `[␠ \u{a0} ␠ \u{a0}]` (alternating).
+/// encoded in order so nothing is lost, and always closed in brackets so where it ends never
+/// depends on the text after it (`[␠×9]1234` is not `[␠×91]234`): one kind as `[␠×6000]` or
+/// `[\u{a0}×300]`; mixed kinds as each stretch of one kind in turn, `[␠×100 \u{a0}×100]` (a
+/// hundred of each, one after the other), `[␠ \u{a0} ␠ \u{a0}]` (alternating).
 fn blanks_counted(line: &str) -> String {
     let units = units(line);
     let mut out = String::with_capacity(line.len());
@@ -986,11 +987,7 @@ fn blanks_counted(line: &str) -> String {
                     _ => format!("{}×{count}", unit_symbol(kind)),
                 })
                 .collect();
-            if let [one] = counts.as_slice() {
-                out.push_str(one);
-            } else {
-                let _ = write!(out, "[{}]", counts.join(" "));
-            }
+            let _ = write!(out, "[{}]", counts.join(" "));
         } else {
             out.extend(stretch.iter().copied());
         }
