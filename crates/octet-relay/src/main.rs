@@ -1,10 +1,14 @@
-//! `octet-relay`: serves the relay on `PORT` (8080 unset), on every interface, until `SIGTERM` or
-//! Ctrl-C. `OCTET_RELAY_CLIENT_ADDRESS_HEADER` names the header the proxy in front writes the
-//! client's address to. `octet-relay probe <url>` checks a running relay end to end, and exits 0,
-//! or prints why it failed and exits 1.
+//! `octet-relay`: serves the relay on `PORT` (8080 unset), on the address `OCTET_RELAY_HOST` names
+//! (every interface unset), until `SIGTERM` or Ctrl-C. `OCTET_RELAY_CLIENT_ADDRESS_HEADER` names
+//! the header the proxy in front writes the client's address to. `octet-relay probe <url>` checks
+//! a running relay end to end, and exits 0, or prints why it failed and exits 1.
 #![forbid(unsafe_code)]
 use octet_relay::{Config, probe, serve};
-use std::{env, net::Ipv4Addr, process::ExitCode};
+use std::{
+    env::{self, VarError},
+    net::{IpAddr, Ipv4Addr},
+    process::ExitCode,
+};
 use tokio::{
     net::TcpListener,
     signal::unix::{SignalKind, signal},
@@ -12,6 +16,8 @@ use tokio::{
 
 /// The port served when `PORT` is unset.
 const DEFAULT_PORT: u16 = 8080;
+/// The address listened on when `OCTET_RELAY_HOST` is unset: every interface.
+const DEFAULT_HOST: IpAddr = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
 /// What to type.
 const USAGE: &str = "usage: octet-relay | octet-relay probe <url>";
 
@@ -49,14 +55,21 @@ async fn run() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let host = match listen_host(env::var("OCTET_RELAY_HOST")) {
+        Ok(host) => host,
+        Err(host) => {
+            eprintln!("octet-relay: OCTET_RELAY_HOST must be an IP address, not {host:?}");
+            return ExitCode::from(2);
+        }
+    };
     let client_address_header = env::var("OCTET_RELAY_CLIENT_ADDRESS_HEADER")
         .ok()
         .map(|name| name.trim().to_owned())
         .filter(|name| !name.is_empty());
-    let listener = match TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await {
+    let listener = match TcpListener::bind((host, port)).await {
         Ok(listener) => listener,
         Err(error) => {
-            eprintln!("octet-relay: cannot listen on port {port}: {error}");
+            eprintln!("octet-relay: cannot listen on {host} port {port}: {error}");
             return ExitCode::FAILURE;
         }
     };
@@ -73,6 +86,20 @@ async fn run() -> ExitCode {
     }
 }
 
+/// The address to listen on, from `OCTET_RELAY_HOST`: every interface when it is unset or
+/// blank, else the IP address it names. What it holds otherwise, to say so.
+fn listen_host(value: Result<String, VarError>) -> Result<IpAddr, String> {
+    let value = match value {
+        Ok(value) => value,
+        Err(VarError::NotPresent) => return Ok(DEFAULT_HOST),
+        Err(VarError::NotUnicode(value)) => return Err(value.to_string_lossy().into_owned()),
+    };
+    match value.trim() {
+        "" => Ok(DEFAULT_HOST),
+        host => host.parse().map_err(|_| host.to_owned()),
+    }
+}
+
 /// Resolves at `SIGTERM` (how a platform stops a container) or Ctrl-C.
 async fn stopped() {
     match signal(SignalKind::terminate()) {
@@ -85,5 +112,29 @@ async fn stopped() {
         Err(_) => {
             let _ = tokio::signal::ctrl_c().await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{ffi::OsString, net::Ipv6Addr};
+
+    #[test]
+    fn the_host_is_every_interface_unless_an_address_is_named() {
+        assert_eq!(listen_host(Err(VarError::NotPresent)), Ok(DEFAULT_HOST));
+        assert_eq!(listen_host(Ok("  ".to_owned())), Ok(DEFAULT_HOST));
+        assert_eq!(
+            listen_host(Ok(" 127.0.0.1 ".to_owned())),
+            Ok(IpAddr::V4(Ipv4Addr::LOCALHOST))
+        );
+        assert_eq!(
+            listen_host(Ok("::1".to_owned())),
+            Ok(IpAddr::V6(Ipv6Addr::LOCALHOST))
+        );
+        for wrong in ["localhost", "127.0.0.1:8080", "0.0.0.0/0"] {
+            assert_eq!(listen_host(Ok(wrong.to_owned())), Err(wrong.to_owned()));
+        }
+        assert!(listen_host(Err(VarError::NotUnicode(OsString::from("x")))).is_err());
     }
 }

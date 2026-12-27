@@ -28,8 +28,9 @@
 //! data socket whose registration ends is closed with 1001; a text message where binary belongs,
 //! or binary on a control connection, with 1003; a message over its cap with 1009. Before the
 //! upgrade: 404 for an unknown path or connection id, 403 for an `Origin` naming another host
-//! than `Host`, 503 at the socket ceiling. A connection accepted while
-//! [`Limits::handshakes`] others are still sending their request is closed unread.
+//! than `Host`, 503 at the socket ceiling, 429 when the client's address holds all the sockets it
+//! may. A connection accepted while [`Limits::handshakes`] others are still sending their request
+//! is closed unread.
 //!
 //! # Limits
 //!
@@ -103,8 +104,6 @@ const READ_BUFFER: usize = 8 * 1024;
 const SWEEP_EVERY: Duration = Duration::from_secs(60);
 /// How often the relay logs its counts.
 const REPORT_EVERY: Duration = Duration::from_secs(300);
-/// The longest client address kept as a rate-limit key.
-const MAX_ADDRESS: usize = 64;
 
 /// Close code: the registration's signature or key is wrong.
 const BAD_REGISTRATION: u16 = 4401;
@@ -155,9 +154,10 @@ impl fmt::Debug for Log {
 pub struct Config {
     /// What the relay allows.
     pub limits: Limits,
-    /// The request header that carries the client's address behind a proxy (the last address,
-    /// when it holds several). Unset, the socket's peer address is used. Set, the relay's port
-    /// must be reachable only through the proxy, or anyone could write the header.
+    /// The request header that carries the client's address behind a proxy (the last address
+    /// of the last line, when it holds several). Unset, missing from a request, or holding
+    /// something that is not an address, the socket's peer address is used. Set, the relay's
+    /// port must be reachable only through the proxy, or anyone could write the header.
     pub client_address_header: Option<String>,
     /// Where log lines go.
     pub log: Log,
@@ -184,7 +184,7 @@ pub async fn serve(
         tokio::select! {
             () = &mut shutdown => break,
             accepted = listener.accept() => match accepted {
-                Ok((stream, peer)) => match Handshake::take(&shared) {
+                Ok((stream, peer)) => match Handshake::take(&shared, peer) {
                     Some(handshake) => {
                         tasks.spawn(connection(Arc::clone(&shared), stream, peer, handshake));
                     }
@@ -268,16 +268,139 @@ struct State {
     connects: Addresses,
     /// Hub control sockets per client address.
     registrations: Addresses,
+    /// What each address key holds at once; a key holding nothing has no entry.
+    holding: HashMap<String, Holding>,
     /// The number the last registration was given.
     last_registration: u64,
     /// What happened since the last report.
     counts: Counts,
 }
 
+/// A client address as the per-address limits count it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Client {
+    /// Its key: an IPv4 address as it is, an IPv6 one by its /64.
+    key: String,
+    /// The /48 an IPv6 address is in, which has caps of its own; none for IPv4.
+    wide: Option<String>,
+}
+
+impl Client {
+    fn of(ip: IpAddr) -> Self {
+        let wide = match ip {
+            IpAddr::V6(v6) if v6.to_ipv4_mapped().is_none() => {
+                let [a, b, c, ..] = v6.segments();
+                Some(format!("{a:x}:{b:x}:{c:x}::/48"))
+            }
+            _ => None,
+        };
+        Self {
+            key: address_key(ip),
+            wide,
+        }
+    }
+
+    /// The keys it is counted under.
+    fn keys(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.key.as_str()).chain(self.wide.as_deref())
+    }
+
+    /// The keys it is counted under, each with its cap on `kind`.
+    fn caps(&self, limits: &Limits, kind: Kind) -> impl Iterator<Item = (&str, usize)> {
+        let (narrow, wide) = match kind {
+            Kind::Channels => (limits.channels_per_address, limits.channels_per_ipv6_48),
+            Kind::Sockets => (limits.sockets_per_address, limits.sockets_per_ipv6_48),
+            Kind::Handshakes => (limits.handshakes_per_address, limits.handshakes_per_ipv6_48),
+        };
+        std::iter::once((self.key.as_str(), narrow))
+            .chain(self.wide.as_deref().map(|key| (key, wide)))
+    }
+}
+
+/// What an address key may hold only so much of at once.
+#[derive(Debug, Clone, Copy)]
+enum Kind {
+    /// Registered channels.
+    Channels,
+    /// Open sockets.
+    Sockets,
+    /// Connections still sending their HTTP request.
+    Handshakes,
+}
+
+/// What one address key holds at once.
+#[derive(Debug, Default)]
+struct Holding {
+    channels: usize,
+    sockets: usize,
+    handshakes: usize,
+}
+
+impl Holding {
+    fn count(&self, kind: Kind) -> usize {
+        match kind {
+            Kind::Channels => self.channels,
+            Kind::Sockets => self.sockets,
+            Kind::Handshakes => self.handshakes,
+        }
+    }
+
+    fn of(&mut self, kind: Kind) -> &mut usize {
+        match kind {
+            Kind::Channels => &mut self.channels,
+            Kind::Sockets => &mut self.sockets,
+            Kind::Handshakes => &mut self.handshakes,
+        }
+    }
+}
+
+impl State {
+    /// Whether `client` may hold one more of `kind` under every cap, counting what `freed`
+    /// lets go of at the same moment as gone.
+    fn has_room(
+        &self,
+        limits: &Limits,
+        client: &Client,
+        kind: Kind,
+        freed: Option<&Client>,
+    ) -> bool {
+        client.caps(limits, kind).all(|(key, cap)| {
+            let held = self
+                .holding
+                .get(key)
+                .map_or(0, |holding| holding.count(kind));
+            let freed = freed.is_some_and(|freed| freed.keys().any(|freed| freed == key));
+            held.saturating_sub(usize::from(freed)) < cap
+        })
+    }
+
+    /// Counts one more of `kind` for `client`.
+    fn hold(&mut self, client: &Client, kind: Kind) {
+        for key in client.keys() {
+            *self.holding.entry(key.to_owned()).or_default().of(kind) += 1;
+        }
+    }
+
+    /// Counts one fewer of `kind` for `client`, forgetting a key that then holds nothing.
+    fn release(&mut self, client: &Client, kind: Kind) {
+        for key in client.keys() {
+            if let Some(holding) = self.holding.get_mut(key) {
+                let count = holding.of(kind);
+                *count = count.saturating_sub(1);
+                if holding.channels == 0 && holding.sockets == 0 && holding.handshakes == 0 {
+                    self.holding.remove(key);
+                }
+            }
+        }
+    }
+}
+
 /// One hub's registration of a channel.
 struct Registration {
     /// Tells this registration from an earlier or later one of the same channel.
     number: u64,
+    /// The address it came from, which holds the channel while it lasts.
+    client: Client,
     /// The connection ids its control connection is to announce.
     connects: mpsc::Sender<String>,
     /// Its phone sockets, waiting and spliced, by connection id.
@@ -289,7 +412,10 @@ struct Registration {
 /// A phone socket of a registration.
 struct Phone {
     /// Where its hub data connection goes; taken by the first data connection that names it.
+    /// While it is here the phone is waiting.
     hub: Option<oneshot::Sender<Upgraded>>,
+    /// The key of the address it came from.
+    address: String,
 }
 
 /// A hub data connection on its way to its phone, with the place it holds.
@@ -348,6 +474,7 @@ impl Shared {
             channels: HashMap::new(),
             connects: Addresses::new(config.limits.connects_per_minute),
             registrations: Addresses::new(config.limits.registrations_per_minute),
+            holding: HashMap::new(),
             last_registration: 0,
             counts: Counts::default(),
         };
@@ -415,13 +542,24 @@ impl Shared {
         admitted
     }
 
-    /// Makes `channel` this hub's, replacing any registration it had: the guard that ends it,
-    /// and where the connection ids to announce come from. `None` at the channel ceiling.
-    fn register(self: &Arc<Self>, channel: &str) -> Option<(Held, mpsc::Receiver<String>)> {
+    /// Makes `channel` the hub's at `client`, replacing any registration it had: the guard
+    /// that ends it, and where the connection ids to announce come from. `None` at the channel
+    /// ceiling, or when `client` holds all the channels it may.
+    fn register(
+        self: &Arc<Self>,
+        channel: &str,
+        client: &Client,
+    ) -> Option<(Held, mpsc::Receiver<String>)> {
         let (connects, ids) = mpsc::channel(self.limits.phones_per_channel.max(1));
         let (ended, _) = watch::channel(());
         let mut state = self.state();
-        if !state.channels.contains_key(channel) && state.channels.len() >= self.limits.channels {
+        let replacing = state
+            .channels
+            .get(channel)
+            .map(|registration| registration.client.clone());
+        if (replacing.is_none() && state.channels.len() >= self.limits.channels)
+            || !state.has_room(&self.limits, client, Kind::Channels, replacing.as_ref())
+        {
             state.counts.limited += 1;
             return None;
         }
@@ -429,13 +567,16 @@ impl Shared {
         let number = state.last_registration;
         let registration = Registration {
             number,
+            client: client.clone(),
             connects,
             phones: HashMap::new(),
             ended,
         };
         let replaced = state.channels.insert(channel.to_owned(), registration);
+        state.hold(client, Kind::Channels);
         state.counts.registered += 1;
-        if replaced.is_some() {
+        if let Some(replaced) = &replaced {
+            state.release(&replaced.client, Kind::Channels);
             state.counts.replaced += 1;
         }
         drop(state);
@@ -449,10 +590,10 @@ impl Shared {
         Some((held, ids))
     }
 
-    /// Takes a place for a phone on `channel` and asks its hub to connect: the place, where
-    /// the hub data connection will come, and a receiver that ends with the registration. The
-    /// close code to refuse the phone with otherwise.
-    fn join(self: &Arc<Self>, channel: &str) -> Result<Joined, u16> {
+    /// Takes a place for a phone at `client` on `channel` and asks its hub to connect: the
+    /// place, where the hub data connection will come, and a receiver that ends with the
+    /// registration. The close code to refuse the phone with otherwise.
+    fn join(self: &Arc<Self>, channel: &str, client: &Client) -> Result<Joined, u16> {
         let mut id = [0; 16];
         let random = getrandom::fill(&mut id);
         let mut state = self.state();
@@ -463,7 +604,14 @@ impl Shared {
             counts.no_hub += 1;
             return Err(NO_HUB);
         };
-        if registration.phones.len() >= self.limits.phones_per_channel {
+        let waiting = registration
+            .phones
+            .values()
+            .filter(|phone| phone.hub.is_some() && phone.address == client.key)
+            .count();
+        if registration.phones.len() >= self.limits.phones_per_channel
+            || waiting >= self.limits.waiting_phones_per_address
+        {
             counts.limited += 1;
             return Err(LIMIT);
         }
@@ -478,9 +626,11 @@ impl Shared {
             return Err(LIMIT);
         }
         let (hub, arrived) = oneshot::channel();
-        registration
-            .phones
-            .insert(id.clone(), Phone { hub: Some(hub) });
+        let phone = Phone {
+            hub: Some(hub),
+            address: client.key.clone(),
+        };
+        registration.phones.insert(id.clone(), phone);
         counts.phones += 1;
         Ok(Joined {
             place: Place {
@@ -523,6 +673,9 @@ impl Drop for Held {
         } else {
             None
         };
+        if let Some(ended) = &ended {
+            state.release(&ended.client, Kind::Channels);
+        }
         drop(state);
         drop(ended);
     }
@@ -558,48 +711,91 @@ struct Joined {
     ended: watch::Receiver<()>,
 }
 
-/// One open WebSocket, counted against [`Limits::sockets`] until dropped.
-struct Seat(Arc<Shared>);
+/// One open WebSocket, counted against [`Limits::sockets`] and its address's caps until
+/// dropped.
+struct Seat {
+    shared: Arc<Shared>,
+    client: Client,
+}
+
+/// Why a socket was refused a seat.
+enum Unseated {
+    /// The relay is at its socket ceiling.
+    Full,
+    /// The client's address holds all the sockets it may.
+    Crowded,
+}
 
 impl Seat {
-    fn take(shared: &Arc<Shared>) -> Option<Self> {
+    fn take(shared: &Arc<Shared>, client: &Client) -> Result<Self, Unseated> {
         let mut state = shared.state();
         if state.sockets >= shared.limits.sockets {
             state.counts.full += 1;
-            return None;
+            return Err(Unseated::Full);
+        }
+        if !state.has_room(&shared.limits, client, Kind::Sockets, None) {
+            state.counts.limited += 1;
+            return Err(Unseated::Crowded);
         }
         state.sockets += 1;
-        Some(Self(Arc::clone(shared)))
+        state.hold(client, Kind::Sockets);
+        Ok(Self {
+            shared: Arc::clone(shared),
+            client: client.clone(),
+        })
     }
 }
 
 impl Drop for Seat {
     fn drop(&mut self) {
-        let mut state = self.0.state();
+        let mut state = self.shared.state();
         state.sockets = state.sockets.saturating_sub(1);
+        state.release(&self.client, Kind::Sockets);
     }
 }
 
-/// A connection still sending its HTTP request, counted against [`Limits::handshakes`] until
-/// dropped.
-struct Handshake(Arc<Shared>);
+/// A connection still sending its HTTP request, counted against [`Limits::handshakes`], and,
+/// when no client-address header is set, against its peer's caps
+/// ([`Limits::handshakes_per_address`], [`Limits::handshakes_per_ipv6_48`]), until dropped.
+struct Handshake {
+    shared: Arc<Shared>,
+    peer: Option<Client>,
+}
 
 impl Handshake {
-    fn take(shared: &Arc<Shared>) -> Option<Self> {
+    fn take(shared: &Arc<Shared>, peer: SocketAddr) -> Option<Self> {
+        // Behind a proxy every peer is the proxy, and the client's address is not read yet.
+        let peer = shared
+            .address_header
+            .is_none()
+            .then(|| Client::of(peer.ip()));
         let mut state = shared.state();
         if state.handshakes >= shared.limits.handshakes {
             state.counts.crowded += 1;
             return None;
         }
+        if let Some(peer) = &peer {
+            if !state.has_room(&shared.limits, peer, Kind::Handshakes, None) {
+                state.counts.limited += 1;
+                return None;
+            }
+            state.hold(peer, Kind::Handshakes);
+        }
         state.handshakes += 1;
-        Some(Self(Arc::clone(shared)))
+        Some(Self {
+            shared: Arc::clone(shared),
+            peer,
+        })
     }
 }
 
 impl Drop for Handshake {
     fn drop(&mut self) {
-        let mut state = self.0.state();
+        let mut state = self.shared.state();
         state.handshakes = state.handshakes.saturating_sub(1);
+        if let Some(peer) = &self.peer {
+            state.release(peer, Kind::Handshakes);
+        }
     }
 }
 
@@ -649,7 +845,7 @@ enum Decision {
     Upgrade {
         route: Route,
         key: String,
-        address: String,
+        address: Client,
     },
 }
 
@@ -697,8 +893,12 @@ async fn connection(
             address,
         } => (route, key, address),
     };
-    let Some(seat) = Seat::take(&shared) else {
-        return respond(stream, 503, false).await;
+    let seat = match Seat::take(&shared, &address) {
+        Ok(seat) => seat,
+        Err(Unseated::Full) => return respond(stream, 503, false).await,
+        // Refused before the upgrade, as at the ceiling: a socket that holds no seat is never
+        // upgraded, so no close waits on it.
+        Err(Unseated::Crowded) => return respond(stream, 429, false).await,
     };
     let upgrading = match route {
         Route::Hub(channel) => Upgrading::Hub(channel),
@@ -708,7 +908,11 @@ async fn connection(
             None => return respond(stream, 404, false).await,
         },
     };
-    let Some(socket) = upgrade(stream, &key, &shared.limits).await else {
+    let config = match upgrading {
+        Upgrading::Hub(_) => control_config(),
+        Upgrading::Phone(_) | Upgrading::Data(_) => socket_config(&shared.limits),
+    };
+    let Some(socket) = upgrade(stream, &key, config).await else {
         return;
     };
     match upgrading {
@@ -858,27 +1062,32 @@ fn host_of(authority: &str) -> &str {
 }
 
 /// The address the per-address limits count this request under: the last address in the last
-/// `address_header` when that is set and present, else the socket's peer.
+/// `address_header` line when that is set, present and an address (an IP address, or one with a
+/// port), else the socket's peer. The last line is the last whatever its bytes: one that is not
+/// text counts as the peer, never as an earlier line the client wrote. A value that is no address
+/// never becomes a key of its own, so a client cannot pick the allowance it is counted under.
 fn client_address(
     headers: &[httparse::Header<'_>],
     peer: SocketAddr,
     address_header: Option<&str>,
-) -> String {
+) -> Client {
     let named = address_header
-        .and_then(|name| values(headers, name).next_back())
+        .and_then(|name| {
+            headers
+                .iter()
+                .rev()
+                .find(|header| header.name.eq_ignore_ascii_case(name))
+        })
+        .and_then(|header| std::str::from_utf8(header.value).ok())
         .and_then(|value| value.rsplit(',').next())
         .map(str::trim)
-        .filter(|address| !address.is_empty());
-    let Some(named) = named else {
-        return address_key(peer.ip());
-    };
-    match named.parse::<IpAddr>() {
-        Ok(ip) => address_key(ip),
-        Err(_) => match named.parse::<SocketAddr>() {
-            Ok(socket) => address_key(socket.ip()),
-            Err(_) => named.chars().take(MAX_ADDRESS).collect(),
-        },
-    }
+        .and_then(|address| {
+            address
+                .parse::<IpAddr>()
+                .or_else(|_| address.parse::<SocketAddr>().map(|socket| socket.ip()))
+                .ok()
+        });
+    Client::of(named.unwrap_or_else(|| peer.ip()))
 }
 
 /// The rate-limit key of `ip`: an IPv4 address as it is, and an IPv6 one by its /64, which is
@@ -905,6 +1114,7 @@ async fn respond(mut stream: TcpStream, status: u16, head_only: bool) {
         404 => ("Not Found", "not found"),
         405 => ("Method Not Allowed", "method not allowed"),
         426 => ("Upgrade Required", "a WebSocket upgrade is required"),
+        429 => ("Too Many Requests", "too many connections from one address"),
         _ => ("Service Unavailable", "too many connections"),
     };
     let upgrade = if status == 426 {
@@ -926,7 +1136,7 @@ async fn respond(mut stream: TcpStream, status: u16, head_only: bool) {
 }
 
 /// Accepts the WebSocket upgrade whose key is `key`.
-async fn upgrade(mut stream: TcpStream, key: &str, limits: &Limits) -> Option<Socket> {
+async fn upgrade(mut stream: TcpStream, key: &str, config: WebSocketConfig) -> Option<Socket> {
     let response = format!(
         "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
          Sec-WebSocket-Accept: {}\r\n\r\n",
@@ -936,7 +1146,6 @@ async fn upgrade(mut stream: TcpStream, key: &str, limits: &Limits) -> Option<So
         .await
         .ok()?
         .ok()?;
-    let config = socket_config(limits);
     Some(WebSocketStream::from_raw_socket(stream, Role::Server, Some(config)).await)
 }
 
@@ -948,6 +1157,15 @@ fn socket_config(limits: &Limits) -> WebSocketConfig {
         .read_buffer_size(READ_BUFFER)
         .max_message_size(Some(limits.message_bytes))
         .max_frame_size(Some(limits.message_bytes))
+}
+
+/// How a hub's control connection is set up: as [`socket_config`], with messages and frames
+/// capped at [`CONTROL_BYTES`], so a longer one is refused from its frame head, before it is read.
+fn control_config() -> WebSocketConfig {
+    WebSocketConfig::default()
+        .read_buffer_size(READ_BUFFER)
+        .max_message_size(Some(CONTROL_BYTES))
+        .max_frame_size(Some(CONTROL_BYTES))
 }
 
 /// A close frame with `code` and `reason`.
@@ -1066,9 +1284,9 @@ enum ControlEnd {
 
 /// A hub's control connection to `channel` from `address`: the challenge, the registration,
 /// then the `connect`s for its phones until it ends.
-async fn control(shared: &Arc<Shared>, mut socket: Socket, channel: &str, address: &str) {
+async fn control(shared: &Arc<Shared>, mut socket: Socket, channel: &str, address: &Client) {
     let limits = &shared.limits;
-    if !shared.admit(address, true) {
+    if !shared.admit(&address.key, true) {
         return close(socket, LIMIT, "too many registrations").await;
     }
     let mut challenge = [0; 32];
@@ -1109,7 +1327,7 @@ async fn control(shared: &Arc<Shared>, mut socket: Socket, channel: &str, addres
         shared.count(|counts| &mut counts.bad_registrations);
         return close(socket, BAD_REGISTRATION, "bad registration").await;
     }
-    let Some((held, ids)) = shared.register(channel) else {
+    let Some((held, ids)) = shared.register(channel, address) else {
         return close(socket, LIMIT, "too many channels").await;
     };
     let registered = json!({"registered": true}).to_string();
@@ -1189,15 +1407,15 @@ async fn announce(
 /// A phone socket on `channel` from `address`: a place in the registration, a `connect` to the
 /// hub, and, once the hub's data connection arrives, the splice. The phone is not read before
 /// then, so nothing it sends is taken in for a hub that is not there yet.
-async fn phone(shared: &Arc<Shared>, socket: Socket, channel: &str, address: &str) {
-    if !shared.admit(address, false) {
+async fn phone(shared: &Arc<Shared>, socket: Socket, channel: &str, address: &Client) {
+    if !shared.admit(&address.key, false) {
         return close(socket, LIMIT, "too many connections").await;
     }
     let Joined {
         place,
         arrived,
         ended,
-    } = match shared.join(channel) {
+    } = match shared.join(channel, address) {
         Ok(joined) => joined,
         Err(NO_HUB) => return close(socket, NO_HUB, "no hub").await,
         Err(RELAY_ERROR) => {
@@ -1362,11 +1580,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn handshakes_count_by_the_64_and_by_the_48() {
+        let shared = Arc::new(Shared::new(Config {
+            limits: Limits {
+                handshakes_per_address: 2,
+                handshakes_per_ipv6_48: 3,
+                ..Limits::default()
+            },
+            ..Config::default()
+        }));
+        let take = |address: &str| {
+            let peer = SocketAddr::new(address.parse().expect("an address"), 4433);
+            Handshake::take(&shared, peer)
+        };
+        let mut held = vec![take("2001:db8:1:1::1"), take("2001:db8:1:1:ffff::2")];
+        // A third from the same /64.
+        assert!(take("2001:db8:1:1::3").is_none());
+        // Another /64 of the same /48 takes its third place, and a fourth /64 finds none.
+        held.push(take("2001:db8:1:2::1"));
+        assert!(take("2001:db8:1:3::1").is_none());
+        // Another /48, and IPv4, which has no /48.
+        held.push(take("2001:db8:2:1::1"));
+        held.extend((0..2).map(|_| take("198.51.100.1")));
+        assert!(held.iter().all(Option::is_some));
+        assert!(take("198.51.100.1").is_none());
+        drop(held);
+        let state = shared.state();
+        assert_eq!(state.handshakes, 0);
+        assert!(state.holding.is_empty(), "{:?}", state.holding.keys());
+    }
+
+    #[test]
     fn every_socket_keeps_an_8_kib_read_buffer_and_the_caps() {
         let limits = Limits::default();
         let config = socket_config(&limits);
         assert_eq!(config.read_buffer_size, 8 * 1024);
         assert_eq!(config.max_message_size, Some(limits.message_bytes));
         assert_eq!(config.max_frame_size, Some(limits.message_bytes));
+        let control = control_config();
+        assert_eq!(control.read_buffer_size, 8 * 1024);
+        assert_eq!(control.max_message_size, Some(1024));
+        assert_eq!(control.max_frame_size, Some(1024));
     }
 }

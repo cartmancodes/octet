@@ -1,0 +1,7 @@
+# The build context of the relay's image (Dockerfile.relay): only what it copies, the workspace
+# manifests and the crates' sources. Nothing else (target/, apps/, .superpowers/, local files) is
+# sent to the builder.
+*
+!Cargo.toml
+!Cargo.lock
+!crates/
