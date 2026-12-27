@@ -1751,3 +1751,88 @@ async fn a_control_message_over_1_kib_is_refused_from_its_head_before_it_is_read
     announce_frame(&mut control, 0x2, 2_000).await;
     assert_eq!(closed_with(&mut control).await, Some(1009));
 }
+
+#[tokio::test]
+async fn a_signed_answer_replayed_on_a_new_connection_closes_4401() {
+    let relay = start(roomy()).await;
+    let key = new_key();
+    let path = hub_path(&channel_of(&key));
+    let mut first = open(relay.addr, &path).await;
+    let challenge = challenge_of(&mut first).await;
+    let signed_answer = answer(&key, &key, &signed(&challenge));
+    first.send(signed_answer.clone()).await.unwrap();
+    assert_eq!(next_json(&mut first).await, json!({"registered": true}));
+    // The same answer on another connection, while the first is held and after it has gone.
+    let mut replayed = open(relay.addr, &path).await;
+    challenge_of(&mut replayed).await;
+    replayed.send(signed_answer.clone()).await.unwrap();
+    assert_eq!(closed_with(&mut replayed).await, Some(4401));
+    first.close(None).await.unwrap();
+    closed_with(&mut first).await;
+    let mut replayed = open(relay.addr, &path).await;
+    challenge_of(&mut replayed).await;
+    replayed.send(signed_answer).await.unwrap();
+    assert_eq!(closed_with(&mut replayed).await, Some(4401));
+}
+
+#[tokio::test]
+async fn the_http_answers_head_405_426_and_400() {
+    let relay = start(roomy()).await;
+    let channel = channel_of(&new_key());
+    let answer_to = async |request: String| http(relay.addr, &request).await;
+    // HEAD /healthz: 200 with no body.
+    let response = answer_to("HEAD /healthz HTTP/1.1\r\nHost: relay\r\n\r\n".to_owned()).await;
+    assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
+    assert!(response.ends_with("\r\n\r\n"), "{response}");
+    // Another method: 405.
+    for request in [
+        "POST /healthz HTTP/1.1\r\nHost: relay\r\nContent-Length: 0\r\n\r\n".to_owned(),
+        format!("POST /v1/phone/{channel} HTTP/1.1\r\nHost: relay\r\nContent-Length: 0\r\n\r\n"),
+        format!("DELETE /v1/hub/{channel} HTTP/1.1\r\nHost: relay\r\n\r\n"),
+    ] {
+        let response = answer_to(request.clone()).await;
+        assert!(
+            response.starts_with("HTTP/1.1 405 "),
+            "{request}: {response}"
+        );
+    }
+    // A WebSocket path without a whole upgrade: 426.
+    let upgrade = "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: \
+                   dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n";
+    for missing in [
+        "Upgrade: websocket\r\n",
+        "Connection: Upgrade\r\n",
+        "Sec-WebSocket-Version: 13\r\n",
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n",
+    ] {
+        let headers = upgrade.replace(missing, "");
+        let request = format!("GET /v1/phone/{channel} HTTP/1.1\r\nHost: relay\r\n{headers}\r\n");
+        let response = answer_to(request).await;
+        assert!(
+            response.starts_with("HTTP/1.1 426 "),
+            "{missing}: {response}"
+        );
+    }
+    // A head over 8 KiB, bytes after the head, a head that is not HTTP, and 65 headers: 400.
+    // The long head is 8,193 bytes with no end, all of which the relay reads before it answers
+    // (bytes left unread would reset the connection under the answer).
+    let mut long = "GET /healthz HTTP/1.1\r\nHost: relay\r\nX-Pad: ".to_owned();
+    long.push_str(&"x".repeat(8 * 1024 + 1 - long.len()));
+    let many = (0..65).fold(String::new(), |mut many, n| {
+        let _ = write!(many, "X-{n}: y\r\n");
+        many
+    });
+    for request in [
+        long,
+        format!("GET /v1/phone/{channel} HTTP/1.1\r\nHost: relay\r\n{upgrade}\r\nearly"),
+        "NOT HTTP AT ALL\r\n\r\n".to_owned(),
+        format!("GET /healthz HTTP/1.1\r\n{many}\r\n"),
+    ] {
+        let response = answer_to(request.clone()).await;
+        assert!(
+            response.starts_with("HTTP/1.1 400 "),
+            "{}: {response}",
+            &request[..40]
+        );
+    }
+}
