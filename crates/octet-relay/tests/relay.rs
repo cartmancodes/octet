@@ -318,8 +318,10 @@ async fn a_key_that_does_not_hash_to_the_channel_closes_4401() {
 #[tokio::test]
 async fn a_challenge_left_unanswered_closes_4408() {
     let relay = start(roomy()).await;
-    let mut control = open(relay.addr, &hub_path(&channel_of(&new_key()))).await;
+    // The clock starts before the connection opens: the relay takes its deadline as it sends the
+    // challenge, which can come before this task sees the upgrade.
     let started = Instant::now();
+    let mut control = open(relay.addr, &hub_path(&channel_of(&new_key()))).await;
     challenge_of(&mut control).await;
     pause();
     assert_eq!(closed_with(&mut control).await, Some(4408));
