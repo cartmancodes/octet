@@ -411,8 +411,9 @@ to be permanent.
   per address) and a cap of 2 places per address that still wait for the hub's data connection
   (places already spliced do not count), so it takes 4 addresses (IPv4 addresses or IPv6 /64s)
   at the least, and 8 once the hub stops splicing; one IPv6 subscriber with a /56 (256 /64s) has
-  enough alone. That raises the number of addresses needed and does not end the problem; the lasting fix, a per-device ticket the hub issues and checks before the
-  relay gives a phone a place, is a protocol change left for the owner.
+  enough alone. That raises the number of addresses needed and does not end the problem; the lasting
+  fix, a per-device ticket the hub issues and checks before the relay gives a phone a place, is a
+  protocol change left for the owner.
 - **A photographed pairing code** is single-use, expires in 10 minutes, and still needs the
   confirmation at the Mac. Whoever uses it first is the one held: the Mac shows a code, and the
   owner's own phone shows a refusal and no code, so the owner answers no. A guess at the code is

@@ -4,6 +4,7 @@
 //! a running relay end to end, and exits 0, or prints why it failed and exits 1.
 #![forbid(unsafe_code)]
 use octet_relay::{Config, probe, serve};
+use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use std::{
     env::{self, VarError},
     net::{IpAddr, Ipv4Addr},
@@ -73,6 +74,10 @@ async fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    match raise_open_files() {
+        Some(files) => eprintln!("octet-relay: open files {files}"),
+        None => eprintln!("octet-relay: open files unlimited"),
+    }
     let config = Config {
         client_address_header,
         ..Config::default()
@@ -98,6 +103,25 @@ fn listen_host(value: Result<String, VarError>) -> Result<IpAddr, String> {
         "" => Ok(DEFAULT_HOST),
         host => host.parse().map_err(|_| host.to_owned()),
     }
+}
+
+/// Raises the soft open-file limit to the hard one, so the relay's ceilings bound its connections
+/// rather than the platform's soft default (often 1,024): the soft limit in force after, `None`
+/// when it is unlimited. A raise the system refuses is logged and leaves it as it was.
+fn raise_open_files() -> Option<u64> {
+    let limit = getrlimit(Resource::Nofile);
+    if limit.current == limit.maximum {
+        return limit.current;
+    }
+    let raised = Rlimit {
+        current: limit.maximum,
+        maximum: limit.maximum,
+    };
+    // Read back: macOS takes an unlimited soft limit and clamps it to its own ceiling.
+    if let Err(error) = setrlimit(Resource::Nofile, raised) {
+        eprintln!("octet-relay: could not raise the open-file limit: {error}");
+    }
+    getrlimit(Resource::Nofile).current
 }
 
 /// Resolves at `SIGTERM` (how a platform stops a container) or Ctrl-C.
@@ -136,5 +160,20 @@ mod tests {
             assert_eq!(listen_host(Ok(wrong.to_owned())), Err(wrong.to_owned()));
         }
         assert!(listen_host(Err(VarError::NotUnicode(OsString::from("x")))).is_err());
+    }
+
+    #[test]
+    fn the_open_file_limit_is_raised_and_never_lowered() {
+        let before = getrlimit(Resource::Nofile);
+        let after = raise_open_files();
+        assert_eq!(getrlimit(Resource::Nofile).current, after);
+        let at_least = |limit: Option<u64>, than: Option<u64>| match (limit, than) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(limit), Some(than)) => limit >= than,
+        };
+        assert!(at_least(after, before.current), "{after:?} < {before:?}");
+        // Raised to the hard limit, unless that is unlimited (which macOS clamps).
+        assert!(after == before.maximum || before.maximum.is_none());
     }
 }

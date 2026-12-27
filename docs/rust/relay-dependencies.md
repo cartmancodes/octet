@@ -20,6 +20,12 @@ exact build (CI builds with `--locked`). All default features are off.
 | `tokio-tungstenite` | 0.30.0 (unchanged) | `connect`, `rustls-tls-webpki-roots` | The outbound `wss://` client. `connect` moves out of dev-dependencies into the normal ones (it brings `stream` and `tokio/net`; `handshake` comes with it, so the old `handshake` entry is gone). `rustls-tls-webpki-roots` turns on `tokio-rustls`, `rustls` and `webpki-roots`. The version did not change. The dev-dependency entry is removed because the normal one now covers it. |
 | `rustls` | 0.23.46 | `ring`, `std`, `tls12` | Not called yet. `tokio-tungstenite` takes `rustls` with default features off, so no crypto provider is compiled in; this entry names one (see below). `std` is needed by `tokio-rustls`; `tls12` lets a self-hosted relay behind an older proxy work and adds no crates. Off: `aws_lc_rs`, `logging`, `prefer-post-quantum`, `brotli`, `zlib`, `fips`. |
 
+The relay itself (`crates/octet-relay/Cargo.toml`) has one more direct dependency, `rustix` 1.1.5
+(locked 1.1.6), with default features off and `std` and `process` on. It is the copy `octet-hub`
+already uses, so it adds no package to `Cargo.lock`. The relay calls its safe `getrlimit` and
+`setrlimit` at start-up to raise the soft open-file limit to the hard one, which keeps the crate's
+`#![forbid(unsafe_code)]`.
+
 ## Crypto provider: `ring`, not `aws-lc-rs`
 
 rustls needs one provider for its primitives. `aws-lc-rs` is the rustls default but its build

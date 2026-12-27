@@ -906,6 +906,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "httparse",
+ "rustix",
  "rustls",
  "serde_json",
  "sha2",
