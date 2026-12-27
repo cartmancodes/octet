@@ -788,6 +788,10 @@ impl AgyFixture {
                 emit(&acp_text(&sid, scenario::AGY_REPLY));
                 end_turn(&id);
             }
+            scenario::AGY_QUOTA => {
+                emit(&acp_text(&sid, scenario::AGY_QUOTA_REPLY));
+                emit(&acp_result(&id, &json!({"stopReason":"end_turn"})));
+            }
             scenario::PARAMS => {
                 emit(&acp_text(&sid, &self.params(before)));
                 end_turn(&id);

@@ -6,7 +6,12 @@ use octet_testkit::scenario;
 use serde_json::{Value, json};
 use std::{
     io::{self, BufRead},
-    process, thread,
+    process,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
     time::Duration,
 };
 
@@ -26,6 +31,12 @@ struct CodexFixture {
     thread_params: Value,
     /// The thread was opened with `thread/resume`, which fleet turns log.
     resumed: bool,
+    /// The effort the thread runs at: a turn's `effort` or a settings
+    /// update's, kept for the turns and compactions after it.
+    effort: Value,
+    /// A settings update is not answered yet: a compaction sent before its
+    /// reply is refused, so a test sees the order Octet sends them in.
+    settings_pending: Arc<AtomicBool>,
 }
 
 pub(crate) fn run() {
@@ -48,6 +59,7 @@ pub(crate) fn run() {
             }
             Some("thread/start" | "thread/resume" | "thread/fork") => codex.open_thread(&v),
             Some("thread/compact/start") => codex.compact(&v),
+            Some("thread/settings/update") => codex.update_settings(&v),
             Some("turn/start") => codex.start_turn(&v),
             Some("turn/steer") => codex.steer(&v),
             Some("turn/interrupt") => codex.interrupt(&v),
@@ -76,15 +88,20 @@ fn workspace_has(cwd: &Value, name: &str) -> bool {
         .is_some_and(|cwd| std::path::Path::new(cwd).join(name).exists())
 }
 
-/// Two catalog pages: `picker-fixture` (default effort `medium`), then `picker-other`.
+/// Two catalog pages: `picker-fixture` (default effort `medium`), then `picker-other`, and
+/// on the second the hidden `CODEX_HIDDEN_MODEL` when hidden models are asked for.
 fn model_list(v: &Value) {
     if v["params"]["cursor"].as_str() == Some("page-two") {
-        emit(
-            &json!({"id":v["id"],"result":{"data":[{"id":"picker-other","model":"other-full-id","displayName":"Other Model","description":"Second page"}],"nextCursor":null}}),
-        );
+        let mut data = vec![
+            json!({"id":"picker-other","model":"other-full-id","displayName":"Other Model","description":"Second page","hidden":false}),
+        ];
+        if v["params"]["includeHidden"] == true {
+            data.push(json!({"id":scenario::CODEX_HIDDEN_MODEL,"model":scenario::CODEX_HIDDEN_MODEL,"displayName":"Hidden Model","description":"Not in the picker","hidden":true,"defaultReasoningEffort":"low"}));
+        }
+        emit(&json!({"id":v["id"],"result":{"data":data,"nextCursor":null}}));
     } else {
         emit(
-            &json!({"id":v["id"],"result":{"data":[{"id":"picker-fixture","model":"fixture","displayName":"Fixture Model","description":"Runtime metadata","defaultReasoningEffort":"medium"}],"nextCursor":"page-two"}}),
+            &json!({"id":v["id"],"result":{"data":[{"id":"picker-fixture","model":"fixture","displayName":"Fixture Model","description":"Runtime metadata","defaultReasoningEffort":"medium","hidden":false}],"nextCursor":"page-two"}}),
         );
     }
 }
@@ -128,6 +145,7 @@ impl CodexFixture {
         };
         // A new thread takes the configured effort, and Codex reports it.
         let effort = configured_effort(&p["cwd"]);
+        self.effort = effort.clone();
         // Codex opens a thread on a model it cannot use, and names it.
         // With no model asked for, a `config-model` file in the workspace is
         // the model Codex's config names.
@@ -150,8 +168,52 @@ impl CodexFixture {
         self.active = format!("turn-{}", self.turn);
     }
 
-    /// Codex runs compaction as a turn on the thread.
+    /// Sets the effort for the thread's next turns, as Codex does.
+    /// The reply comes after a pause, from another thread, so a request sent
+    /// before it can be seen. With a `settings-hold` file in the workspace it
+    /// waits instead until a `settings-go` file is there too.
+    fn update_settings(&mut self, v: &Value) {
+        if self.thread_params["model"] == scenario::REFUSE_SETTINGS {
+            emit(&json!({"id":v["id"],"error":{"code":-32601,"message":"method not found"}}));
+            return;
+        }
+        if let Some(effort) = v["params"].get("effort") {
+            self.effort = effort.clone();
+        }
+        self.settings_pending.store(true, Ordering::SeqCst);
+        let pending = Arc::clone(&self.settings_pending);
+        let id = v["id"].clone();
+        let cwd = self.thread_params["cwd"].clone();
+        let hold = workspace_has(&cwd, "settings-hold");
+        thread::spawn(move || {
+            if hold {
+                for _ in 0..1000 {
+                    if workspace_has(&cwd, "settings-go") {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
+            } else {
+                thread::sleep(Duration::from_millis(300));
+            }
+            pending.store(false, Ordering::SeqCst);
+            emit(&json!({"id":id,"result":{}}));
+        });
+    }
+
+    /// Whether the thread runs at the effort the model refuses.
+    fn refused_effort(&self) -> bool {
+        self.effort == scenario::CODEX_REFUSED_EFFORT
+    }
+
+    /// Codex runs compaction as a turn on the thread, at its effort.
     fn compact(&mut self, v: &Value) {
+        if self.settings_pending.load(Ordering::SeqCst) {
+            emit(
+                &json!({"id":v["id"],"error":{"code":-32600,"message":"compaction sent before the settings reply"}}),
+            );
+            return;
+        }
         if self.thread_params["model"] == scenario::REFUSE_COMPACT {
             emit(&json!({"id":v["id"],"error":{"code":-32600,"message":"compaction refused"}}));
             return;
@@ -162,6 +224,10 @@ impl CodexFixture {
         emit(
             &json!({"method":"turn/started","params":{"threadId":"fixture-thread","turn":{"id":active}}}),
         );
+        if self.refused_effort() {
+            refuse_effort(active, "Error running remote compact task: ");
+            return;
+        }
         emit(
             &json!({"method":"item/completed","params":{"threadId":"fixture-thread","turnId":active,"item":{"id":"compact","type":"contextCompaction"}}}),
         );
@@ -170,6 +236,9 @@ impl CodexFixture {
 
     fn start_turn(&mut self, v: &Value) {
         self.next_turn();
+        if let Some(effort) = v["params"].get("effort") {
+            self.effort = effort.clone();
+        }
         let text = v
             .pointer("/params/input/0/text")
             .and_then(Value::as_str)
@@ -190,6 +259,10 @@ impl CodexFixture {
         );
         if self.thread_params["model"] == scenario::CODEX_UNSUPPORTED_MODEL {
             refuse_model(&self.active, scenario::CODEX_UNSUPPORTED_MODEL);
+            return;
+        }
+        if self.refused_effort() {
+            refuse_effort(&self.active, "");
             return;
         }
         if !self.fleet_turn(text) {
@@ -391,6 +464,17 @@ fn big_output(lines: bool) -> String {
 fn refuse_model(active: &str, model: &str) {
     let message =
         format!("The '{model}' model is not supported when using Codex with a ChatGPT account.");
+    emit(
+        &json!({"method":"turn/completed","params":{"threadId":"fixture-thread","turn":{"id":active,"status":"failed","error":{"additionalDetails":null,"codexErrorInfo":"other","message":message}}}}),
+    );
+}
+
+/// A failed turn or compaction (its message after `prefix`): the model
+/// refuses the thread's effort, which Codex keeps.
+fn refuse_effort(active: &str, prefix: &str) {
+    let level = scenario::CODEX_REFUSED_EFFORT;
+    let message =
+        format!("{prefix}Unsupported value: '{level}' is not supported with the 'fixture' model.");
     emit(
         &json!({"method":"turn/completed","params":{"threadId":"fixture-thread","turn":{"id":active,"status":"failed","error":{"additionalDetails":null,"codexErrorInfo":"other","message":message}}}}),
     );

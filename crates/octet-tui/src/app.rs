@@ -688,6 +688,42 @@ impl App {
             self.models.skills(engine, workspace).to_vec()
         })
     }
+    /// For `/skills`, one line for each other provider whose skills for this
+    /// workspace are not known: still being listed, or why they could not
+    /// be, so a list that is missing is never shown as "none".
+    pub(crate) fn skill_gaps(&self) -> Vec<String> {
+        let workspace = self.workspace();
+        octet_core::Engine::ALL
+            .iter()
+            .filter(|engine| engine.is_vendor() && **engine != self.conn.engine)
+            .filter(|engine| {
+                self.models
+                    .skill_catalogs
+                    .get(**engine, workspace)
+                    .is_none()
+            })
+            .filter_map(|engine| {
+                if self.models.probing.contains(engine) {
+                    return Some(format!("{engine}: still listing its skills…"));
+                }
+                // A CLI that could not start at all (not installed) gets no
+                // line: `/model list` names it, and a Mac with one vendor
+                // would see one for each of the others.
+                let reason = match self.models.failed.get(engine) {
+                    Some(error) if error.starts_with(octet_core::CANNOT_START) => return None,
+                    Some(error) => error.lines().next().unwrap_or_default(),
+                    None if self.models.unlisted.contains(engine) => {
+                        "it listed its models but not its skills"
+                    }
+                    None => return None,
+                };
+                // The way out first: a long reason is cut at the edge.
+                Some(format!(
+                    "{engine}: skills not listed · /model refresh tries again · {reason}"
+                ))
+            })
+            .collect()
+    }
     /// Every provider's models for `/model`, ordered as `skill_entries`.
     pub(crate) fn model_entries(&self) -> Vec<(octet_core::Engine, octet_core::ModelInfo)> {
         self.by_provider(&self.conn.models, |engine| {

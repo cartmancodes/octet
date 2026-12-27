@@ -165,6 +165,15 @@ pub(crate) fn start_args(
             token(what, value)?;
         }
     }
+    // The started interface refuses a model `--model` cannot take and exits at launch, so the
+    // phone hears it here.
+    if request
+        .model
+        .as_deref()
+        .is_some_and(|model| !octet_core::model::valid_model(model))
+    {
+        return Err((Code::Invalid, "Invalid model".to_owned()));
+    }
     let mode = match &request.mode {
         Some(text) => Some(
             Mode::parse(text)
@@ -708,6 +717,20 @@ mod tests {
                 assert!(args(&r, &allowed, 0).is_err(), "{bad:?}");
             }
         }
+        // A model also follows `--model`'s own rule, so the started interface never exits at
+        // launch on a name it refuses: the phone gets the hub's refusal instead.
+        for bad in ["/bogus-id".to_owned(), "m".repeat(257)] {
+            let mut r = request(&ws);
+            r.model = Some(bad.clone());
+            assert_eq!(
+                args(&r, &allowed, 0).unwrap_err(),
+                "Invalid model",
+                "{bad:?}"
+            );
+        }
+        let mut r = request(&ws);
+        r.model = Some("opencode/deepseek-v4.1-flash-free".into());
+        assert!(args(&r, &allowed, 0).is_ok());
 
         let mut r = request(&ws);
         r.mode = Some("yolo".into());

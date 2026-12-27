@@ -84,6 +84,15 @@ octet --rpc                                              # JSON-line commands on
   `{"type":"answer","id":N,"allow":true|false}`, `{"type":"interrupt"}`,
   `{"type":"mode","mode":"auto"}`, `{"type":"effort","level":"high"}` (or
   `null` for the vendor default), `{"type":"compact"}` and `{"type":"quit"}`.
+  `{"type":"effort"}` with no `level` is a question, like `/effort` alone: a
+  `notice` names the reasoning effort in force and the levels on offer, and
+  nothing changes (only `"level":null` resets it to the vendor default).
+  Claude takes its reasoning effort at launch and `--rpc` cannot reconnect,
+  so there `effort` with a level, or with `null`, is refused with an `error`
+  line (`Claude takes reasoning effort at launch: start octet with --effort
+  LEVEL`, and for `null` `… start octet without --effort for the vendor
+  default`) and nothing is queued; the question still works. The offline demo
+  answers any `effort` with a `notice` that it has no reasoning effort.
   `compact` runs the same compaction as `/compact`, as a turn of its own
   (journaled as the prompt `/compact`); a completed one ends with the event
   `{"type":"notice","data":"Context compacted"}` before `finished`. A
@@ -308,7 +317,12 @@ Codex keeps a turn's level for the turns after it (and in the thread, for
 `--resume`), so `/effort default` sends the level Codex picks itself: the
 `model_reasoning_effort` of its config, else the model's own default. A
 resumed or forked Codex thread with no level chosen sends that level with its
-first turn too, and is ready once Octet has read it.
+first turn too, and is ready once Octet has read it. Codex keeps a level the
+model refused, too, and its compaction names none, so before `/compact` Octet
+sets the level in force on the thread (`thread/settings/update`) when the
+thread may run at another. If Codex refuses that, the compaction goes on
+anyway and a notice says so ("Codex did not set reasoning effort high for the
+compaction (…); it runs at the thread's level").
 opencode sets it in the open session: `--effort` once the session opens,
 after the model and before the first prompt (a level the model does not
 list is dropped with a notice and the session goes on), and `/effort` at
@@ -322,7 +336,8 @@ list is dropped with a notice and the session goes on), and `/effort` at once,
 refusing a level the model does not list and naming the ones it does ("This
 Antigravity model takes no thinking level" for a model with none);
 `/effort default` goes back to the level the model opened at.
-Claude takes it at launch, so a change reconnects to the same session. The
+Claude takes it at launch, so a change reconnects to the same session (in
+`--rpc` there is no reconnect: start with `--effort`). The
 level carries across `/model`, `/new` and `/reconnect`.
 `/effort` alone names the level in force and the levels on offer. On opencode
 and Antigravity that is what the vendor reported for the current model
@@ -382,7 +397,9 @@ opencode the one its tool call last named when the request names none, taken
 from the session's workspace when relative; else the session's workspace.
 opencode 1.18.25 sometimes asks before it names a command's `workdir`; that
 approval names the session's workspace although the command runs elsewhere),
-and `Allows: This request only, once`. Below
+and `Allows: This request only, once`. A Codex command approval names the
+folder Codex sends with it. Codex's file-change request names no folder, so
+its approval names the session's folder, as Claude's approvals do. Below
 that, under the heading "Full request · PgUp/PgDn", is the complete request as
 the vendor sent it, then the keys row. Headless, the denial warning names the
 action and the command's first line.
@@ -535,6 +552,17 @@ been confirmed: Octet gives that hint when opening the session fails with
 error code -32000, or with a message that mentions signing in, logging in or
 authentication.
 
+When the account's quota has run out, Antigravity answers a prompt with a
+one-line notice as its reply ("⚠ Individual quota reached. Please upgrade
+your subscription to increase your limits. Resets in …", seen with 1.5.21)
+and ends the turn as usual; nothing else on the wire marks it. Octet still
+shows the text, and fails the turn with it as the error, so `--print` exits 1
+and `--rpc` sends an `error` before `finished` `failed`. Octet can go only by
+the text, so the rule is narrow: the turn's whole reply must be one short
+paragraph (at most 300 bytes) that starts with `⚠` and says "quota reached",
+with no tool call in the turn. A reply that mentions a quota, or says more,
+is an answer.
+
 Octet starts `agy acp` with a settings folder of its own, `antigravity/review`
 (`antigravity/proceed` for `full-access`) in the journal directory. Its
 `settings.json` is built from your `~/.gemini/antigravity-cli/settings.json`,
@@ -651,6 +679,9 @@ Antigravity's slash commands, and thinking levels come from the model
 Use a model name supported by your installed vendor CLI and account. Octet
 passes the name to that CLI; it does not maintain a hard-coded catalog or guarantee
 that every name is available. Vendor errors remain visible in the conversation.
+A text that cannot be a model name is refused before any reconnect, by `/model`
+and by `--model` alike: one that is empty, over 256 bytes, has spaces or control
+characters, or starts with `/` (a mistyped command, as in `/model /bogus-id`).
 
 Model changes require an idle session. Changing models within one provider
 reconnects with the existing vendor session ID. Switching providers starts a new
@@ -714,12 +745,14 @@ streamed event or a tool's result; for Codex a completed turn): after that,
 such a refusal fails that turn alone. A
 local command such as `/context` does not confirm the model. Claude names the model it was asked for
 before it tries it, so its `model_selected` event comes once Claude has
-answered with that model, not before. When Codex's full model list (the one
-it lists for the picker) does not hold the session's model, Octet says so
+answered with that model, not before. When Codex's full model list, hidden
+models included, does not hold the session's model, Octet says so
 once at connect, naming the model and where it came from (`--model` or
 `/model`, the model Codex resumed a thread on, or Codex's own config default
 when none was given); the model is
-still used, since the list leaves out hidden models.
+still used, since Codex may take a model it does not list. Models Codex marks
+hidden (such as `gpt-5.6-terra`) count as listed but, as in Codex's own
+picker, stay out of the model picker.
 
 `/model` alone, or typing `/model ` (with the space), opens the model picker
 above the prompt box: every provider's models, the current provider's first,
@@ -951,7 +984,17 @@ bring, and runs them.
 - `/skills` lists the current provider's skills first (as its session
   reported them), then each other provider's, cached per workspace in
   `skills.json` beside `models.json` and fetched with the model lists (also
-  when a workspace has none yet, or they are a day old).
+  when a workspace has none yet, or they are a day old). A list still being
+  fetched shows the next time the picker opens; until then the picker says
+  `opencode: still listing its skills…`. A provider whose fetch failed this
+  run (it did not answer within 20 s, say) is named with the reason and
+  `/model refresh tries again`, rather than shown as having no skills; one
+  whose CLI could not be started at all (not installed) gets no line, as
+  `/model list` already names it. A provider that listed its models but not
+  its skills (opencode's and Antigravity's commands come after their session
+  opens, and a fetch waits 2 s for them) is named the same way: nothing is
+  cached for it, and it is not fetched again until `/model refresh` or the
+  next start of Octet.
 - Enter (or Tab) on a skill puts `/name ` in the prompt, and nothing runs
   until you send it; add arguments first if it takes any. Sending another
   provider's skill switches to that provider (its default model, the

@@ -20,6 +20,33 @@ async fn model_command_rejects_busy_switch_and_preserves_current_session() {
     assert_eq!(selection.model.as_deref(), Some("example"));
 }
 #[tokio::test]
+async fn model_command_refuses_a_mistyped_command_without_reconnecting() {
+    let mut app = app();
+    crate::test_support::idle(&mut app);
+    for bad in [
+        "/model /bogus-id",
+        "/model claude /bogus-id",
+        "/model codex//x",
+    ] {
+        assert!(
+            matches!(command(&mut app, bad).await, Action::Continue),
+            "{bad}"
+        );
+        assert_eq!(app.conn.engine, octet_core::Engine::CODEX, "{bad}");
+        assert_eq!(app.conn.session, "thread-1", "{bad}");
+        assert_eq!(
+            last_note(&app),
+            octet_core::SelectionError::InvalidModel.to_string(),
+            "{bad}"
+        );
+    }
+    // The provider-qualified form still switches.
+    assert!(matches!(
+        command(&mut app, "/model claude example").await,
+        Action::Exit(Exit::Model(_))
+    ));
+}
+#[tokio::test]
 async fn a_switch_to_claude_with_unreadable_settings_is_refused_naming_the_file() {
     let data = octet_testkit::TempDir::new("octet-tui-unreadable-settings");
     std::fs::create_dir_all(data.path()).unwrap();

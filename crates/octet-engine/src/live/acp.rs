@@ -168,8 +168,14 @@ pub(super) fn tool_phase(status: &Value) -> ToolPhase {
 /// Ends the running turn with the prompt's reply `v`: an error reply fails
 /// it with its message; otherwise its token count is reported, then its stop
 /// reason ends it (`end_turn` is interrupted when `cancel_sent`, since the
-/// vendor ends a cancelled prompt with it too).
-pub(super) fn end_prompt(core: &mut Core, v: &Value, cancel_sent: bool) -> Result<(), DriverError> {
+/// vendor ends a cancelled prompt with it too). A turn that would complete
+/// fails instead with `refusal`, the vendor's refusal sent as its reply.
+pub(super) fn end_prompt(
+    core: &mut Core,
+    v: &Value,
+    cancel_sent: bool,
+    refusal: Option<String>,
+) -> Result<(), DriverError> {
     if let Some(error) = v.get("error") {
         return core.finish_turn(Outcome::Failed, Some(error_text(error)));
     }
@@ -177,13 +183,14 @@ pub(super) fn end_prompt(core: &mut Core, v: &Value, cancel_sent: bool) -> Resul
     if let Some(total) = result.pointer("/usage/totalTokens").and_then(Value::as_u64) {
         core.emit(Event::Usage(format!("{total} tokens")))?;
     }
-    let outcome = match result["stopReason"].as_str().unwrap_or("unknown") {
-        "end_turn" if cancel_sent => Outcome::Interrupted,
-        "end_turn" => Outcome::Completed,
-        "cancelled" => Outcome::Interrupted,
-        other => Outcome::Other(short(other)),
+    let (outcome, reason) = match result["stopReason"].as_str().unwrap_or("unknown") {
+        "end_turn" if cancel_sent => (Outcome::Interrupted, None),
+        "end_turn" if refusal.is_some() => (Outcome::Failed, refusal),
+        "end_turn" => (Outcome::Completed, None),
+        "cancelled" => (Outcome::Interrupted, None),
+        other => (Outcome::Other(short(other)), None),
     };
-    core.finish_turn(outcome, None)
+    core.finish_turn(outcome, reason)
 }
 
 /// Whether the moment `wait` holds has come; it is cleared then.

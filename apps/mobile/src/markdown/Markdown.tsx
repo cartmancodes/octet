@@ -4,24 +4,26 @@ import { memo, useMemo, type ReactNode } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
 import { DEFAULT_SETTINGS, type TextSize } from "../persist";
-import { sizedStyles, transcriptText } from "../sizedStyles";
+import { LAST_LINE_ROOM, sizedStyles, transcriptText } from "../sizedStyles";
 import { radius, spacing, type, useTheme, type Theme } from "../theme";
 import { closedPieces, doneBlocks, streamBlocks } from "./blocks";
 import type { Block, Span } from "./parse";
 
-/** The transcript's text at `size` (`Aa`): monospace, 5 points of leading. */
+/** The transcript's text at `size` (`Aa`): monospace, 5 points of leading. Each text view holds
+ * its last line whole (`LAST_LINE_ROOM`); the spans inside one need no room of their own. */
 function makeStyles(theme: Theme, size: TextSize) {
   const body = transcriptText(size);
+  const view = { ...body, ...LAST_LINE_ROOM };
   return StyleSheet.create({
     root: { gap: spacing.sm },
-    text: { ...body, color: theme.fg },
+    text: { ...view, color: theme.fg },
     bold: { fontWeight: "700" },
     italic: { fontStyle: "italic" },
     code: { ...body, color: theme.fg, backgroundColor: theme.panel },
     url: { color: theme.muted },
-    h1: { ...type.title, color: theme.accent },
-    h2: { fontSize: 18, lineHeight: 24, fontWeight: "700", color: theme.accent },
-    h3: { ...body, fontWeight: "700", color: theme.accent },
+    h1: { ...type.title, ...LAST_LINE_ROOM, color: theme.accent },
+    h2: { fontSize: 18, lineHeight: 24, ...LAST_LINE_ROOM, fontWeight: "700", color: theme.accent },
+    h3: { ...view, fontWeight: "700", color: theme.accent },
     block: {
       backgroundColor: theme.panel,
       borderColor: theme.edge,
@@ -29,13 +31,13 @@ function makeStyles(theme: Theme, size: TextSize) {
       borderRadius: radius.sm,
       padding: spacing.sm,
     },
-    codeText: { ...body, color: theme.fg },
+    codeText: { ...view, color: theme.fg },
     item: { flexDirection: "row", gap: spacing.sm },
-    marker: { ...body, color: theme.muted, minWidth: 16 },
-    itemText: { ...body, color: theme.fg, flex: 1 },
+    marker: { ...view, color: theme.muted, minWidth: 16 },
+    itemText: { ...view, color: theme.fg, flex: 1 },
     quote: { borderLeftWidth: 3, borderLeftColor: theme.edge, paddingLeft: spacing.md },
-    quoteText: { ...body, color: theme.muted },
-    rest: { ...type.caption, color: theme.muted },
+    quoteText: { ...view, color: theme.muted },
+    rest: { ...type.caption, ...LAST_LINE_ROOM, color: theme.muted },
   });
 }
 

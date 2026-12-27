@@ -5,7 +5,7 @@ import { StyleSheet, Text, View } from "react-native";
 import { Mascot } from "../mascot/Mascot";
 import type { PoseName } from "../mascot/poses";
 import { type TextSize } from "../persist";
-import { sizedStyles, transcriptText } from "../sizedStyles";
+import { LAST_LINE_ROOM, sizedStyles, transcriptText } from "../sizedStyles";
 import type { Mode, Phase } from "../protocol";
 import { headWord, homePath } from "../conversationWords";
 import { spacing, type, useTheme, type Theme } from "../theme";
@@ -18,13 +18,15 @@ function makeStyles(theme: Theme, size: TextSize) {
   return StyleSheet.create({
     head: { flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: spacing.lg, paddingTop: 6, paddingBottom: spacing.sm },
     lines: { flex: 1, minWidth: 0 },
-    text: { ...text, color: theme.muted },
+    // The list's header is a row of the transcript's scroll: its text views hold their last line
+    // whole (`LAST_LINE_ROOM`); the spans inside them need no room of their own.
+    text: { ...text, ...LAST_LINE_ROOM, color: theme.muted },
     accentBold: { ...text, color: theme.accent, fontWeight: "700" },
     mutedBold: { ...text, color: theme.muted, fontWeight: "700" },
     accent: { ...text, color: theme.accent },
     amber: { ...text, color: theme.amber },
     muted: { ...text, color: theme.muted },
-    earlier: { ...type.caption, color: theme.muted, paddingHorizontal: spacing.lg, paddingBottom: spacing.sm },
+    earlier: { ...type.caption, color: theme.muted, paddingHorizontal: spacing.lg, paddingBottom: spacing.sm + LAST_LINE_ROOM.paddingBottom },
   });
 }
 

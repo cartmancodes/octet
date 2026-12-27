@@ -8,6 +8,7 @@
 mod follow;
 mod guarded;
 mod launch;
+mod quota;
 mod settings;
 mod tools;
 mod trust;
@@ -199,6 +200,8 @@ pub(super) struct AntigravityProtocol {
     tools: tools::Tools,
     /// What each of this turn's tool calls last showed.
     shown: acp::Shown,
+    /// What this turn has said, to tell a quota refusal from an answer.
+    reply: quota::Reply,
     /// A probe's session is open and its commands are awaited until this
     /// moment; `None` once the probe has been answered.
     probe_wait: Option<Instant>,
@@ -304,6 +307,7 @@ impl Protocol for AntigravityProtocol {
         self.stop_deadline = None;
         self.tools.clear();
         self.shown.clear();
+        self.reply = quota::Reply::default();
     }
 
     /// Sends `initialize`, offering no client capabilities.
@@ -471,6 +475,7 @@ impl Protocol for AntigravityProtocol {
             _ if !core.phase.is_running() => Ok(()),
             "agent_message_chunk" => match update["content"]["text"].as_str() {
                 Some(text) if update["content"]["type"] == "text" => {
+                    self.reply.text(text);
                     core.emit(Event::Text(text.into()))
                 }
                 _ => Ok(()),
@@ -997,8 +1002,9 @@ impl AntigravityProtocol {
 
     /// The prompt's reply ends the turn, with its token count when it has
     /// one; a turn Octet cancelled fails with its reason, whatever the reply
-    /// says. An approval still waiting is denied first, so Antigravity is not
-    /// left with a request open. A set-back due is sent then.
+    /// says, and one whose whole text is a quota refusal fails with that. An
+    /// approval still waiting is denied first, so Antigravity is not left
+    /// with a request open. A set-back due is sent then.
     async fn prompt_ended(&mut self, core: &mut Core, v: &Value) -> Result<(), DriverError> {
         core.deny_all_pending().await?;
         if !core.phase.is_running() {
@@ -1011,7 +1017,8 @@ impl AntigravityProtocol {
         if let Some(reason) = self.stop_reason.take() {
             core.finish_turn(Outcome::Failed, Some(reason))?;
         } else {
-            acp::end_prompt(core, v, self.cancel_sent)?;
+            let refusal = self.reply.take_refusal();
+            acp::end_prompt(core, v, self.cancel_sent, refusal)?;
         }
         self.send_due_set_back(core).await
     }
@@ -1022,6 +1029,7 @@ impl AntigravityProtocol {
     /// Octet cannot remember while the mode asks cancels the turn; the
     /// turn's first subagent is reported while the mode asks.
     async fn tool(&mut self, core: &mut Core, update: &Value) -> Result<(), DriverError> {
+        self.reply.tool();
         let (call, stop) = self.tools.frame(update, core.mode);
         let subagent = self.tools.subagent_started(&call.name, core.mode);
         // A frame is still judged above when it changes nothing shown.

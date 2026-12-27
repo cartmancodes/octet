@@ -1,6 +1,8 @@
 import { render, screen } from "@testing-library/react-native";
 import { StyleSheet } from "react-native";
 
+import { TEXT_SIZES, type TextSize } from "../persist";
+import { drawnBoxHeight, firstClippedPlace } from "../testing/textBox";
 import { dark, light } from "../theme";
 import { clearParsed } from "./blocks";
 import { earlierBlocks, Markdown } from "./Markdown";
@@ -202,5 +204,52 @@ describe("a long block while it streams", () => {
     expect(views()).toHaveLength(1);
     expect(views()[0]?.props.selectable).toBe(true);
     expect(textOf(views()[0] as Host)).toBe(text.slice(4, -4));
+  });
+});
+
+describe("a reply's last line", () => {
+  type Host = { type: string; props: Record<string, unknown>; parent: Host | null };
+  /** Each text view a reply draws (an outer <Text>), by the look it lays out with. */
+  const textViews = () => {
+    const looks = new Map<string, Record<string, unknown>>();
+    for (const n of screen.container.queryAll((x) => x.type === "Text") as unknown as Host[]) {
+      if (n.parent?.type === "Text") continue;
+      const look = style(n);
+      looks.set(JSON.stringify([look.lineHeight, look.paddingTop, look.paddingBottom]), look);
+    }
+    return [...looks.values()];
+  };
+  it("fits a 56-line paragraph whole where the simulator drew it with its last line cut", async () => {
+    await render(<Markdown text={"word ".repeat(400)} />);
+    const [look, ...more] = textViews();
+    expect(more).toHaveLength(0);
+    expect(look?.lineHeight).toBe(18);
+    // A text 7,184.33 points down a transcript: layout gave it a frame of 1,007.99951 points (the
+    // simulator logged that height for the cut reply), and its 56 lines need 1,008.
+    const top = Math.fround(21_553 / 3);
+    expect(drawnBoxHeight({ lineHeight: 18 }, 56, top, 3)).toBe(1007.99951171875);
+    expect(drawnBoxHeight(look ?? {}, 56, top, 3)).toBeGreaterThanOrEqual(56 * 18);
+  });
+
+  const every = "# Title\n\n## Part\n\n### Step\n\nSome **strong** words.\n\n- one\n- two\n\n> said\n\n```\ncode\n```";
+  const long = (k: number) => `word${k} `.repeat(600);
+
+  it.each([
+    ["every block of a finished reply", (size: TextSize) => <Markdown text={every} size={size} cut={1} />],
+    ["a long quote while it streams, in pieces", (size: TextSize) => <Markdown text={`> ${long(1)}`} size={size} streaming />],
+    ["a long paragraph while it streams, in pieces", (size: TextSize) => <Markdown text={long(2)} size={size} streaming />],
+    ["a long code block while it streams, in pieces", (size: TextSize) => <Markdown text={`\`\`\`\n${long(3)}`} size={size} streaming />],
+  ])("is drawn whole wherever layout puts it: %s", async (_, reply) => {
+    for (const size of TEXT_SIZES) {
+      clearParsed();
+      await render(reply(size));
+      const looks = textViews();
+      expect(looks.length).toBeGreaterThan(0);
+      for (const look of looks) {
+        expect(look.lineHeight).toBeGreaterThan(0);
+        // iOS clips, rather than wraps, a last line its box is a float step too short for.
+        for (const lines of [1, 56]) expect({ lines, at: firstClippedPlace(look, lines) }).toEqual({ lines, at: null });
+      }
+    }
   });
 });

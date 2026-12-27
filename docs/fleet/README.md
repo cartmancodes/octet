@@ -423,7 +423,9 @@ names a local clock time ("…or try again at 9:04 AM."): Octet reads the local 
 still ahead. A time that passed within the last hour counts as now, so the usual backoff applies
 (Codex names the minute, and a retry at that minute can fail a few seconds before the real
 reset); an older time means tomorrow. Across a daylight-saving change the wait can be an hour
-off. A text whose time cannot be read falls back to the backoff. The wait is in the log, so a
+off. A text whose time cannot be read falls back to the backoff. Antigravity's quota refusal
+("⚠ Individual quota reached. … Resets in 28h18m17s.") is a usage limit too; Octet does not read
+the duration it names, so the backoff applies. The wait is in the log, so a
 restarted run still waits it out. After `transient_retries`, the run pauses
 `transient_exhausted`; `resume --decision retry` tries again, and starts a fresh count: the next
 transient failure is retried after the 1-minute backoff again.

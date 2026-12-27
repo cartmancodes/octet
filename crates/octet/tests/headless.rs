@@ -283,6 +283,39 @@ fn print_refuses_an_untrusted_antigravity_workspace_naming_its_files() {
     assert!(stderr.contains(".agents/hooks.json"), "{stderr}");
 }
 
+/// Antigravity's quota refusal arrives as its reply: the reply is still
+/// written, but the run fails, and the JSON has an `error` before the turn
+/// finishes `failed`.
+#[test]
+fn print_fails_on_an_antigravity_quota_refusal() {
+    let quota = octet_testkit::scenario::AGY_QUOTA;
+    let refusal = octet_testkit::scenario::AGY_QUOTA_REPLY;
+    let (code, stdout, stderr) = run(&["--engine", "antigravity", "--print", quota], "");
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stdout.contains(refusal.trim()), "{stdout}");
+    assert!(stderr.contains(refusal.trim()), "{stderr}");
+    let json = [
+        "--engine",
+        "antigravity",
+        "--output",
+        "json",
+        "--print",
+        quota,
+    ];
+    let (code, stdout, stderr) = run(&json, "");
+    assert_eq!(code, 1, "{stderr}");
+    let events: Vec<Value> = stdout
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let at = |kind: &str| events.iter().position(|e| e["type"] == kind);
+    let (error, finished) = (at("error").unwrap(), at("finished").unwrap());
+    assert!(error < finished, "{stdout}");
+    assert_eq!(events[error]["data"], refusal.trim(), "{stdout}");
+    assert_eq!(events[finished]["data"], "failed", "{stdout}");
+    assert!(at("text").unwrap() < error, "{stdout}");
+}
+
 #[test]
 fn print_and_rpc_cannot_be_combined() {
     let (code, _, stderr) = run(&["--print", "hello", "--rpc"], "");
@@ -425,6 +458,45 @@ fn rpc_runs_prompts_and_answers_approvals() {
     assert_eq!(rpc.exit_code(), 0);
 }
 
+/// Over RPC, Antigravity's quota refusal is still shown as text, then an
+/// `error` with it, then `finished` `failed`; the session goes on, and the
+/// next prompt completes. At the end of stdin the run exits 1, a turn having
+/// failed.
+#[test]
+fn rpc_reports_an_antigravity_quota_refusal_as_an_error_and_goes_on() {
+    let refusal = octet_testkit::scenario::AGY_QUOTA_REPLY;
+    let mut rpc = Rpc::start_with(&["--engine", "antigravity", "--rpc"]);
+    rpc.until(|e| e["type"] == "ready");
+    rpc.send(&json!({"type":"prompt","text":octet_testkit::scenario::AGY_QUOTA}));
+    let mut turn = Vec::new();
+    loop {
+        let event = rpc
+            .until(|e| ["text", "error", "finished"].contains(&e["type"].as_str().unwrap_or("")));
+        let finished = event["type"] == "finished";
+        turn.push(event);
+        if finished {
+            break;
+        }
+    }
+    assert_eq!(
+        turn,
+        [
+            json!({"type":"text","data":refusal}),
+            json!({"type":"error","data":refusal.trim()}),
+            json!({"type":"finished","data":"failed"}),
+        ]
+    );
+    rpc.send(&json!({"type":"prompt","text":"hello"}));
+    let event = rpc.until(|e| ["text", "error"].contains(&e["type"].as_str().unwrap_or("")));
+    assert_eq!(
+        event,
+        json!({"type":"text","data":octet_testkit::scenario::AGY_REPLY})
+    );
+    let event = rpc.until(|e| ["error", "finished"].contains(&e["type"].as_str().unwrap_or("")));
+    assert_eq!(event, json!({"type":"finished","data":"completed"}));
+    assert_eq!(rpc.exit_code(), 1);
+}
+
 #[test]
 fn rpc_compacts_on_request_and_says_so() {
     let mut rpc = Rpc::start();
@@ -453,6 +525,124 @@ fn rpc_refuses_to_compact_where_the_provider_cannot() {
     );
     assert!(!stdout.contains(r#""type":"started""#), "{stdout}");
     assert_eq!(code, 0, "{stderr}");
+}
+
+/// Sends one `effort` command and returns the line that answers it: the
+/// first notice or error that speaks of effort.
+fn effort_reply(rpc: &mut Rpc, command: &Value) -> Value {
+    rpc.send(command);
+    rpc.until(|e| {
+        matches!(e["type"].as_str(), Some("notice" | "error"))
+            && e["data"]
+                .as_str()
+                .is_some_and(|text| text.contains("ffort"))
+    })
+}
+
+#[test]
+fn rpc_effort_without_a_level_asks_and_never_changes_it() {
+    // Every provider that takes effort live, and Claude, which takes it at
+    // launch: the question names the level in force, whatever it is.
+    for engine in ["codex", "opencode", "antigravity"] {
+        let mut rpc = Rpc::start_with(&["--engine", engine, "--rpc"]);
+        rpc.until(|e| e["type"] == "ready");
+        let set = effort_reply(&mut rpc, &json!({"type":"effort","level":"high"}));
+        assert_eq!(set["type"], "notice", "{engine}: {set}");
+        for _ in 0..2 {
+            let asked = effort_reply(&mut rpc, &json!({"type":"effort"}));
+            let text = asked["data"].as_str().unwrap();
+            assert!(
+                asked["type"] == "notice" && text.starts_with("Reasoning effort: high"),
+                "{engine}: the question changed or lost the level: {asked}"
+            );
+            assert!(!text.contains("from now on"), "{engine}: {asked}");
+        }
+        // An explicit null is still the vendor default.
+        let reset = effort_reply(&mut rpc, &json!({"type":"effort","level":null}));
+        assert_eq!(
+            reset["data"], "Reasoning effort: vendor default (from now on)",
+            "{engine}"
+        );
+        let asked = effort_reply(&mut rpc, &json!({"type":"effort"}));
+        let text = asked["data"].as_str().unwrap();
+        // The vendor may name the level it defaults to ("high, the model's
+        // default"), so only the word "default" is looked for.
+        assert!(
+            text.starts_with("Reasoning effort: ") && text.contains("default"),
+            "{engine}: {asked}"
+        );
+        rpc.send(&json!({"type":"quit"}));
+        assert_eq!(rpc.exit_code(), 0, "{engine}");
+    }
+}
+
+#[test]
+fn rpc_effort_is_asked_but_not_set_where_the_provider_takes_it_at_launch() {
+    let mut rpc = Rpc::start_with(&["--engine", "claude", "--effort", "low", "--rpc"]);
+    rpc.until(|e| e["type"] == "ready");
+    let asked = effort_reply(&mut rpc, &json!({"type":"effort"}));
+    assert_eq!(asked["type"], "notice", "{asked}");
+    assert!(
+        asked["data"]
+            .as_str()
+            .unwrap()
+            .starts_with("Reasoning effort: low."),
+        "{asked}"
+    );
+    // A level, or null, cannot be set once the session runs: an error that
+    // says how to start with it, and nothing is queued or said about a
+    // reconnect.
+    for (level, how) in [
+        (json!("high"), "start octet with --effort LEVEL"),
+        (
+            Value::Null,
+            "start octet without --effort for the vendor default",
+        ),
+    ] {
+        let refused = effort_reply(&mut rpc, &json!({"type":"effort","level":level}));
+        assert_eq!(
+            refused,
+            json!({
+                "type":"error",
+                "data":format!("Claude takes reasoning effort at launch: {how}")
+            }),
+            "{level}"
+        );
+    }
+    // The level in force is the one it started with, and a prompt still runs.
+    let asked = effort_reply(&mut rpc, &json!({"type":"effort"}));
+    assert!(
+        asked["data"]
+            .as_str()
+            .unwrap()
+            .starts_with("Reasoning effort: low."),
+        "{asked}"
+    );
+    rpc.send(&json!({"type":"prompt","text":"hello"}));
+    rpc.until(|e| e == &json!({"type":"text","data":octet_testkit::scenario::CLAUDE_REPLY}));
+    rpc.until(|e| e["type"] == "finished");
+    rpc.send(&json!({"type":"quit"}));
+    assert_eq!(rpc.exit_code(), 0);
+}
+
+#[test]
+fn rpc_effort_on_the_offline_demo_says_it_has_none() {
+    let mut rpc = Rpc::start_with(&["--engine", "demo", "--rpc"]);
+    rpc.until(|e| e["type"] == "ready");
+    for command in [
+        json!({"type":"effort"}),
+        json!({"type":"effort","level":"high"}),
+        json!({"type":"effort","level":null}),
+    ] {
+        let reply = effort_reply(&mut rpc, &command);
+        assert_eq!(
+            reply,
+            json!({"type":"notice","data":"The offline demo has no reasoning effort"}),
+            "{command}"
+        );
+    }
+    rpc.send(&json!({"type":"quit"}));
+    assert_eq!(rpc.exit_code(), 0);
 }
 
 #[test]

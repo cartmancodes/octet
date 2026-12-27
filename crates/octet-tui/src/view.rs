@@ -470,6 +470,16 @@ fn completion_popup(frame: &mut Frame, composer: Rect, app: &App) {
             Style::default().fg(MUTED),
         )));
     }
+    // Under the list, kept in sight however long it is: the providers whose
+    // skills are not known.
+    let below: Vec<Line> = if completion.kind == crate::composer::Kind::Skill {
+        app.skill_gaps()
+            .into_iter()
+            .map(|gap| Line::from(Span::styled(format!(" {gap}"), Style::default().fg(MUTED))))
+            .collect()
+    } else {
+        Vec::new()
+    };
     if let crate::files::Files::Ready(index) = &app.composer.files
         && index.capped
         && completion.kind == crate::composer::Kind::File
@@ -489,10 +499,12 @@ fn completion_popup(frame: &mut Frame, composer: Rect, app: &App) {
     // On a short screen the popup is clipped; scroll so the selected row
     // stays in sight.
     let room = composer.y.saturating_sub(2) as usize;
-    if completion.items.len() > room && room > 0 {
-        let skip = completion.selected.saturating_sub(room - 1);
-        lines = lines.into_iter().skip(skip).take(room).collect();
+    let rows = room.saturating_sub(below.len()).max(1);
+    if completion.items.len() > rows && room > 0 {
+        let skip = completion.selected.saturating_sub(rows - 1);
+        lines = lines.into_iter().skip(skip).take(rows).collect();
     }
+    lines.extend(below);
     let height = cells(lines.len()).saturating_add(2);
     // At least 64 columns, and as wide as its longest line (the marker,
     // the borders and a space beside it), so a long model or skill line is

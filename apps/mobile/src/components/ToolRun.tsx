@@ -5,7 +5,7 @@ import { editedFile, splitPath } from "../changes";
 import type { Entry } from "../model/transcript";
 import { callRows, moreCalls, moreLines, summary, toolRows, type ToolRow } from "../model/summary";
 import { DEFAULT_SETTINGS, type TextSize } from "../persist";
-import { sizedStyles, transcriptText } from "../sizedStyles";
+import { LAST_LINE_ROOM, sizedStyles, transcriptText } from "../sizedStyles";
 import { spacing, useTheme, type Theme } from "../theme";
 
 export type ToolsEntry = Extract<Entry, { kind: "tools" }>;
@@ -24,7 +24,8 @@ interface ToolRunProps {
 }
 
 function makeStyles(theme: Theme, size: TextSize) {
-  const mono = transcriptText(size);
+  // A transcript row's text: each text view holds its last line whole (`LAST_LINE_ROOM`).
+  const mono = { ...transcriptText(size), ...LAST_LINE_ROOM };
   return StyleSheet.create({
     run: { minHeight: 44, justifyContent: "center", gap: spacing.xs, paddingVertical: spacing.xs },
     /** The run beside its "view ›". */
