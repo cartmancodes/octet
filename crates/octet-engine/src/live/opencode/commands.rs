@@ -772,6 +772,18 @@ impl Commands {
         }
     }
 
+    /// Why `name` cannot be sent to opencode 2.x, whatever its arguments and
+    /// the mode; `None` on 1.x.
+    pub(super) fn unfollowed_refusal(&self, name: &str) -> Option<String> {
+        self.unfollowed.as_ref().map(|unfollowed| {
+            format!(
+                "Octet did not send /{}: {unfollowed}; to send text that starts with /, begin the \
+                 prompt with another word",
+                short(name)
+            )
+        })
+    }
+
     /// Whether `name` may be sent with `args` under `mode` (see
     /// [`refusal`]). A command that needs a reading not yet at hand waits;
     /// one starts with `launch`, for at most `limit`, when none is under
@@ -789,12 +801,8 @@ impl Commands {
         args: &str,
         mode: Mode,
     ) -> Verdict {
-        if let Some(unfollowed) = &self.unfollowed {
-            return Verdict::Refuse(format!(
-                "Octet did not send /{}: {unfollowed}; to send text that starts with /, begin the \
-                 prompt with another word",
-                short(name)
-            ));
+        if let Some(refusal) = self.unfollowed_refusal(name) {
+            return Verdict::Refuse(refusal);
         }
         if !matches!(mode, Mode::Ask | Mode::AcceptEdits) {
             return Verdict::Send;

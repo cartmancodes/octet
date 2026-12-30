@@ -9101,6 +9101,12 @@ async fn opencode_2_runs_no_command_in_any_mode() {
                 Command::Prompt("/etc/hosts is a file; reply OK".into()),
                 "etc/hosts",
             ),
+            // Shell in it changes nothing: 1.x's refusal of that has no
+            // way round to give here.
+            (
+                Command::Prompt("/etc/hosts is a file; what does !`date` do?".into()),
+                "etc/hosts",
+            ),
         ] {
             let (error, outcome, text) = turn_end(&handle, &mut events, command).await;
             assert_eq!(

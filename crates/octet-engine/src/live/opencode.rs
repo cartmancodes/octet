@@ -848,7 +848,13 @@ impl OpencodeProtocol {
             return fail_turn(core, refusal);
         }
         if let Some((name, args)) = slash_command(&prompt) {
-            if let Some(refusal) = shell_refusal(&name, &args, core.mode) {
+            // 2.x's refusal of every command comes first: what
+            // `shell_refusal` says of auto holds on 1.x only.
+            if let Some(refusal) = self
+                .commands
+                .unfollowed_refusal(&name)
+                .or_else(|| shell_refusal(&name, &args, core.mode))
+            {
                 return fail_turn(core, refusal);
             }
             let launch = commands::Launch::of(&core.config);
