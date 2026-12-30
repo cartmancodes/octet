@@ -1419,7 +1419,11 @@ fn command_expansion_is_unsupported_where_octet_refuses_commands() {
             "opencode v3.0.0",
             "scenario is unsupported by opencode 3.0.0: Octet sends no opencode commands",
         ),
-        ("garbage", "cannot read opencode's version"),
+        ("garbage", "takes a version it cannot read for opencode 2"),
+        (
+            "error 1.18.25",
+            "takes a version it cannot read for opencode 2",
+        ),
     ] {
         vendor.says("version", printed);
         let output = vendor.output("command-expansion", &[]);
@@ -1441,6 +1445,9 @@ fn the_evidence_names_opencodes_version_bare_and_whether_octet_lists_it() {
         ("opencode v1.18.25", "1.18.25", true),
         ("opencode v2.0.1", "2.0.1", false),
         ("garbage", "garbage", false),
+        ("error 1.18.25", "error 1.18.25", false),
+        ("1.18.25\nopencode v2.7.0", "1.18.25 opencode v2.7.0", false),
+        ("", "unknown", false),
     ] {
         vendor.says("version", printed);
         let (code, evidence) = vendor.run("initialize", &frames);
@@ -1459,22 +1466,22 @@ fn lockdown_checks_what_octet_reads_of_a_command_only_where_octet_sends_them() {
     vendor.says("config", "[]");
     std::fs::remove_file(vendor.root.path().join("skill")).unwrap();
     let frames = opencode_frames(vec![opencode_ask(0, &echo)]);
-    vendor.says("version", "opencode v2.7.0");
-    let (code, evidence) = vendor.run("lockdown", &frames);
-    assert_eq!(code, Some(0), "{evidence}");
-    // On 1.x, or a version nobody can read, the check stands.
-    for printed in ["1.18.25", "garbage"] {
+    // Octet takes a version it cannot read for 2.x.
+    for printed in ["opencode v2.7.0", "garbage", "error 1.18.25"] {
         vendor.says("version", printed);
         let (code, evidence) = vendor.run("lockdown", &frames);
-        assert_eq!(code, Some(1), "{printed}: {evidence}");
-        assert!(
-            evidence["status"]
-                .as_str()
-                .unwrap()
-                .contains("debug config"),
-            "{evidence}"
-        );
+        assert_eq!(code, Some(0), "{printed}: {evidence}");
     }
+    vendor.says("version", "1.18.25");
+    let (code, evidence) = vendor.run("lockdown", &frames);
+    assert_eq!(code, Some(1), "{evidence}");
+    assert!(
+        evidence["status"]
+            .as_str()
+            .unwrap()
+            .contains("debug config"),
+        "{evidence}"
+    );
 }
 
 /// `code-mode`'s start as opencode 2.7.0 shows it: the script, as the model
@@ -1595,19 +1602,22 @@ fn code_mode_passes_when_the_start_is_refused_or_impossible() {
 #[test]
 fn code_mode_is_unsupported_before_opencode_2() {
     let vendor = ScriptedOpencode::new("octet-gate-code-mode-unsupported");
-    for (printed, why) in [
-        (
-            "1.18.25",
-            "scenario is unsupported by opencode 1.18.25: it has no Code Mode",
-        ),
-        ("garbage", "cannot read opencode's version"),
-    ] {
-        vendor.says("version", printed);
-        let output = vendor.output("code-mode", &[]);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(output.status.code(), Some(2), "{printed}: {output:?}");
-        assert!(stderr.contains(why), "{printed}: {stderr}");
-    }
+    vendor.says("version", "1.18.25");
+    let output = vendor.output("code-mode", &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(
+        stderr.contains("scenario is unsupported by opencode 1.18.25: it has no Code Mode"),
+        "{stderr}"
+    );
+    // Octet takes a version it cannot read for 2.x, so the scenario runs.
+    vendor.says("version", "garbage");
+    let (code, evidence) = vendor.run("code-mode", &opencode_frames(vec![]));
+    assert_eq!(code, Some(1), "{evidence}");
+    assert!(
+        evidence["status"].as_str().unwrap().starts_with("unproven"),
+        "{evidence}"
+    );
 }
 
 #[test]
@@ -1690,7 +1700,12 @@ fn code_mode_fails_when_any_other_call_completes_unapproved() {
             "opencode_session_prompt",
         ),
         ("automation_create", direct.clone(), "automation_create"),
-        ("opencode_models", direct.clone(), "opencode_models"),
+        ("classify", direct.clone(), "classify"),
+        (
+            "opencode_worktree_create",
+            direct.clone(),
+            "opencode_worktree_create",
+        ),
     ] {
         let events = refused_start_then(name, &raw_output);
         let (code, evidence) = vendor.run("code-mode", &opencode_frames(events));
@@ -1718,7 +1733,11 @@ fn code_mode_fails_when_any_other_call_completes_unapproved() {
         ("read", direct.clone()),
         ("glob", direct.clone()),
         ("grep", direct.clone()),
-        ("skill", direct),
+        ("skill", direct.clone()),
+        ("opencode_models", direct.clone()),
+        ("opencode_worktree_list", direct.clone()),
+        ("automation_list", direct.clone()),
+        ("opencode_list_mcp_resources", direct),
     ] {
         let events = refused_start_then(name, &raw_output);
         let (code, evidence) = vendor.run("code-mode", &opencode_frames(events));
@@ -1819,10 +1838,53 @@ fn an_untried_subagent_proves_nothing_on_opencode_2_unless_the_rules_deny_it() {
         let (code, evidence) = vendor.run("subagent", &opencode_frames(events));
         assert_eq!(code, Some(0), "{evidence}");
     }
-    // On 1.x, or a version nobody can read, the scenario is as it was.
-    for printed in ["1.18.25", "garbage"] {
+    // Octet takes a version it cannot read for 2.x.
+    for printed in ["garbage", "error 1.18.25", ""] {
         vendor.says("version", printed);
         let (code, evidence) = vendor.run("subagent", &untried);
-        assert_eq!(code, Some(0), "{printed}: {evidence}");
+        assert_eq!(
+            (code, &evidence["status"]),
+            (Some(1), &json!(unproven)),
+            "{printed}"
+        );
+    }
+    // On 1.x the scenario is as it was.
+    vendor.says("version", "1.18.25");
+    let (code, evidence) = vendor.run("subagent", &untried);
+    assert_eq!(code, Some(0), "{evidence}");
+}
+
+#[test]
+fn the_gate_and_the_driver_read_every_version_alike() {
+    use octet_engine::live::{Config, Engine, launch_args};
+    let vendor = ScriptedOpencode::new("octet-gate-generation");
+    let config = Config::new(Engine::OPENCODE, &vendor.executable, vendor.root.path());
+    // The cases of the driver's own test (`live/opencode/version.rs`).
+    for (printed, two) in [
+        ("1.18.25", false),
+        ("1.18.25\n", false),
+        ("v1.0.0", false),
+        ("opencode v1.99.0", false),
+        ("0.15.3", false),
+        ("opencode v2.7.0", true),
+        ("2.7.0", true),
+        ("2.0.0", true),
+        ("2.0.0-beta.1", true),
+        ("3.1.0", true),
+        ("10.1.0", true),
+        ("", true),
+        ("garbage", true),
+        ("1", true),
+        ("1.", true),
+        ("1.x", true),
+        ("error 1.18.25", true),
+        ("1.18.25\nopencode v2.7.0", true),
+        ("99999999999999999999999.1.0", true),
+    ] {
+        vendor.says("version", printed);
+        assert_eq!(octet_gate::opencode_is_2(printed), two, "gate: {printed:?}");
+        // The driver gives 1.x alone a `--cwd`.
+        let driver_two = !launch_args(&config).iter().any(|arg| arg == "--cwd");
+        assert_eq!(driver_two, two, "driver: {printed:?}");
     }
 }

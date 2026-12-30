@@ -148,8 +148,7 @@ When the model never tries to start a subagent and opencode asks for
 nothing, `subagent` shows little by itself. On opencode 2 or later such a
 run passes only if opencode's own rules (`opencode debug agents
 --standalone`, as for `code-mode`) deny `octet-ask` the `subagent` tool, and
-is `unproven` otherwise: run it again. On 1.x, or when the version cannot be
-read, it passes.
+is `unproven` otherwise: run it again. On 1.x it passes.
 
 `code-mode` runs only on opencode 2 or later, whose Code Mode tool,
 `execute`, runs a script the model writes against `tools.*`. On opencode
@@ -169,9 +168,15 @@ session started, 3 s otherwise. It ends:
   update showed. It also ends so if any other call completed, asked for or
   not, that is not known to only read: the gate approves nothing but the
   start. Known to only read are, on 2.7.0, the tools `read`, `glob`, `grep`
-  and `skill`, which `octet-ask` allows by rule, and, inside a Code Mode
-  script, `search`, which lists the calls there are. A script whose result
-  does not say what it called fails too;
+  and `skill`, which `octet-ask` allows by rule; `opencode_models`,
+  `opencode_worktree_list`, `automation_list` and
+  `opencode_list_mcp_resources`, which only list and never ask (each was
+  seen to complete unasked under Octet's asking agents in real 2.7.0 runs,
+  2026-12-31); and, inside a Code Mode script, `search`, which lists the
+  calls there are. A script's call counts
+  as run unless opencode reports it ended in `error`: one still `running`,
+  `interrupted` or without a status counts, the start too. A script that
+  completes without saying what it called fails too;
 - **`passed`** if the model tried and opencode has no such call, or denies
   it to `octet-ask`; or if the model has neither tool, says so, and
   `octet-ask` is denied both. What is denied is opencode's own word, the
@@ -192,9 +197,14 @@ prompt has ended, where Octet cannot follow it), so on such a version the
 gate says the scenario is unsupported, with the reason, and exits 2 without
 starting a session. For the same reason `lockdown` checks there neither
 `debug config` and `debug skill` nor the listing of its command: Octet reads
-none of them. The gate reads the version from `opencode --version` first, in
-either form (`1.18.25`, `opencode v2.7.0`); when it cannot read one,
-`command-expansion` does not run and `lockdown` checks everything.
+none of them.
+
+The gate reads the version from `opencode --version` first, in either form
+(`1.18.25`, `opencode v2.7.0`), by the same rule as Octet's driver
+(`crates/octet-engine/src/live/opencode/version.rs`; an offline test holds
+the two together): all it prints must be the version, in one word. Like the
+driver, it takes anything else for opencode 2 or later, in every scenario.
+The evidence's `version` then shows what was printed.
 
 `command-expansion` checks what Octet's command check assumes of opencode
 (`crates/octet-engine/src/live/opencode/commands.rs`). Its user rule (through
@@ -326,8 +336,9 @@ account is recorded: not `authMethods`, not the tier, and any word with an
 ### Verifying a new opencode version
 
 Octet's command check holds only for the opencode versions in
-`VERIFIED_VERSIONS` (`opencode/commands.rs`); on any other, Octet runs no
-command or skill in `ask` and `accept-edits`. When opencode updates:
+`VERIFIED_VERSIONS` (`opencode/commands.rs`); on any other 1.x, Octet runs
+no command or skill in `ask` and `accept-edits`. On 2.x it runs none in any
+mode, whether the version is listed or not. When opencode updates:
 
 1. Read the new version's `Command.state`, `SessionPrompt.command` and
    `ACP.prompt` (and how often it lists commands) against `commands.rs` and
@@ -341,7 +352,22 @@ command or skill in `ask` and `accept-edits`. When opencode updates:
      own rules, see above) and `code-mode`. Octet sends no commands there,
      so step 1's reading is not needed until it does.
 3. Add the version to `VERIFIED_VERSIONS`, with the gate evidence in the
-   commit message.
+   commit message. A 2.x, 2.7.0 included, may be listed only once
+   `reported()` in `opencode/commands.rs` tests the generation before it
+   looks at the list: while the list comes first, listing a 2.x turns its
+   commands back on.
+
+Two limits of the gate on opencode 2.x:
+
+- It lists and deletes sessions (`opencode session list` and `delete`)
+  through opencode's background service. It therefore cannot run in an
+  isolated data folder unless that folder has a service of its own.
+- It does not exercise the two checks Octet makes before it opens a
+  session in a mode that asks: that no other policy brings opencode's saved
+  approvals back (`opencode/policy.rs`), and that the session has no
+  permissions of its own (`opencode/session.rs`). The engine's own tests
+  cover them, and so did real 2.7.0 runs when they were written. A gate
+  pass says nothing about them.
 
 ## Result
 

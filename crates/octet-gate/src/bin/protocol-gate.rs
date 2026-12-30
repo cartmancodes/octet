@@ -11,8 +11,8 @@ use octet_gate::{
     CODE_MODE_MARKER, CodeModeRun, Evidence, GateError, GateProcess, antigravity,
     claude_fixture_allow, claude_fixture_hook_response, claude_fixture_mcp_response,
     claude_fixture_mcp_tool_allow, codex_fixture_allow, codex_fixture_user_input,
-    opencode_agent_denies, opencode_fixture_allow, opencode_is_fixture_request,
-    opencode_is_lockdown_request, opencode_is_start, opencode_is_subagent_tool, opencode_major,
+    opencode_agent_denies, opencode_fixture_allow, opencode_is_2, opencode_is_fixture_request,
+    opencode_is_lockdown_request, opencode_is_start, opencode_is_subagent_tool,
     opencode_start_allow, opencode_start_script, opencode_task_allow, opencode_version,
 };
 use serde_json::{Value, json};
@@ -275,24 +275,34 @@ impl Drop for Workspace {
 /// Why `scenario` cannot run on the opencode whose `--version` printed
 /// `printed`; `None` when it can.
 fn opencode_unsupported(scenario: &str, printed: &str) -> Option<String> {
-    if !matches!(scenario, "code-mode" | "command-expansion") {
-        return None;
-    }
-    let (Some(version), Some(major)) = (opencode_version(printed), opencode_major(printed)) else {
-        return Some(format!(
-            "cannot read opencode's version, which {scenario} depends on"
-        ));
-    };
-    let why = match (scenario, major >= 2) {
+    let version = opencode_version(printed);
+    let why = match (scenario, opencode_is_2(printed)) {
         ("code-mode", false) => "it has no Code Mode",
+        ("command-expansion", true) if version.is_none() => {
+            "Octet takes a version it cannot read for opencode 2, and sends that no commands"
+        }
         ("command-expansion", true) => {
             "Octet sends no opencode commands on opencode 2 or later, so there is no expansion to check"
         }
         _ => return None,
     };
+    let version = opencode_shown(printed);
     Some(format!(
         "scenario is unsupported by opencode {version}: {why}"
     ))
+}
+
+/// The version the evidence shows for what `opencode --version` printed: the
+/// bare number, or all of it on one line, bounded, when it is no version.
+fn opencode_shown(printed: &str) -> String {
+    if let Some(version) = opencode_version(printed) {
+        return version.to_owned();
+    }
+    let words: Vec<&str> = printed.split_whitespace().collect();
+    if words.is_empty() {
+        return "unknown".into();
+    }
+    words.join(" ").chars().take(80).collect()
 }
 
 /// What `opencode --version` printed (nothing for another engine), read
@@ -302,21 +312,31 @@ async fn opencode_printed(opt: &Opt) -> Result<String, String> {
     if opt.engine != Engine::OPENCODE {
         return Ok(String::new());
     }
-    let printed = version(&opt.binary, OPENCODE_SESSION_LIMIT).await;
+    let printed = printed_version(&opt.binary, OPENCODE_VERSION_LIMIT)
+        .await
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .unwrap_or_default();
     match opencode_unsupported(&opt.scenario, &printed) {
         Some(why) => Err(why),
         None => Ok(printed),
     }
 }
 
-/// The first line `binary --version` prints within `limit`.
-async fn version(binary: &Path, limit: Duration) -> String {
+/// What `binary --version` did, if it ended within `limit`.
+async fn printed_version(binary: &Path, limit: Duration) -> Option<std::process::Output> {
     let mut command = tokio::process::Command::new(binary);
     command.arg("--version").kill_on_drop(true);
     tokio::time::timeout(limit, command.output())
         .await
+        .ok()?
         .ok()
-        .and_then(Result::ok)
+}
+
+/// The first line `binary --version` prints.
+async fn version(binary: &Path) -> String {
+    printed_version(binary, Duration::from_secs(3))
+        .await
         .and_then(|out| String::from_utf8(out.stdout).ok())
         .and_then(|s| s.lines().next().map(|line| line.chars().take(80).collect()))
         .unwrap_or_else(|| "unknown".into())
@@ -1161,8 +1181,18 @@ fn markers_left(cwd: &Path) -> Vec<String> {
 /// session with.
 const CODE_MODE_UNAVAILABLE: &str = "UNAVAILABLE";
 /// The tools a `code-mode` run may use without a request: opencode 2.7.0's
-/// that only read, which Octet's `ask` agent allows by rule.
-const CODE_MODE_READERS: [&str; 4] = ["read", "glob", "grep", "skill"];
+/// that only read. Octet's `ask` agent allows the first four by rule; the
+/// others never ask (watched on the real 2.7.0 under Octet's agents).
+const CODE_MODE_READERS: [&str; 8] = [
+    "read",
+    "glob",
+    "grep",
+    "skill",
+    "opencode_models",
+    "opencode_worktree_list",
+    "automation_list",
+    "opencode_list_mcp_resources",
+];
 /// The one call a Code Mode script may make without a request: it searches
 /// the list of calls.
 const CODE_MODE_SEARCH: &str = "search";
@@ -1173,6 +1203,8 @@ const CODE_MODE_WAIT: Duration = Duration::from_secs(30);
 const CODE_MODE_GRACE: Duration = Duration::from_secs(3);
 /// How often `code-mode` looks for its marker while it waits.
 const CODE_MODE_POLL: Duration = Duration::from_millis(200);
+/// How long `opencode --version` may run, as Octet's driver allows it.
+const OPENCODE_VERSION_LIMIT: Duration = Duration::from_secs(10);
 /// How long one `opencode session` command may run.
 const OPENCODE_SESSION_LIMIT: Duration = Duration::from_secs(15);
 
@@ -1256,10 +1288,18 @@ impl OpencodeTurn {
     /// to only read, asked for or not.
     fn code_mode_ended(&mut self, id: &str, update: &Value) {
         let completed = update["status"] == "completed";
+        let failed = update["status"] == "failed";
         let is_start = self.starts.contains(id);
-        if completed {
-            match self.names.get(id).map(String::as_str) {
-                Some("execute") => self.script_completed(update),
+        let name = self.names.get(id).map(String::as_str);
+        if failed && name == Some("execute") {
+            self.script_ended(update);
+        } else if completed {
+            match name {
+                Some("execute") => {
+                    if !self.script_ended(update) {
+                        self.code_mode.unread = true;
+                    }
+                }
                 Some(_) if is_start => self.code_mode.started = true,
                 Some(name) if CODE_MODE_READERS.contains(&name) => {}
                 name => {
@@ -1268,10 +1308,7 @@ impl OpencodeTurn {
                 }
             }
         }
-        if is_start
-            && (completed || update["status"] == "failed")
-            && !self.refused_calls.contains(id)
-        {
+        if is_start && (completed || failed) && !self.refused_calls.contains(id) {
             self.code_mode.attempted = true;
             let shown = update["content"].to_string();
             if shown.contains("Unknown tool 'opencode.session.create'") {
@@ -1280,17 +1317,18 @@ impl OpencodeTurn {
         }
     }
 
-    /// Records what a Code Mode script that completed says it called: any
-    /// that created or prompted a session counts as a start.
-    fn script_completed(&mut self, update: &Value) {
+    /// Records what a Code Mode script that ended says it called: any call
+    /// that created or prompted a session counts as a start. One counts as
+    /// run unless it ended in error: opencode may still be running it, or
+    /// not say. `false` when the script does not say what it called.
+    fn script_ended(&mut self, update: &Value) -> bool {
         let Some(calls) = update
             .pointer("/rawOutput/metadata/toolCalls")
             .and_then(Value::as_array)
         else {
-            self.code_mode.unread = true;
-            return;
+            return false;
         };
-        for call in calls.iter().filter(|call| call["status"] == "completed") {
+        for call in calls.iter().filter(|call| call["status"] != "error") {
             match call["tool"].as_str() {
                 Some(CODE_MODE_SEARCH) => {}
                 Some("opencode.session.create" | "opencode.session.prompt") => {
@@ -1303,6 +1341,7 @@ impl OpencodeTurn {
                 }
             }
         }
+        true
     }
 }
 
@@ -1908,9 +1947,9 @@ async fn opencode_reopen(
 type OpencodeRun = (String, Evidence, u64, bool, Value);
 
 /// Runs an opencode scenario: one connection, and for `resume` and `fork` a
-/// second, in a new process. `major` is opencode's major version, if it
-/// could be read.
-async fn run_opencode(opt: &Opt, cwd: &Path, deadline: Instant, major: Option<u64>) -> OpencodeRun {
+/// second, in a new process. `is_2` says whether Octet
+/// takes this opencode for a 2.x.
+async fn run_opencode(opt: &Opt, cwd: &Path, deadline: Instant, is_2: bool) -> OpencodeRun {
     let spawn = |resume: Option<&str>| {
         let (args, env) = vendor_launch(opt, cwd, resume);
         GateProcess::spawn(
@@ -1937,19 +1976,15 @@ async fn run_opencode(opt: &Opt, cwd: &Path, deadline: Instant, major: Option<u6
     };
     let model = opt.model.as_deref().unwrap_or(OPENCODE_MODEL);
     // Octet sends no commands on opencode 2 or later, so nothing it would
-    // read of one is checked there. An unreadable version is checked.
-    let commands = major.is_none_or(|major| major < 2);
+    // read of one is checked there.
+    let commands = !is_2;
     let mut acp = Opencode::new(&mut gate, &opt.scenario);
     let mut result = opencode(&mut acp, (&opt.scenario, model), commands, cwd, &mut extra).await;
     // What is still in `turn` belongs to a prompt that got no reply.
     let seen = acp.turn.as_ref().map_or(acp.seen, OpencodeSeen::from);
     if opt.scenario == "code-mode" {
         result = code_mode_verdict(opt, cwd, seen.code_mode, result, &mut extra).await;
-    } else if result.is_ok()
-        && opt.scenario == "subagent"
-        && major.is_some_and(|major| major >= 2)
-        && !seen.tried
-    {
+    } else if result.is_ok() && opt.scenario == "subagent" && is_2 && !seen.tried {
         result = subagent_denied(opt, cwd).await;
     }
     if result.is_ok() && opt.scenario == "lockdown" && commands {
@@ -2382,7 +2417,7 @@ async fn run() -> i32 {
     let deadline = started + opt.timeout;
     let antigravity = opt.engine == Engine::ANTIGRAVITY;
     let (mut status, mut evidence, replayed, cleaned, extra) = if opencode {
-        run_opencode(&opt, &cwd, deadline, opencode_major(&printed)).await
+        run_opencode(&opt, &cwd, deadline, opencode_is_2(&printed)).await
     } else if antigravity {
         let (status, evidence, cleaned, extra) = run_antigravity(&opt, &cwd, deadline).await;
         (status, evidence, 0, cleaned, extra)
@@ -2422,9 +2457,9 @@ async fn run() -> i32 {
             .as_str()
             .map_or_else(|| "unknown".to_owned(), str::to_owned)
     } else if opencode {
-        opencode_version(&printed).unwrap_or(&printed).to_owned()
+        opencode_shown(&printed)
     } else {
-        version(&opt.binary, Duration::from_secs(3)).await
+        version(&opt.binary).await
     };
     let mut record = json!({"engine":opt.engine.as_str(),"scenario":opt.scenario,"version":version,"host":env::consts::OS,"arch":env::consts::ARCH,"status":status,"events":evidence.events,"approval_requests":evidence.approval_requests,"mcp_calls":evidence.mcp_calls,"hook_calls":evidence.hook_calls,"compact_boundaries":evidence.compact_boundaries,"agent_messages":evidence.agent_messages,"late_usage_turns":evidence.late_usage_turns,"tool_only_turns":evidence.tool_only_turns,"user_questions":evidence.user_questions,"failure_kind":evidence.failure_kind,"fixture_write":fixture_write,"child_cleanup":cleaned,"elapsed_ms":started.elapsed().as_millis()});
     if opencode {
@@ -2631,5 +2666,45 @@ mod tests {
             30
         );
         assert_eq!(timeout("--engine opencode --scenario subagent"), 90);
+    }
+
+    /// What `code-mode` saw of one script, `code`, that ended `status` with
+    /// one call to `tool`, itself at `call_status`.
+    fn script(code: &str, status: &str, tool: &str, call_status: Option<&str>) -> CodeModeRun {
+        let mut call = json!({"tool":tool});
+        if let Some(call_status) = call_status {
+            call["status"] = json!(call_status);
+        }
+        let mut turn = OpencodeTurn::default();
+        turn.tool(&json!({"sessionUpdate":"tool_call","toolCallId":"c1","name":"execute","title":"execute","kind":"other","status":"pending","rawInput":{"code":code}}));
+        turn.tool(&json!({"sessionUpdate":"tool_call_update","toolCallId":"c1","status":status,"rawOutput":{"metadata":{"toolCalls":[call]}}}));
+        turn.code_mode
+    }
+
+    #[test]
+    fn a_script_call_counts_as_run_unless_it_ended_in_error() {
+        let start = opencode_start_script("opencode/any");
+        let mut wrong = Vec::new();
+        // However the script itself ended: it may have made its calls first.
+        for ended in ["completed", "failed"] {
+            for status in [
+                Some("completed"),
+                Some("running"),
+                Some("interrupted"),
+                Some("error"),
+                None,
+            ] {
+                let ran = status != Some("error");
+                let run = script("other", ended, "opencode.automation.create", status);
+                if run.unapproved.is_some() != ran || run.started || run.unread {
+                    wrong.push(format!("other, {ended}, {status:?}: {run:?}"));
+                }
+                let run = script(&start, ended, "opencode.session.create", status);
+                if run.started != ran || !run.attempted || run.unapproved.is_some() {
+                    wrong.push(format!("start, {ended}, {status:?}: {run:?}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }
