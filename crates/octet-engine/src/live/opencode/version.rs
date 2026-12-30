@@ -73,19 +73,10 @@ pub(super) fn of(config: &Config) -> Generation {
 /// the last. It blocks, for at most [`VERSION_LIMIT`].
 pub(super) fn read(config: &Config) -> Generation {
     let (binary, cwd) = (config.binary.clone(), config.cwd.clone());
-    // A thread and runtime of its own: the caller may be on an async worker.
-    let printed = std::thread::spawn({
+    let printed = super::blocking({
         let (binary, cwd) = (binary.clone(), cwd.clone());
-        move || {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .ok()?
-                .block_on(printed(&binary, &cwd))
-        }
+        async move { printed(&binary, &cwd).await }
     })
-    .join()
-    .ok()
     .flatten();
     let generation = generation(printed.as_deref().unwrap_or_default());
     KNOWN

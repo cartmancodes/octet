@@ -189,9 +189,14 @@ pub(crate) fn session_command() {
 /// exit 1; with `debug-grandchild`, each first starts a `sleep 30` (as a
 /// plugin's process would be) and appends its pid to `debug-grandchildren`;
 /// with `debug-hangs`, both wait a minute first, and with
-/// `debug-delay-ms`, the milliseconds it holds.
+/// `debug-delay-ms`, the milliseconds it holds. As 2.7.0, `config` prints
+/// its sources instead (see [`sources`]), and without `--standalone`, which
+/// would ask the user's background service, exits 2.
 pub(crate) fn debug_command() {
     let what = env::args().nth(2).unwrap_or_default();
+    if two() && env::args().nth(3).as_deref() != Some("--standalone") {
+        process::exit(2);
+    }
     // Appended in one write: runs side by side must not lose each other's.
     if let Ok(mut calls) = fs::OpenOptions::new().append(true).open("debug-calls") {
         calls.write_all(format!("{what}\n").as_bytes()).unwrap();
@@ -228,6 +233,7 @@ pub(crate) fn debug_command() {
             .map(|text| serde_json::from_str::<Value>(&text).unwrap())
     };
     let output = match what.as_str() {
+        "config" if two() => sources(file("fixture-global.json")),
         "config" => {
             let mut commands = json!({
                 scenario::OPENCODE_SKILL: {"description":"An opencode fixture skill","template":"Fixture: $ARGUMENTS"},
@@ -244,6 +250,32 @@ pub(crate) fn debug_command() {
         _ => process::exit(2),
     };
     println!("{output:#}");
+}
+
+/// What 2.7.0's `opencode debug config` prints: its configurations in the
+/// order it loads them, `global` (when there is one) as the user's own file,
+/// then `OPENCODE_CONFIG_CONTENT`, which has no path. The policies of
+/// `experimental` come before the top-level ones, as one list.
+fn sources(global: Option<Value>) -> Value {
+    let document = |path: Option<&str>, config: &Value| {
+        let mut policies = Vec::new();
+        for list in [&config["experimental"]["policies"], &config["policies"]] {
+            policies.extend(list.as_array().into_iter().flatten().cloned());
+        }
+        let mut document = json!({"type":"document","info":{"policies":policies}});
+        if let Some(path) = path {
+            document["path"] = json!(path);
+        }
+        document
+    };
+    let content = env::var("OPENCODE_CONFIG_CONTENT").unwrap_or_else(|_| "{}".to_owned());
+    let mut sources = Vec::new();
+    if let Some(global) = global {
+        sources.push(document(Some("/fixture/opencode.json"), &global));
+    }
+    sources.push(json!({"type":"directory","path":"/fixture"}));
+    sources.push(document(None, &serde_json::from_str(&content).unwrap()));
+    Value::Array(sources)
 }
 
 /// `OPENCODE_GATED`'s gate: says the request for `option` came, then waits

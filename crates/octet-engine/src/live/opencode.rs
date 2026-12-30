@@ -17,6 +17,7 @@ use std::{
 use tokio::time::Instant;
 
 mod commands;
+mod policy;
 mod version;
 
 use version::Generation;
@@ -76,6 +77,10 @@ fn start(config: Config, limits: Limits, channels: Channels) -> BoxFuture<Result
 /// `OPENCODE_PURE`, and its configuration (`"plugins": ["-*"]`) keeps a
 /// plugin from being set up while its module's code still runs. A probe,
 /// which sends no prompt, starts all the same.
+///
+/// And when the session is to start in a mode that asks and a 2.x would act
+/// on approvals it saved all the same, or does not say (see
+/// [`policy::check`]).
 fn prepare(config: &Config) -> Result<Prepared, String> {
     let generation = version::read(config);
     let flags = match (config.plugins.load, config.plugins.hooks) {
@@ -89,8 +94,28 @@ fn prepare(config: &Config) -> Result<Prepared, String> {
             "opencode 2 has no way to start without its plugins' code, and this opencode is a 2.x or \
              does not tell its version; start without {flags}"
         )),
-        _ => Ok(Prepared::default()),
+        _ => {
+            if generation == Generation::Two && asks(config.mode) && !config.catalog_only {
+                policy::check(config)?;
+            }
+            Ok(Prepared::default())
+        }
     }
+}
+
+/// What `future` gives, run to its end on a thread and runtime of its own,
+/// since the caller may be on an async worker; `None` when it panics or no
+/// runtime starts.
+fn blocking<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) -> Option<T> {
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build();
+        Some(runtime.ok()?.block_on(future))
+    })
+    .join()
+    .ok()
+    .flatten()
 }
 
 /// The most tool calls one turn remembers the names of.
@@ -1686,7 +1711,8 @@ fn edits_in(cwd: &Path) -> String {
 /// the top-level ones, and the last that matches decides, so Octet's goes at
 /// the end of the top-level ones, after the user's own. Across
 /// configurations the first one opencode loads decides, and the user's files
-/// load before `OPENCODE_CONFIG_CONTENT`: a policy there wins over this one.
+/// load before `OPENCODE_CONFIG_CONTENT`: a policy there wins over this one,
+/// so Octet asks opencode before it starts one (see [`policy::check`]).
 fn ignore_saved_approvals(content: &mut Ordered) {
     let mut policies: Vec<Box<RawValue>> = content
         .get("policies")

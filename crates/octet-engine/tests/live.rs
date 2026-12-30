@@ -8836,10 +8836,84 @@ async fn opencode_2_runs_no_command_in_any_mode() {
         assert_eq!((error, outcome), (None, Outcome::Completed));
         assert_eq!(text, scenario::OPENCODE_REPLY);
         stop(&handle, task).await;
-        // `opencode debug` cannot read the commands there: it is not run.
+        // `opencode debug` cannot read the commands there: a mode that asks
+        // runs it once, before the start, for the policies.
         let calls = std::fs::read_to_string(dir.path().join("debug-calls")).unwrap();
-        assert_eq!(calls, "", "{mode:?}");
+        let asks = matches!(mode, Mode::Ask | Mode::AcceptEdits);
+        assert_eq!(calls, if asks { "config\n" } else { "" }, "{mode:?}");
     }
+}
+/// The error a session in the fake opencode in `dir`, in `mode`, ends with
+/// before it is ready; `None` when it gets ready.
+async fn opencode_start_error(dir: &octet_testkit::TempDir, mode: Mode) -> Option<String> {
+    let mut c = opencode();
+    c.mode = mode;
+    c.cwd = dir.path().to_path_buf();
+    let (handle, mut events, task) = spawn(c);
+    let error = loop {
+        match next(&mut events).await {
+            Event::Error(error) => break Some(error),
+            Event::Ready { .. } => break None,
+            _ => {}
+        }
+    };
+    if error.is_some() {
+        ended(task).await;
+    } else {
+        stop(&handle, task).await;
+    }
+    error
+}
+#[tokio::test]
+async fn opencode_2_does_not_start_in_a_mode_that_asks_where_the_users_policy_keeps_saved_approvals()
+ {
+    let policy = |resource: &str, effect: &str| serde_json::json!({"action": "experimental.permission.save", "resource": resource, "effect": effect});
+    let dir = opencode_version_workspace("octet-opencode-2-policy", "2.7.0");
+    let global = |config: &serde_json::Value| {
+        std::fs::write(dir.path().join("fixture-global.json"), config.to_string()).unwrap();
+    };
+    for (config, resource) in [
+        (serde_json::json!({"policies": [policy("*", "allow")]}), "*"),
+        (
+            serde_json::json!({"experimental": {"policies": [policy("shell:touch *", "allow")]}}),
+            "shell:touch *",
+        ),
+    ] {
+        global(&config);
+        for mode in [Mode::Ask, Mode::AcceptEdits] {
+            let label = mode.label();
+            assert_eq!(
+                opencode_start_error(&dir, mode).await,
+                Some(format!(
+                    "opencode 2 would act unasked on approvals it once saved, so Octet does not start \
+                     it in {label}: /fixture/opencode.json has a policy that allows \
+                     experimental.permission.save for {resource}, which wins over Octet's. Remove that \
+                     policy, or start with --mode auto, which runs under opencode's own settings"
+                ))
+            );
+        }
+        assert_eq!(opencode_start_error(&dir, Mode::Auto).await, None);
+    }
+    // One that lets nothing through is no reason to refuse.
+    global(
+        &serde_json::json!({"policies": [policy("*", "allow"), policy("*", "deny"),
+        {"action": "tool.use", "resource": "*", "effect": "allow"}]}),
+    );
+    assert_eq!(opencode_start_error(&dir, Mode::Ask).await, None);
+    // Without an answer Octet cannot tell.
+    std::fs::write(dir.path().join("debug-fails"), "").unwrap();
+    let error = opencode_start_error(&dir, Mode::Ask).await.unwrap();
+    assert!(
+        error.starts_with(
+            "Octet could not check that opencode 2 ignores the approvals it once saved ("
+        ),
+        "{error}"
+    );
+    assert_eq!(opencode_start_error(&dir, Mode::Auto).await, None);
+    // The model list sends no prompt.
+    let mut c = opencode();
+    c.cwd = dir.path().to_path_buf();
+    probe(c, PROBE_LIMIT).await.unwrap();
 }
 #[tokio::test]
 async fn an_opencode_that_turns_out_to_be_2_after_a_1_x_start_is_stopped() {

@@ -528,11 +528,11 @@ pub(super) fn unnamed_output(what: &str) -> std::io::Result<std::fs::File> {
     Ok(file)
 }
 
-/// `opencode debug what`'s output, as JSON. It runs in a process group of
+/// `opencode debug what`'s output, as JSON; `what` may have flags. It runs in a process group of
 /// its own: it starts opencode, plugins included, and whatever those start
 /// is killed with it, whether it ends or is stopped (see
 /// [`octet_proc::GroupLeader`]).
-async fn debug_json(launch: &Launch, what: &str) -> Result<Value, String> {
+pub(super) async fn debug_json(launch: &Launch, what: &str) -> Result<Value, String> {
     let mut file = unnamed_output(what).map_err(|error| {
         format!("Octet could not make a file for opencode debug {what}: {error}")
     })?;
@@ -541,7 +541,8 @@ async fn debug_json(launch: &Launch, what: &str) -> Result<Value, String> {
     })?;
     let mut debug = octet_proc::GroupLeader::new(
         tokio::process::Command::new(&launch.binary)
-            .args(["debug", what])
+            .arg("debug")
+            .args(what.split(' '))
             .envs(launch.env.iter().cloned())
             .current_dir(&launch.cwd)
             .stdin(Stdio::null())

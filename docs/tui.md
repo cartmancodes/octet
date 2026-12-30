@@ -536,6 +536,14 @@ then asks for whatever your own settings ask for). One started in `auto` keeps
 them, so on 2.x it cannot switch to `ask` or `accept-edits`: Octet says so and
 names the options that resume it in that mode.
 
+A setting of yours can undo that: a policy in your own opencode configuration
+that allows `experimental.permission.save` (in `policies`, or in
+`experimental.policies`) wins over Octet's. So before a 2.x session starts in
+`ask` or `accept-edits`, Octet has opencode print the configuration it loads
+(`opencode debug config --standalone`), and does not start it when such a
+policy is there, naming its file, or when opencode gives no answer. Octet looks
+once, at the start: a policy you add while a session runs is not seen.
+
 opencode's slash commands and skills run in ways those agents cannot see,
 so in `ask` and `accept-edits` Octet checks each one before it sends it,
 against the definition opencode would run. opencode 1.18.25 loads its
