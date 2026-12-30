@@ -143,7 +143,7 @@ silently ignored.
 | Key | Meaning |
 |---|---|
 | `engine` | `claude`, `codex`, `opencode` or `antigravity`. |
-| `model` | The model ID. Not checked statically: a model the vendor refuses fails the run at the first turn. |
+| `model` | The model ID. One that cannot be a model name (empty, over 256 bytes, with spaces or control characters, or starting with `/` or `-`) is a validation error. Whether the vendor offers it is not checked: a model the vendor refuses fails the run at the first turn. |
 | `effort` | Reasoning effort, checked against what the engine takes. |
 | `mode` | `ask` (default), `accept-edits`, `auto` or `full-access`. |
 | `binary` | The vendor CLI to run (default: the provider's usual binary on `PATH`). A bare name is looked up on `PATH` (absolute entries only); a relative path such as `./bin/wrapper` is relative to the work tree (`--cwd`), not to where you ran `octet`. |
