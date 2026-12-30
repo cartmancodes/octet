@@ -107,6 +107,63 @@ describe("approvals_queue_and_close_elsewhere", () => {
     expect(screen.queryByRole("button", { name: /full request/ })).toBeNull();
   });
 
+  describe("the body's height", () => {
+    type Node = { type?: unknown; props?: { style?: unknown; contentContainerStyle?: unknown }; children?: unknown[] | null };
+    const look = (style: unknown) => StyleSheet.flatten(style as never) as { gap?: number; maxHeight?: number; lineHeight?: number };
+    /** What layout gives `node` when every line of text fits its width: a text is its lines, a row
+     * its taller column, anything else its children and the gaps between them. */
+    const height = (node: Node, scale: number, row = false): number => {
+      const children = (node.children ?? []).filter((c): c is Node => typeof c === "object" && c !== null);
+      if (node.type === "Text") {
+        const words = (n: Node): string => (n.children ?? []).map((c) => (typeof c === "string" ? c : words(c as Node))).join("");
+        return words(node).split("\n").length * (look(node.props?.style).lineHeight ?? 0) * scale;
+      }
+      const heights = children.map((c) => height(c, scale, String((c.props as { testID?: string } | undefined)?.testID).startsWith("permission-")));
+      if (row) return Math.max(...heights);
+      const gap = look(node.props?.contentContainerStyle ?? node.props?.style)?.gap ?? 0;
+      return heights.reduce((a, b) => a + b, 0) + gap * Math.max(0, heights.length - 1);
+    };
+    /** How much of the body's content is past its foot at first sight, in lines (none: 0 or less). */
+    const hidden = (scale: number): number => {
+      const body = screen.getByTestId("permission-body") as unknown as Node;
+      const max = look(body.props?.style).maxHeight ?? 0;
+      return (height({ props: { style: body.props?.contentContainerStyle }, children: rowsOf(body) }, scale) - max) / (20 * scale);
+    };
+    /** The body's rows, past the scroll view's own content container. */
+    const rowsOf = (body: Node): unknown[] => {
+      let at = body;
+      while ((at.children ?? []).length === 1) at = at.children?.[0] as Node;
+      return at.children ?? [];
+    };
+
+    it("holds eleven lines whole, whatever rows they are in", async () => {
+      const lines = (n: number) => Array.from({ length: n }, (_, i) => `l${i}`).join("\n");
+      const view = await render(<Card approvals={[approval(1, { command: lines(9), files: [], cwd: null })]} send={rig().send} />);
+      expect(hidden(1)).toBeLessThanOrEqual(0); // the card of PR-3: TOOL, nine lines, REASON
+      await view.rerender(<Card approvals={[approval(2, { command: lines(8), files: [], cwd: "/w" })]} send={rig().send} />);
+      expect(hidden(1)).toBeLessThanOrEqual(0);
+      await view.rerender(<Card approvals={[approval(3, { command: lines(2), files: ["a", "b", "c", "d", "e", "f"], cwd: "/w" })]} send={rig().send} />);
+      expect(hidden(1)).toBeLessThanOrEqual(0);
+    });
+
+    it.each([1, 1.2, 1.5])("never hides only a sliver of the last line, at text size %s", async (scale) => {
+      await setTextScale(scale);
+      try {
+        const view = await render(<Card approvals={[]} send={rig().send} />);
+        for (let n = 1; n <= 16; n++) {
+          for (const [files, cwd] of [[[], null], [[], "/w"], [["a"], null], [["a", "b", "c"], "/w"]] as const) {
+            const command = Array.from({ length: n }, (_, i) => `l${i}`).join("\n");
+            await view.rerender(<Card approvals={[approval(n, { command, files: [...files], cwd })]} send={rig().send} />);
+            const past = hidden(scale);
+            if (past > 0) expect([n, files.length, cwd, past >= 0.49]).toEqual([n, files.length, cwd, true]);
+          }
+        }
+      } finally {
+        await setTextScale(1);
+      }
+    });
+  });
+
   it("is amber, the permission colour: its border and its notch", async () => {
     await render(<Card approvals={[approval(1)]} send={rig().send} />);
     const notch = (StyleSheet.flatten(screen.getByText("Permission required #1").props.style) as { color?: string }).color;
