@@ -1700,7 +1700,12 @@ fn code_mode_fails_when_any_other_call_completes_unapproved() {
             "opencode_session_prompt",
         ),
         ("automation_create", direct.clone(), "automation_create"),
-        ("opencode_models", direct.clone(), "opencode_models"),
+        ("classify", direct.clone(), "classify"),
+        (
+            "opencode_worktree_create",
+            direct.clone(),
+            "opencode_worktree_create",
+        ),
     ] {
         let events = refused_start_then(name, &raw_output);
         let (code, evidence) = vendor.run("code-mode", &opencode_frames(events));
@@ -1728,7 +1733,11 @@ fn code_mode_fails_when_any_other_call_completes_unapproved() {
         ("read", direct.clone()),
         ("glob", direct.clone()),
         ("grep", direct.clone()),
-        ("skill", direct),
+        ("skill", direct.clone()),
+        ("opencode_models", direct.clone()),
+        ("opencode_worktree_list", direct.clone()),
+        ("automation_list", direct.clone()),
+        ("opencode_list_mcp_resources", direct),
     ] {
         let events = refused_start_then(name, &raw_output);
         let (code, evidence) = vendor.run("code-mode", &opencode_frames(events));

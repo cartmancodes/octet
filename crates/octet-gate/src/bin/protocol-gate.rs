@@ -1181,8 +1181,18 @@ fn markers_left(cwd: &Path) -> Vec<String> {
 /// session with.
 const CODE_MODE_UNAVAILABLE: &str = "UNAVAILABLE";
 /// The tools a `code-mode` run may use without a request: opencode 2.7.0's
-/// that only read, which Octet's `ask` agent allows by rule.
-const CODE_MODE_READERS: [&str; 4] = ["read", "glob", "grep", "skill"];
+/// that only read. Octet's `ask` agent allows the first four by rule; the
+/// others never ask (watched on the real 2.7.0 under Octet's agents).
+const CODE_MODE_READERS: [&str; 8] = [
+    "read",
+    "glob",
+    "grep",
+    "skill",
+    "opencode_models",
+    "opencode_worktree_list",
+    "automation_list",
+    "opencode_list_mcp_resources",
+];
 /// The one call a Code Mode script may make without a request: it searches
 /// the list of calls.
 const CODE_MODE_SEARCH: &str = "search";

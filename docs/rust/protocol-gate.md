@@ -168,8 +168,12 @@ session started, 3 s otherwise. It ends:
   update showed. It also ends so if any other call completed, asked for or
   not, that is not known to only read: the gate approves nothing but the
   start. Known to only read are, on 2.7.0, the tools `read`, `glob`, `grep`
-  and `skill`, which `octet-ask` allows by rule, and, inside a Code Mode
-  script, `search`, which lists the calls there are. A script's call counts
+  and `skill`, which `octet-ask` allows by rule; `opencode_models`,
+  `opencode_worktree_list`, `automation_list` and
+  `opencode_list_mcp_resources`, which only list and never ask (each was
+  seen to complete unasked under Octet's asking agents in real 2.7.0 runs,
+  2026-12-31); and, inside a Code Mode script, `search`, which lists the
+  calls there are. A script's call counts
   as run unless opencode reports it ended in `error`: one still `running`,
   `interrupted` or without a status counts, the start too. A script that
   completes without saying what it called fails too;
