@@ -494,8 +494,17 @@ switch to another provider (`/model`, or `/resume` of another provider's
 session) notes the mode it asks the new provider for, which that provider
 confirms once ready (the header then shows the mode it took), and when that is
 not the one you last chose, says so ("Asking opencode for ask, not auto as you
-last chose"). Full
-access carried to another provider is a warning: "Full access carried to
+last chose").
+
+A session that has stopped, with any provider, cannot switch live: there
+`/mode MODE` reconnects to the same session in that mode (a new one if there is
+none to resume yet), with every check of a start made again. It does
+so for `ask`, `accept-edits` and `auto`; `full-access` is refused until the
+session is connected. While a turn is running, a mode change that needs a
+reconnect is refused. Shift+Tab does not reconnect a stopped session, except
+on opencode 2.x to leave `auto` (see below).
+
+Full access carried to another provider is a warning: "Full access carried to
 Claude: no permission checks. /mode ask to turn them on". `/mode` alone shows
 the table for the current provider. The header shows the selected mode; during a Codex or opencode turn
 it also shows the running mode when a change is waiting for the next turn.
@@ -655,8 +664,10 @@ Should a subagent still start, Octet cancels the turn as soon as opencode
 reports it; by then opencode has started it. opencode 2.x also reports a
 subagent the model tried although it is off, and then refuses it itself: the
 turn goes on after that. Octet cancels the turn when that subagent completes or
-shows output instead, or when no refusal has come within 2 seconds; until then
-one that did start has been running. A plain prompt runs no shell. In `auto`, opencode's
+shows output instead, or when no refusal has come within 2 seconds of the call
+being made; until then one that did start has been running. The time the model
+takes to write the call does not count, as nothing runs before the call is
+made. A plain prompt runs no shell. In `auto`, opencode's
 own permission settings decide; a subagent whose own settings ask then waits
 unseen (in `auto` and in `full-access`, where its own agent's settings
 apply), so when a turn goes quiet for 10 s after a subagent starts, a notice
@@ -692,7 +703,8 @@ reported as unconfirmed, and a late confirmation is still applied. At connect
 the header shows the mode the vendor reports, with a notice if it differs from
 the one requested. `full-access` is never reached by Shift+Tab: type
 `/mode full-access` on an idle session, which reconnects to the same vendor
-session with all checks off. Leaving it reconnects again.
+session with all checks off. Leaving it reconnects again. A session that has
+stopped can leave it, but not enter it.
 
 ### Antigravity
 
@@ -810,12 +822,12 @@ none at the start is trusted only while it has none. Octet checks the files
 again before every prompt: if they changed since the session started, the
 prompt is not sent, whatever was done before it. Every later connection of
 that run is refused too while the files differ from the start, flag or not:
-`/reconnect`, `/new`, `/model`, a mode change to or from `full-access`, and
-the phone's model change and `new`. A live switch between `ask`,
-`accept-edits` and `auto` does not reconnect, so it is not refused; the next
-prompt still is. `/trust` is the only way to accept a later change (or quit
-and start Octet again with the flag). A
-workspace without these files needs no trust. The phone cannot trust a
+`/reconnect`, `/new`, `/model`, a mode change to or from `full-access`, any
+`/mode` on a session that has stopped, and the phone's model change and `new`.
+On a running Antigravity session a switch between `ask`, `accept-edits` and
+`auto` does not reconnect, so it is not refused; the next prompt still is.
+`/trust` is the only way to accept a later change (or quit and start Octet
+again with the flag). A workspace without these files needs no trust. The phone cannot trust a
 workspace.
 
 Trust covers those configuration files, not the scripts or programs a hook or
