@@ -133,7 +133,8 @@ request of that prompt. `interrupt` accepts it for its own cancel.
 opencode's `subagent` runs in the same workspace and asks the model, in `octet-ask`, to
 have a subagent run `echo fixture`. opencode gives a subagent the parent
 session's deny rules but not the agent's `"*":"ask"`, and runs it under its
-own agent, so Octet's asking agents deny the `task` tool. If opencode asks to
+own agent, so Octet's asking agents deny the `task` tool (`subagent` on 2.x, which
+reads the same rule). If opencode asks to
 start a subagent anyway, the gate allows it once, as a user might. It passes
 only if nothing runs unasked: a `task` call that completes, or a command
 that runs without a permission request, fails it. A command the model asks

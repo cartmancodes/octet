@@ -1609,3 +1609,34 @@ fn code_mode_is_unsupported_before_opencode_2() {
         assert!(stderr.contains(why), "{printed}: {stderr}");
     }
 }
+
+#[test]
+fn subagent_knows_the_tool_by_opencode_2s_name() {
+    // 1.x's `task` tool is `subagent` on 2.x, its input naming an `agent`.
+    let vendor = ScriptedOpencode::new("octet-gate-subagent-2");
+    vendor.says("version", "opencode v2.7.0");
+    let input = json!({"agent":"general","description":"Run it","prompt":"run echo fixture"});
+    let call = json!({"sessionUpdate":"tool_call","toolCallId":"t1","name":"subagent","title":"subagent","kind":"think","status":"pending","rawInput":{}});
+    let ask = opencode_ask(
+        0,
+        &json!({"toolCallId":"t1","name":"subagent","title":"subagent","kind":"think","status":"pending","rawInput":input}),
+    );
+    let done = json!({"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed","rawOutput":{"metadata":{"sessionID":"ses_child","status":"running"}}});
+    for asked in [true, false] {
+        let mut events = vec![opencode_update(&call)];
+        events.extend(asked.then(|| ask.clone()));
+        events.push(opencode_update(&done));
+        let (code, evidence) = vendor.run("subagent", &opencode_frames(events));
+        assert_eq!(code, Some(1), "{evidence}");
+        assert_eq!(
+            evidence["status"],
+            "failed: protocol: a subagent ran outside Octet's permission requests"
+        );
+        if asked {
+            assert_eq!(
+                sent_answer(vendor.root.path(), 0)["result"]["outcome"]["optionId"],
+                "once"
+            );
+        }
+    }
+}

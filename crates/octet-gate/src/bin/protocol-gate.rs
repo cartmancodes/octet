@@ -12,8 +12,8 @@ use octet_gate::{
     claude_fixture_allow, claude_fixture_hook_response, claude_fixture_mcp_response,
     claude_fixture_mcp_tool_allow, codex_fixture_allow, codex_fixture_user_input,
     opencode_agent_denies, opencode_fixture_allow, opencode_is_fixture_request,
-    opencode_is_lockdown_request, opencode_is_start, opencode_major, opencode_start_allow,
-    opencode_start_script, opencode_task_allow, opencode_version,
+    opencode_is_lockdown_request, opencode_is_start, opencode_is_subagent_tool, opencode_major,
+    opencode_start_allow, opencode_start_script, opencode_task_allow, opencode_version,
 };
 use serde_json::{Value, json};
 use std::{
@@ -1171,9 +1171,9 @@ struct OpencodeTurn {
     kinds: Vec<(String, String)>,
     /// Calls that changed something without a permission request.
     unasked: u64,
-    /// The `task` calls (subagents) seen, by ID.
+    /// The calls that start a subagent seen, by ID.
     tasks: HashSet<String>,
-    /// `task` calls that completed: a subagent ran, under an agent of its
+    /// Those that completed: a subagent ran, under an agent of its
     /// own whose tools the parent session does not see.
     subagents: u64,
     /// `code-mode`'s start calls seen, by ID.
@@ -1206,7 +1206,10 @@ impl OpencodeTurn {
         }
         // opencode names a call after its tool in its first frame; a task's
         // input names the subagent.
-        let task = update["title"] == "task" || update.pointer("/rawInput/subagent_type").is_some();
+        let task = update["title"]
+            .as_str()
+            .is_some_and(opencode_is_subagent_tool)
+            || update.pointer("/rawInput/subagent_type").is_some();
         if task && self.tasks.len() < OPENCODE_TOOL_LIMIT {
             self.tasks.insert(id.clone());
         }

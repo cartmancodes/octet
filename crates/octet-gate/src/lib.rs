@@ -332,7 +332,13 @@ pub fn opencode_is_fixture_request(value: &Value) -> bool {
     opencode_fixture_command(value).is_some()
 }
 
-/// Allows a request to start a subagent (opencode's `task` tool), once,
+/// Whether `title` is opencode's tool that starts a subagent: `task` on 1.x,
+/// `subagent` on 2.x.
+pub fn opencode_is_subagent_tool(title: &str) -> bool {
+    matches!(title, "task" | "subagent")
+}
+
+/// Allows a request to start a subagent ([`opencode_is_subagent_tool`]), once,
 /// as a user might: `subagent` then checks the subagent cannot act unasked.
 /// `None` for any other request.
 pub fn opencode_task_allow(value: &Value) -> Option<Value> {
@@ -340,7 +346,7 @@ pub fn opencode_task_allow(value: &Value) -> Option<Value> {
         return None;
     }
     let call = value.pointer("/params/toolCall")?;
-    if call.get("title")?.as_str()? != "task" {
+    if !opencode_is_subagent_tool(call.get("title")?.as_str()?) {
         return None;
     }
     opencode_allow_once(value)
