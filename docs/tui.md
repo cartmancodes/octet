@@ -507,7 +507,7 @@ it also shows the running mode when a change is waiting for the next turn.
 | `full-access` | `bypassPermissions` | danger-full-access · never · user | `octet-full-access` | `default` with `toolPermission` set to `always-proceed` |
 
 `auto` hands approval decisions to the vendor's own reviewer; Octet never
-answers a vendor approval by itself. When you deny an opencode 2.x approval,
+allows a vendor approval by itself (on opencode 2.x it refuses a few; see below). When you deny an opencode 2.x approval,
 opencode stops the turn there; Octet shows it finished, as on 1.x, not
 interrupted. opencode's `ask` and `accept-edits`
 agents turn subagents (its `task` tool) off: opencode runs a subagent under
