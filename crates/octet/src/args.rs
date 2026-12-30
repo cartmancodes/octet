@@ -1222,10 +1222,10 @@ mod tests {
 
     #[test]
     fn a_text_that_cannot_be_a_model_id_is_a_usage_error() {
-        // The same rule as `/model`: never a mistyped command, whitespace
-        // or a control character.
+        // The same rule as `/model`: never a mistyped command, an option to
+        // the vendor's CLI, whitespace or a control character.
         let message = octet_core::SelectionError::InvalidModel.to_string();
-        for bad in ["/bogus-id", "two words", "bell\u{7}", ""] {
+        for bad in ["/bogus-id", "two words", "bell\u{7}", "", "-", "-v"] {
             assert_eq!(error(&["--model", bad]), message, "{bad:?}");
         }
         assert_eq!(

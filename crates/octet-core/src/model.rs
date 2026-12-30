@@ -107,11 +107,12 @@ impl Selection {
 /// Whether `name` can be a model ID, for `/model` and `--model` alike: a
 /// vendor identifier (not empty, at most 256 bytes, no control characters)
 /// with no whitespace, and not starting with `/`, which is a mistyped
-/// command (`/model /bogus-id`). A name outside the vendor's list passes.
+/// command (`/model /bogus-id`), or `-`, which would be an option on
+/// Claude's command line. A name outside the vendor's list passes.
 #[must_use]
 pub fn valid_model(name: &str) -> bool {
     octet_engine::live::valid_identifier(name)
-        && !name.starts_with('/')
+        && !name.starts_with(['/', '-'])
         && !name.chars().any(char::is_whitespace)
 }
 /// Whether `value` is one plain command-line word: not empty, not starting
@@ -510,7 +511,16 @@ mod tests {
                 "{bad:?}"
             );
         }
-        for bad in ["/bogus-id", "a b", "tab\tid", "", "bell\u{7}"] {
+        for bad in [
+            "/bogus-id",
+            "a b",
+            "tab\tid",
+            "",
+            "bell\u{7}",
+            "-",
+            "-v",
+            "--x",
+        ] {
             assert!(!valid_model(bad), "{bad:?}");
         }
         for good in [

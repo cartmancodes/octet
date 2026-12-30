@@ -770,7 +770,8 @@ passes the name to that CLI; it does not maintain a hard-coded catalog or guaran
 that every name is available. Vendor errors remain visible in the conversation.
 A text that cannot be a model name is refused before any reconnect, by `/model`
 and by `--model` alike: one that is empty, over 256 bytes, has spaces or control
-characters, or starts with `/` (a mistyped command, as in `/model /bogus-id`).
+characters, or starts with `/` (a mistyped command, as in `/model /bogus-id`)
+or `-` (an option, as in `--model -v`).
 
 Model changes require an idle session. Changing models within one provider
 reconnects with the existing vendor session ID. Switching providers starts a new
