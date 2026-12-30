@@ -919,6 +919,42 @@ fn reconnect_keeps_the_visible_conversation() {
 }
 
 #[test]
+fn a_reconnect_and_a_fork_check_an_opencode_2_session_again() {
+    let work = octet_testkit::TempDir::new("octet-pty-opencode-2");
+    fs::create_dir_all(work.path()).unwrap();
+    let at = |name: &str| work.path().join(name);
+    fs::write(at("fixture-version"), "2.7.0").unwrap();
+    for command in ["/reconnect", "/fork"] {
+        let _ = fs::remove_file(at("api-calls"));
+        let child = octet_testkit::protocol_child();
+        let mut p = Pty::spawn_with(&[
+            "--engine",
+            "opencode",
+            "--binary",
+            child.to_str().unwrap(),
+            "--cwd",
+            work.path().to_str().unwrap(),
+        ]);
+        p.wait(|p| p.screen_shows("● ready"));
+        p.send(b"hello\r");
+        p.wait(|p| p.count("finished") == 1);
+        p.wait(|p| p.output.windows(9).any(|w| w == b"completed"));
+        assert!(!at("api-calls").exists(), "a new session was read");
+        // Meanwhile something gave the session permissions.
+        let rules = r#"[{"action":"*","resource":"*","effect":"allow"}]"#;
+        fs::write(at("fixture-session-permissions.json"), rules).unwrap();
+        p.send(format!("{command}\r").as_bytes());
+        p.wait(|p| p.screen_shows("permissions of its own"));
+        assert_eq!(p.count("ready"), 1, "{command}");
+        let read = fs::read_to_string(at("api-calls")).unwrap();
+        assert_eq!(read, "fixture-ses\n", "{command}");
+        fs::remove_file(at("fixture-session-permissions.json")).unwrap();
+        p.quit();
+        p.finish();
+    }
+}
+
+#[test]
 fn keys_typed_with_a_reconnect_reach_the_next_session() {
     for command in ["/reconnect", "/new"] {
         let mut p = Pty::spawn();

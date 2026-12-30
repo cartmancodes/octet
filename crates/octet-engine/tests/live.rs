@@ -9015,9 +9015,20 @@ async fn opencode_2_runs_no_command_in_any_mode() {
 /// The error a session in the fake opencode in `dir`, in `mode`, ends with
 /// before it is ready; `None` when it gets ready.
 async fn opencode_start_error(dir: &octet_testkit::TempDir, mode: Mode) -> Option<String> {
+    opencode_open_error(dir, mode, None, false).await
+}
+/// [`opencode_start_error`], for a session that resumes `resume`, or forks it.
+async fn opencode_open_error(
+    dir: &octet_testkit::TempDir,
+    mode: Mode,
+    resume: Option<&str>,
+    fork: bool,
+) -> Option<String> {
     let mut c = opencode();
     c.mode = mode;
     c.cwd = dir.path().to_path_buf();
+    c.resume = resume.map(str::to_owned);
+    c.fork = fork;
     let (handle, mut events, task) = spawn(c);
     let error = loop {
         match next(&mut events).await {
@@ -9101,6 +9112,143 @@ async fn an_opencode_that_turns_out_to_be_2_after_a_1_x_start_is_stopped() {
         "opencode changed to 2.7.0 while Octet started it as a 1.x; connect again"
     );
     ended(task).await;
+}
+#[tokio::test]
+async fn opencode_2_does_not_open_a_session_with_permissions_of_its_own_in_a_mode_that_asks() {
+    let dir = opencode_version_workspace("octet-opencode-2-session", "2.7.0");
+    let at = |name: &str| dir.path().join(name);
+    let rules = at("fixture-session-permissions.json");
+    let own = |mode: Mode| {
+        let mode = mode.label();
+        Some(format!(
+            "This opencode session has permissions of its own, which opencode 2 puts above Octet's, so \
+             Octet does not open it in {mode}. Start a new session, or resume it with --mode auto, \
+             which runs under opencode's own settings"
+        ))
+    };
+    for fork in [false, true] {
+        for given in [
+            r#"[{"action":"*","resource":"*","effect":"allow"}]"#,
+            r#"[{"action":"question","resource":"*","effect":"deny"}]"#,
+            r#""allow""#,
+        ] {
+            std::fs::write(&rules, given).unwrap();
+            for mode in [Mode::Ask, Mode::AcceptEdits] {
+                let error = opencode_open_error(&dir, mode, Some("ses-1"), fork).await;
+                assert_eq!(error, own(mode), "{given} {fork}");
+            }
+            let auto = opencode_open_error(&dir, Mode::Auto, Some("ses-1"), fork).await;
+            assert_eq!(auto, None);
+        }
+        // None, however that is said.
+        for given in ["[]", "null"] {
+            std::fs::write(&rules, given).unwrap();
+            let error = opencode_open_error(&dir, Mode::Ask, Some("ses-1"), fork).await;
+            assert_eq!(error, None, "{given}");
+        }
+        std::fs::remove_file(&rules).unwrap();
+        let error = opencode_open_error(&dir, Mode::Ask, Some("ses-1"), fork).await;
+        assert_eq!(error, None);
+    }
+    // A new session, and a probe, name none; neither does 1.x ask.
+    std::fs::write(&rules, r#"[{"action":"*"}]"#).unwrap();
+    std::fs::remove_file(at("api-calls")).unwrap();
+    assert_eq!(opencode_start_error(&dir, Mode::Ask).await, None);
+    let mut c = opencode();
+    c.cwd = dir.path().to_path_buf();
+    c.resume = Some("ses-1".into());
+    probe(c, PROBE_LIMIT).await.unwrap();
+    std::fs::write(at("fixture-version"), "1.18.25").unwrap();
+    let error = opencode_open_error(&dir, Mode::Ask, Some("ses-1"), false).await;
+    assert_eq!(error, None);
+    assert!(!at("api-calls").exists());
+}
+#[tokio::test]
+async fn an_opencode_2_session_octet_cannot_read_is_not_opened_in_a_mode_that_asks() {
+    let dir = opencode_version_workspace("octet-opencode-2-unread", "2.7.0");
+    let answers = dir.path().join("fixture-session.json");
+    for given in [
+        "",
+        "not json",
+        "[]",
+        r#"{"data":{}}"#,
+        r#"{"data":{"id":"ses-2"}}"#,
+        r#"{"id":"ses-1"}"#,
+    ] {
+        std::fs::write(&answers, given).unwrap();
+        let error = opencode_open_error(&dir, Mode::Ask, Some("ses-1"), false).await;
+        let error = error.unwrap_or_else(|| panic!("opened on {given:?}"));
+        assert!(
+            error.starts_with(
+                "Octet could not check whether this opencode session has permissions of its own ("
+            ),
+            "{error}"
+        );
+        assert!(error.contains("--mode auto"), "{error}");
+    }
+    std::fs::remove_file(&answers).unwrap();
+    std::fs::write(dir.path().join("api-fails"), "").unwrap();
+    let error = opencode_open_error(&dir, Mode::AcceptEdits, Some("ses-1"), true).await;
+    assert!(error.unwrap().contains("does not open it in accept-edits"));
+    let auto = opencode_open_error(&dir, Mode::Auto, Some("ses-1"), false).await;
+    assert_eq!(auto, None);
+}
+#[tokio::test]
+async fn stopping_an_opencode_session_does_not_wait_for_its_checks() {
+    for hangs in ["version-hangs", "debug-hangs", "api-hangs"] {
+        let dir = opencode_version_workspace("octet-opencode-2-stop", "2.7.0");
+        std::fs::write(dir.path().join(hangs), "").unwrap();
+        let mut c = opencode();
+        c.cwd = dir.path().to_path_buf();
+        c.resume = Some("ses-1".into());
+        let (handle, _events, task) = spawn(c);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let asked = std::time::Instant::now();
+        handle.shutdown();
+        tokio::time::timeout(Duration::from_secs(30), task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(asked.elapsed() < Duration::from_secs(3), "{hangs}");
+    }
+}
+#[tokio::test]
+async fn opencode_2_asks_before_it_removes_a_worktree_the_workspace_held_at_the_start() {
+    let dir = opencode_version_workspace("octet-opencode-2-worktrees", "2.7.0");
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-C",
+            ])
+            .arg(dir.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{done:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "a"]);
+    git(&["worktree", "add", "-q", ".worktrees/x y", "-b", "x"]);
+    git(&["worktree", "add", "-q", "1"]);
+    let outside = octet_testkit::TempDir::new("octet-opencode-2-outside");
+    git(&["worktree", "add", "-q", outside.path().to_str().unwrap()]);
+    // A session that starts in ask may switch to accept-edits.
+    for mode in [Mode::Ask, Mode::AcceptEdits] {
+        let echo = opencode_params_in(&dir, mode).await;
+        let content = echo["env"]["OPENCODE_CONFIG_CONTENT"].as_str().unwrap();
+        let content: serde_json::Value = serde_json::from_str(content).unwrap();
+        let edit = &content["agent"]["octet-accept-edits"]["permission"]["edit"];
+        for inside in [".worktrees/x y", "1"] {
+            let folder = dir.path().join(inside);
+            assert_eq!(edit[folder.to_str().unwrap()], "ask", "{edit}");
+        }
+        assert!(!edit.to_string().contains("opencode-2-outside"), "{edit}");
+        assert_eq!(edit[format!("{}/*", dir.path().display())], "allow");
+    }
 }
 #[tokio::test]
 async fn an_opencode_started_as_1_x_is_stopped_when_another_connection_has_read_the_update() {

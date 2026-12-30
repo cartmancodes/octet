@@ -18,7 +18,7 @@ const MAX_OUTPUT: u64 = 4096;
 
 /// The two kinds of opencode Octet starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Generation {
+pub(super) enum Generation {
     /// 1.x, and the versions before it.
     One,
     /// 2.0 and later; and any version Octet cannot read, since Octet then
@@ -49,48 +49,56 @@ fn is_number(part: &str) -> bool {
 }
 
 /// The generation of `config`'s opencode: the one its connection read as it
-/// was prepared, so every step of one launch goes by the same; read now for
+/// started, so every step of one launch goes by the same; read now for
 /// a caller without a connection (the protocol gate).
 pub(super) fn of(config: &Config) -> Generation {
-    config.opencode.unwrap_or_else(|| read(config))
+    if let Some(launched) = &config.opencode {
+        return launched.generation;
+    }
+    let config = config.clone();
+    super::blocking(async move { read(&config).await })
+        .and_then(Result::ok)
+        .unwrap_or(Generation::Two)
 }
 
 /// Runs `opencode --version` for `config`: once per connection, since the
-/// CLI may have been updated since the last. It blocks, for at most
+/// CLI may have been updated since the last. It takes at most
 /// [`VERSION_LIMIT`].
-pub(super) fn read(config: &Config) -> Generation {
-    let (binary, cwd) = (config.binary.clone(), config.cwd.clone());
-    let printed = super::blocking(async move { printed(&binary, &cwd).await }).flatten();
-    generation(printed.as_deref().unwrap_or_default())
+///
+/// # Errors
+///
+/// When the CLI does not start, or Octet cannot make a file for its output.
+pub(super) async fn read(config: &Config) -> std::io::Result<Generation> {
+    let printed = printed(&config.binary, &config.cwd).await?;
+    Ok(generation(printed.as_deref().unwrap_or_default()))
 }
 
-/// What `binary --version` prints when run in `cwd`; `None` when it does not
-/// start, fails, or takes too long. It gets a process group of its own,
-/// killed with whatever it started (see [`octet_proc::GroupLeader`]).
-async fn printed(binary: &Path, cwd: &Path) -> Option<String> {
-    let mut file = unnamed_output("version").ok()?;
-    let stdout = file.try_clone().ok()?;
+/// What `binary --version` prints when run in `cwd`; `None` when it fails or
+/// takes too long. It gets a process group of its own, killed with whatever
+/// it started (see [`octet_proc::GroupLeader`]).
+async fn printed(binary: &Path, cwd: &Path) -> std::io::Result<Option<String>> {
+    let mut file = unnamed_output("version")?;
     let mut version = octet_proc::GroupLeader::new(
         tokio::process::Command::new(binary)
             .arg("--version")
             .current_dir(cwd)
             .stdin(Stdio::null())
-            .stdout(Stdio::from(stdout))
+            .stdout(Stdio::from(file.try_clone()?))
             .stderr(Stdio::null())
             .kill_on_drop(true)
             .process_group(0)
-            .spawn()
-            .ok()?,
+            .spawn()?,
     );
     let exited = version.exited_within(VERSION_LIMIT).await;
     version.kill_group();
-    if !exited || !version.child().wait().await.ok()?.success() {
-        return None;
+    if !exited || !version.child().wait().await?.success() {
+        return Ok(None);
     }
     let mut text = String::new();
-    file.seek(std::io::SeekFrom::Start(0)).ok()?;
-    file.take(MAX_OUTPUT).read_to_string(&mut text).ok()?;
-    Some(text)
+    file.seek(std::io::SeekFrom::Start(0))?;
+    // Output that is not text is no version.
+    let read = file.take(MAX_OUTPUT).read_to_string(&mut text);
+    Ok(read.is_ok().then_some(text))
 }
 
 #[cfg(test)]

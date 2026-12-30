@@ -92,8 +92,12 @@ fn two() -> bool {
 
 /// `protocol-child --version`: 1.18.25 prints the version alone, 2.7.0 with
 /// its name. `none` hides the version from `initialize` alone.
-/// `fixture-cli-version` holds what to print instead.
+/// `fixture-cli-version` holds what to print instead; with `version-hangs`
+/// it waits a minute first.
 pub(crate) fn version_command() {
+    if fs::exists("version-hangs").unwrap_or(false) {
+        thread::sleep(Duration::from_secs(60));
+    }
     let version = version();
     if let Ok(text) = fs::read_to_string("fixture-cli-version") {
         print!("{text}");
@@ -179,6 +183,41 @@ pub(crate) fn session_command() {
         (Some("delete"), Some(id)) => fs::write(format!("deleted-{id}"), "").unwrap(),
         _ => process::exit(2),
     }
+}
+
+/// `protocol-child api --standalone session.get --param sessionID=<id>`: what
+/// 2.7.0 answers for a session, with the rules of its own that
+/// `fixture-session-permissions.json` in the working directory holds, or
+/// none. `fixture-session.json` there is printed instead of an answer. Each
+/// run appends the ID to `api-calls`. With `api-fails` it exits 1, and with
+/// `api-hangs` it waits a minute first.
+pub(crate) fn api_command() {
+    let args: Vec<String> = env::args().skip(2).collect();
+    let id = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["--standalone", "session.get", "--param", param] => param.strip_prefix("sessionID="),
+        _ => None,
+    };
+    let Some(id) = id else { process::exit(2) };
+    let mut calls = fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open("api-calls")
+        .unwrap();
+    writeln!(calls, "{id}").unwrap();
+    if fs::exists("api-hangs").unwrap_or(false) {
+        thread::sleep(Duration::from_secs(60));
+    }
+    if fs::exists("api-fails").unwrap_or(false) {
+        process::exit(1);
+    }
+    if let Ok(text) = fs::read_to_string("fixture-session.json") {
+        return print!("{text}");
+    }
+    let mut session = json!({"id":id,"title":"fixture"});
+    if let Ok(text) = fs::read_to_string("fixture-session-permissions.json") {
+        session["permissions"] = serde_json::from_str(&text).unwrap();
+    }
+    print!("{}", json!({"data":session}));
 }
 
 /// `protocol-child debug config|skill`: the stand-in for `opencode debug

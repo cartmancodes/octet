@@ -48,9 +48,14 @@ struct Held {
     waits: bool,
 }
 
+/// Why `engine`'s CLI did not start.
+pub(super) fn cannot_start(engine: Engine, error: &octet_proc::ProcessError) -> String {
+    format!("{CANNOT_START}{engine}: {error}. Install the CLI and sign in first.")
+}
+
 /// Runs one session with protocol `P` until it stops.
 pub(super) async fn run<P: Protocol>(
-    mut config: Config,
+    config: Config,
     limits: Limits,
     channels: Channels,
 ) -> Result<(), String> {
@@ -73,7 +78,6 @@ pub(super) async fn run<P: Protocol>(
         env,
         env_remove,
         secret,
-        opencode,
     } = {
         // A keychain read can take up to its deadline: off the async workers.
         let config = config.clone();
@@ -81,7 +85,6 @@ pub(super) async fn run<P: Protocol>(
             .await
             .map_err(|error| format!("Could not prepare the session: {error}"))??
     };
-    config.opencode = opencode;
     if let Some(secret) = &secret {
         // Set once, here; a driver that panics later is reported masked.
         let _ = key.set(secret.clone());
@@ -99,8 +102,7 @@ pub(super) async fn run<P: Protocol>(
     // once the CLI has stopped, and when the spawn fails.
     let _scratch = Scratch(scratch);
     let command = child_process(&config, P::launch_args(&config), env, env_remove);
-    let process = Process::spawn(&command)
-        .map_err(|e| format!("{CANNOT_START}{engine}: {e}. Install the CLI and sign in first."))?;
+    let process = Process::spawn(&command).map_err(|e| cannot_start(engine, &e))?;
     let mut driver = Driver {
         core: Core::new::<P>(config, limits, process, events, tools_ran),
         protocol: P::default(),

@@ -523,11 +523,14 @@ Console watches, and creating, changing, pausing, resuming or deleting an
 automation (listing them too needs no approval and still works). Creating a
 git worktree can run the project's start command, so Octet refuses that
 request itself in both modes, with a notice. In `accept-edits` on 2.x an edit
-outside the workspace asks, and so does removing a worktree outside it. A
-worktree inside the workspace (`.worktrees/x`, say) can be removed in
-`accept-edits` without asking, the uncommitted work in it included: opencode
-counts its removal as an edit there and has no rule for it alone. In `ask` it
-asks. `auto` and `full-access` keep all of these. Without asking, both agents
+outside the workspace asks, and so does removing a worktree. opencode counts
+that as an edit and has no rule for it alone, so Octet lists the worktrees
+inside the workspace (`.worktrees/x`, say) with git as the session starts, and
+has opencode ask for each. One that appears inside the workspace after the
+session started, or that belongs to another repository there, is removed in
+`accept-edits` without asking, the uncommitted work in it included; so are all
+of them when git cannot list them, which Octet then says. In `ask` every
+removal asks. `auto` and `full-access` keep all of these. Without asking, both agents
 may still read files, load a skill, list models, worktrees and automations, and
 have a text classified by a model. They may also list MCP resources without
 asking; reading one asks.
@@ -537,16 +540,29 @@ project, and applies them to every agent: `touch *` after one `touch`, any
 file after one edit. A session Octet starts in `ask` or `accept-edits` ignores
 them, for as long as it runs (so also after a switch to `auto`, where opencode
 then asks for whatever your own settings ask for). One started in `auto` keeps
-them, so on 2.x it cannot switch to `ask` or `accept-edits`: Octet says so and
-names the options that resume it in that mode.
+them.
 
 A setting of yours can undo that: a policy in your own opencode configuration
 that allows `experimental.permission.save` (in `policies`, or in
 `experimental.policies`) wins over Octet's. So before a 2.x session starts in
 `ask` or `accept-edits`, Octet has opencode print the configuration it loads
 (`opencode debug config --standalone`), and does not start it when such a
-policy is there, naming its file, or when opencode gives no answer. Octet looks
-once, at the start: a policy you add while a session runs is not seen.
+policy is there, naming its file, or when opencode gives no answer.
+
+An opencode 2.x session can also carry permissions of its own, given through
+opencode's API or by `opencode session import`, and those win over any agent's.
+So before Octet opens an existing 2.x session in `ask` or `accept-edits`
+(`--resume`, `/resume`, a fork, a reconnect, or from the phone), it has
+opencode print the session (`opencode api --standalone session.get`, about
+half a second, 20 s at most) and does not open one that has any, whatever they
+say, or that opencode does not print. Start a new session instead, or resume
+it with `--mode auto`, where opencode's own rules apply.
+
+Octet looks once, as opencode starts: a policy or a session's permissions
+added while it runs are not seen. In `auto` the model could add either without
+asking, so on 2.x a session that started in `auto`, or that you switched to it,
+does not switch back to `ask` or `accept-edits`: Octet says so and names the
+options that resume it in that mode, with those checks made again.
 
 opencode's slash commands and skills run in ways those agents cannot see,
 so in `ask` and `accept-edits` Octet checks each one before it sends it,
@@ -588,7 +604,9 @@ Octet could neither show it, cancel it nor hold the next prompt for it. It says
 so once at connect ("Octet cannot yet follow a command's turn on opencode 2") and
 again, in place of the turn, for each one you send; plain prompts work. A prompt
 that starts with `/` and a word counts as a command. The checks described here
-are 1.x's, and Octet does not run `opencode debug` on a 2.x.
+are 1.x's: Octet does not read a 2.x's commands and skills. The one `opencode
+debug` it runs there is `opencode debug config --standalone`, for the policies,
+before a session starts in `ask` or `accept-edits`.
 
 Under Octet's launch settings opencode takes commands from your own
 configuration (`~/.config/opencode` and `~/.opencode`: `opencode.json`,

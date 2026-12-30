@@ -44,6 +44,7 @@ fn main() {
             thread::sleep(Duration::from_secs(secs));
         }
         "debug" => opencode::debug_command(),
+        "api" => opencode::api_command(),
         "split" => {
             let mut stdout = io::stdout().lock();
             stdout.write_all(b"{\"part\":").unwrap();

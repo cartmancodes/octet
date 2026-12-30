@@ -17,21 +17,18 @@ const SAVED: &str = "experimental.permission.save";
 /// Checks that opencode, started as `config`'s session starts it, ignores
 /// the approvals it saved. `--standalone` keeps the question away from the
 /// user's background service, which was not started with Octet's policy. It
-/// blocks, for at most [`LIMIT`].
+/// takes at most [`LIMIT`].
 ///
 /// # Errors
 ///
 /// When it applies them, or gives no answer Octet can read.
-pub(super) fn check(config: &Config) -> Result<(), String> {
+pub(super) async fn check(config: &Config) -> Result<(), String> {
     let launch = Launch::of(config);
     let mode = config.mode.label();
-    let sources = super::blocking(async move {
-        tokio::time::timeout(LIMIT, debug_json(&launch, "config --standalone"))
-            .await
-            .unwrap_or_else(|_| Err("opencode debug config took too long".to_owned()))
-    })
-    .unwrap_or_else(|| Err("the check stopped".to_owned()))
-    .and_then(|sources| winner(&sources));
+    let sources = tokio::time::timeout(LIMIT, debug_json(&launch, "config --standalone"))
+        .await
+        .unwrap_or_else(|_| Err("opencode debug config took too long".to_owned()))
+        .and_then(|sources| winner(&sources));
     match sources {
         Ok(None) => Ok(()),
         Ok(Some((place, resource))) => Err(format!(

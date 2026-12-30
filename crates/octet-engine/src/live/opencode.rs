@@ -4,23 +4,30 @@
 //! model catalog, turns, skills and the probe.
 use super::{
     BoxFuture, Channels, Command, Config, DriverError, Event, ImageAttachment, Limits, Mode,
-    Outcome, Prepared, Provider, ToolCall, acp,
+    Outcome, Provider, ToolCall, acp,
     activity::one_line,
-    deadline_after,
+    deadline_after, no_prepare,
     protocol::{Core, Phase, Protocol},
     short, valid_identifier,
 };
 use serde_json::{Value, json, value::RawValue};
 use std::{
-    collections::HashMap, ffi::OsString, future::Future, path::Path, process::Stdio, time::Duration,
+    collections::HashMap,
+    ffi::OsString,
+    future::Future,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
 };
 use tokio::time::Instant;
 
 mod commands;
 mod policy;
+mod session;
 mod version;
+mod worktrees;
 
-pub use version::Generation;
+use version::Generation;
 
 pub use commands::{
     VERIFIED_VERSIONS as OPENCODE_VERIFIED_VERSIONS,
@@ -59,20 +66,44 @@ pub(super) const PROVIDER: Provider = Provider {
     own_model_words: &[],
     launch_args: <OpencodeProtocol as Protocol>::launch_args,
     launch_env,
-    prepare,
+    prepare: no_prepare,
     start,
 };
 
-/// Runs one opencode session through the shared driver.
-fn start(config: Config, limits: Limits, channels: Channels) -> BoxFuture<Result<(), String>> {
-    Box::pin(async move { super::driver::run::<OpencodeProtocol>(config, limits, channels).await })
+/// Runs one opencode session through the shared driver, after [`check`],
+/// which gives way to a stop. Every way of opening a session, a reconnect
+/// included, comes through here.
+fn start(mut config: Config, limits: Limits, channels: Channels) -> BoxFuture<Result<(), String>> {
+    Box::pin(async move {
+        let mut stopping = channels.stopping.clone();
+        tokio::select! {
+            biased;
+            // Dropping the check kills what it runs. A handle that is gone
+            // stops the session too.
+            _ = stopping.wait_for(|stopping| *stopping) => return Ok(()),
+            checked = check(&mut config) => checked?,
+        }
+        super::driver::run::<OpencodeProtocol>(config, limits, channels).await
+    })
+}
+
+/// What Octet learns before it starts an opencode, which the connection
+/// keeps, so every step of one launch goes by the same.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launched {
+    /// Which opencode it is.
+    generation: Generation,
+    /// The git worktrees inside the workspace (2.x, in a mode that asks).
+    worktrees: Vec<PathBuf>,
 }
 
 /// What runs before `opencode` starts, at every connection: Octet asks it
-/// for its version, which decides how it is started, and which the
-/// connection keeps (see [`version::of`]).
+/// for its version, which decides how it is started, and leaves what it
+/// learned in `config` (see [`Launched`]).
 ///
 /// # Errors
+///
+/// When opencode does not start.
 ///
 /// When the session is to be plugin-free and opencode is a 2.x: 2.7.0 ignores
 /// `OPENCODE_PURE`, and its configuration (`"plugins": ["-*"]`) keeps a
@@ -80,33 +111,49 @@ fn start(config: Config, limits: Limits, channels: Channels) -> BoxFuture<Result
 /// which sends no prompt, starts all the same.
 ///
 /// And when the session is to start in a mode that asks and a 2.x would act
-/// on approvals it saved all the same, or does not say (see
-/// [`policy::check`]).
-fn prepare(config: &Config) -> Result<Prepared, String> {
-    let mut config = config.clone();
-    let generation = version::read(&config);
-    config.opencode = Some(generation);
+/// on approvals it saved all the same (see [`policy::check`]), or on
+/// permissions of the session's own (see [`session::check`]), or does not
+/// say.
+async fn check(config: &mut Config) -> Result<(), String> {
+    let generation = version::read(config)
+        .await
+        .map_err(|error| super::driver::cannot_start(config.engine, &error.into()))?;
+    let mut worktrees = Vec::new();
     let flags = match (config.plugins.load, config.plugins.hooks) {
         (true, true) => None,
         (false, true) => Some("--no-plugins"),
         (true, false) => Some("--no-plugin-hooks"),
         (false, false) => Some("--no-plugins and --no-plugin-hooks"),
     };
-    match flags {
-        Some(flags) if generation == Generation::Two && !config.catalog_only => Err(format!(
+    let two = generation == Generation::Two && !config.catalog_only;
+    if let Some(flags) = flags.filter(|_| two) {
+        return Err(format!(
             "opencode 2 has no way to start without its plugins' code, and this opencode is a 2.x or \
              does not tell its version; start without {flags}"
-        )),
-        _ => {
-            if generation == Generation::Two && asks(config.mode) && !config.catalog_only {
-                policy::check(&config)?;
-            }
-            Ok(Prepared {
-                opencode: Some(generation),
-                ..Prepared::default()
-            })
+        ));
+    }
+    let asks = two && asks(config.mode);
+    if asks {
+        match worktrees::inside(&config.cwd).await {
+            Ok(found) => worktrees = found,
+            Err(why) => config.start_notices.push(format!(
+                "Octet could not list this workspace's git worktrees ({why}), so in accept-edits \
+                 opencode 2 removes one inside the workspace without asking"
+            )),
         }
     }
+    config.opencode = Some(Launched {
+        generation,
+        worktrees,
+    });
+    if asks {
+        policy::check(config).await?;
+        if let Some(id) = &config.resume {
+            // A fork takes the permissions of the session it is made from.
+            session::check(config, id, session::LIMIT).await?;
+        }
+    }
+    Ok(())
 }
 
 /// What `future` gives, run to its end on a thread and runtime of its own,
@@ -1571,7 +1618,7 @@ fn launch_env_for(
             Generation::One => (*definition).to_owned(),
             Generation::Two => definition.replacen(
                 r#""edit":"allow""#,
-                &format!(r#""edit":{}"#, edits_in(&config.cwd)),
+                &format!(r#""edit":{}"#, edits_in(config)),
                 1,
             ),
         };
@@ -1701,18 +1748,29 @@ fn user_objects(user: Option<&str>) -> (Ordered, Ordered, Option<String>) {
 /// path under `cwd` proceeds and any other asks. 2.x makes and removes git
 /// worktrees under that permission too, naming the folder's whole path; an
 /// edit in the workspace matches by its whole path as well as by the one
-/// relative to it. So a worktree inside the workspace is removed unasked:
-/// the request names its folder as it would a file, and 2.7.0 offers the
-/// tool by the `edit` permission alone, so a rule under the tool's own name
-/// does nothing. A workspace whose path is itself a pattern gets no rule of
-/// its own, so there every edit asks.
-fn edits_in(cwd: &Path) -> String {
-    let inside = cwd
+/// relative to it. The request to remove a worktree names its folder as it
+/// would a file, and 2.7.0 offers the tool by the `edit` permission alone, so
+/// a rule under the tool's own name does nothing: each worktree inside the
+/// workspace that Octet found as it started opencode asks by its exact
+/// folder, and one that appears later is removed unasked. A workspace whose
+/// path is itself a pattern gets no rule of its own, so there every edit asks.
+fn edits_in(config: &Config) -> String {
+    let inside = config
+        .cwd
         .to_str()
         .filter(|cwd| !cwd.contains(['*', '?']))
         .map(|cwd| Value::String(format!("{}/*", cwd.trim_end_matches('/'))))
         .map_or_else(String::new, |inside| format!(r#",{inside}:"allow""#));
-    format!(r#"{{"*":"allow","/*":"ask"{inside}}}"#)
+    let launched = config.opencode.iter();
+    let worktrees: Vec<String> = launched
+        .flat_map(|launched| &launched.worktrees)
+        .map(|folder| Value::String(folder.to_string_lossy().into_owned()))
+        .map(|folder| format!(r#",{folder}:"ask""#))
+        .collect();
+    format!(
+        r#"{{"*":"allow","/*":"ask"{inside}{}}}"#,
+        worktrees.concat()
+    )
 }
 
 /// Has opencode 2.x ignore, for this process, the approvals it saved when
