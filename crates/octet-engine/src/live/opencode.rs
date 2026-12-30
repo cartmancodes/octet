@@ -249,10 +249,13 @@ pub(super) struct OpencodeProtocol {
     subagent_quiet: Option<Instant>,
     /// That silence has been reported this turn.
     subagent_noted: bool,
-    /// opencode 2.x was started without the policy that has it ignore the
-    /// approvals it saved (see [`ignore_saved_approvals`]), so its asking
-    /// agents may act unasked, and Octet does not switch to one.
-    saved_approvals_apply: bool,
+    /// opencode is a 2.x and the session has been sent to a mode that does
+    /// not ask, or started in one. What makes it ask is checked, and set,
+    /// only as it starts (see [`check`] and [`ignore_saved_approvals`]), and
+    /// the model may since have undone it: it could have given the session
+    /// permissions of its own, or the configuration a policy. So Octet does
+    /// not switch to a mode that asks.
+    left_asking: bool,
 }
 
 /// Why opencode's command `name` (`None`: one it did not name) cannot run
@@ -406,8 +409,7 @@ impl Protocol for OpencodeProtocol {
         if let Some(notice) = user_objects(user.as_deref()).2 {
             core.emit(Event::Notice(notice))?;
         }
-        self.saved_approvals_apply =
-            version::of(&core.config) == Generation::Two && !asks(core.config.mode);
+        self.left_asking = version::of(&core.config) == Generation::Two && !asks(core.config.mode);
         let params = json!({"protocolVersion": 1, "clientCapabilities": {}});
         self.request(core, Outstanding::Initialize, "initialize", params)
             .await
@@ -469,17 +471,18 @@ impl Protocol for OpencodeProtocol {
         if self.switches.refuse_when_full(core, PROVIDER.title)? {
             return Ok(());
         }
-        if self.saved_approvals_apply && asks(target) {
+        if self.left_asking && asks(target) {
             let mode = target.label();
             core.emit(Event::Notice(format!(
-                "opencode did not switch to {mode}: this session started in {}, so opencode 2 would act \
-                 unasked on approvals it once saved. To continue it in {mode}, start Octet with \
-                 --engine opencode --mode {mode} --resume {}",
-                core.config.mode.label(),
+                "opencode did not switch to {mode}: this session has been in a mode that does \
+                 not ask, and Octet checks that opencode 2 will ask only as it starts it. To continue \
+                 the session in {mode}, start Octet with --engine opencode --mode {mode} --resume {}",
                 core.session
             )))?;
             return core.emit(Event::ModeChanged(core.mode));
         }
+        // Set as it is sent: opencode may apply it whatever its reply.
+        self.left_asking |= version::of(&core.config) == Generation::Two && !asks(target);
         let switch = Switch {
             target,
             mid_turn: core.phase.is_running(),

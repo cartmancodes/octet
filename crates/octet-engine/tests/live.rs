@@ -8834,8 +8834,64 @@ async fn an_opencode_session_started_in_auto_does_not_switch_to_a_mode_that_asks
         assert_eq!(echo["modes"], serde_json::json!(["build"]));
         stop(&handle, task).await;
     }
-    // One started in a mode that asks switches both ways.
-    let dir = opencode_version_workspace("octet-opencode-2-switch", "2.7.0");
+}
+#[tokio::test]
+async fn an_opencode_2_session_that_left_the_asking_modes_does_not_switch_back() {
+    // In auto the model could have given the session rules of its own, or
+    // the user's configuration a policy; both are read only at a start.
+    let dir = opencode_version_workspace("octet-opencode-2-back", "2.7.0");
+    let (handle, mut events, task) = opencode_session_in(&dir, Mode::Ask, Limits::default()).await;
+    wait_for(&mut events, |e| matches!(e, Event::ModeChanged(_))).await;
+    switch_to(&handle, &mut events, Mode::AcceptEdits).await;
+    switch_to(&handle, &mut events, Mode::Ask).await;
+    switch_to(&handle, &mut events, Mode::Auto).await;
+    for target in [Mode::Ask, Mode::AcceptEdits] {
+        handle.send(Command::SetMode(target)).unwrap();
+        let notice = wait_for(&mut events, |e| {
+            matches!(e, Event::Notice(_) | Event::ModeChanged(_))
+        })
+        .await;
+        let Event::Notice(notice) = notice else {
+            panic!("{notice:?}");
+        };
+        let label = target.label();
+        assert_eq!(
+            notice,
+            format!(
+                "opencode did not switch to {label}: this session has been in a mode that does not \
+                 ask, and Octet checks that opencode 2 will ask only as it starts it. To continue the \
+                 session in {label}, start Octet with --engine opencode --mode {label} --resume \
+                 fixture-ses"
+            )
+        );
+        assert!(matches!(
+            next(&mut events).await,
+            Event::ModeChanged(Mode::Auto)
+        ));
+    }
+    stop(&handle, task).await;
+    // Nor while the switch away from them is not yet confirmed.
+    let (handle, mut events, task) = opencode_session_in(&dir, Mode::Ask, Limits::default()).await;
+    wait_for(&mut events, |e| matches!(e, Event::ModeChanged(_))).await;
+    handle.send(Command::SetMode(Mode::Auto)).unwrap();
+    handle.send(Command::SetMode(Mode::AcceptEdits)).unwrap();
+    wait_for(&mut events, |e| {
+        matches!(e, Event::Notice(notice) if notice.contains("did not switch to accept-edits")
+            || notice.contains("already pending"))
+    })
+    .await;
+    let (_, _, text) = turn_end(
+        &handle,
+        &mut events,
+        Command::Prompt(scenario::PARAMS.into()),
+    )
+    .await;
+    let echo: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let modes = echo["modes"].as_array().unwrap();
+    assert_eq!(modes.last().unwrap(), "build", "{modes:?}");
+    stop(&handle, task).await;
+    // 1.x has neither.
+    std::fs::write(dir.path().join("fixture-version"), "1.18.25").unwrap();
     let (handle, mut events, task) = opencode_session_in(&dir, Mode::Ask, Limits::default()).await;
     wait_for(&mut events, |e| matches!(e, Event::ModeChanged(_))).await;
     switch_to(&handle, &mut events, Mode::Auto).await;
