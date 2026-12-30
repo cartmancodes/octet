@@ -8772,6 +8772,32 @@ async fn octet_refuses_what_would_go_on_without_asking_again() {
     }
 }
 #[tokio::test]
+async fn an_opencode_2_call_that_was_refused_does_not_count_as_run() {
+    // 2.7.0 ends the call as completed all the same, whoever refused it:
+    // Octet by itself, or the user.
+    let refused = format!("{}opencode_worktree_create", scenario::OPENCODE_TOOL_ASKS);
+    let asked = format!("{}websearch", scenario::OPENCODE_TOOL_ASKS);
+    let goal = goal_prompt(scenario::GOAL_STALL_REJECTED);
+    for (prompt, mode, allow, ran) in [
+        (&refused, Mode::Ask, true, 0),
+        (&refused, Mode::AcceptEdits, true, 0),
+        (&refused, Mode::Auto, true, 1),
+        (&asked, Mode::Ask, false, 0),
+        (&asked, Mode::Ask, true, 1),
+        (&goal, Mode::Ask, false, 0),
+    ] {
+        let dir = opencode_version_workspace("octet-opencode-2-refused", "2.7.0");
+        let mut c = opencode();
+        c.mode = mode;
+        c.cwd = dir.path().to_path_buf();
+        assert_eq!(
+            calls_answered(c, prompt, allow).await,
+            (vec![ToolPhase::Done], ran),
+            "{prompt} {mode:?} {allow}"
+        );
+    }
+}
+#[tokio::test]
 async fn an_opencode_session_started_in_auto_does_not_switch_to_a_mode_that_asks_on_2() {
     // Only a session started in a mode that asks was told to ignore the
     // approvals opencode saved.

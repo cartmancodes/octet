@@ -65,8 +65,9 @@ struct OpencodeFixture {
     awaiting: usize,
     /// The pending permission requests are `APPROVALS_9`'s.
     approvals_9: bool,
-    /// The pending permission request is `GOAL_STALL_REJECTED`'s.
-    completes_rejected: bool,
+    /// The call that ends as completed once its permission request is
+    /// answered, even rejected (`GOAL_STALL_REJECTED`, `OPENCODE_TOOL_ASKS`).
+    completes_rejected: Option<&'static str>,
     /// A cancel asks for a permission before it ends the held prompt
     /// (`OPENCODE_PERMISSION_ON_CANCEL`).
     asks_on_cancel: bool,
@@ -124,7 +125,7 @@ pub(crate) fn run() {
         held: None,
         awaiting: 0,
         approvals_9: false,
-        completes_rejected: false,
+        completes_rejected: None,
         asks_on_cancel: false,
         writes_on_allow: false,
         fs_pending: false,
@@ -628,6 +629,7 @@ impl OpencodeFixture {
     /// `OPENCODE_TOOL_ASKS`, for the prompt `id`: `tool`'s call and its
     /// permission request, as opencode 2.7.0 sends them.
     fn tool_asks(&mut self, id: &Value, tool: &str) {
+        self.completes_rejected = Some("tool-0");
         self.held = Some(id.clone());
         self.awaiting = 1;
         self.approvals_9 = false;
@@ -688,7 +690,8 @@ impl OpencodeFixture {
             echo_command(&sid, id, blocks);
             return;
         }
-        self.completes_rejected = scenario::is_goal_prompt(text, scenario::GOAL_STALL_REJECTED);
+        self.completes_rejected =
+            scenario::is_goal_prompt(text, scenario::GOAL_STALL_REJECTED).then_some("call-0");
         match text {
             scenario::HOLD => self.held = Some(id.clone()),
             scenario::OPENCODE_OTHER_PERMISSION => {
@@ -716,7 +719,7 @@ impl OpencodeFixture {
                     emit(&tool_call("other-session", "other-call"));
                 }
             }
-            _ if text == scenario::APPROVAL || self.completes_rejected => {
+            _ if text == scenario::APPROVAL || self.completes_rejected.is_some() => {
                 self.held = Some(id.clone());
                 self.awaiting = 1;
                 self.approvals_9 = false;
@@ -848,6 +851,12 @@ impl OpencodeFixture {
             .as_str()
             .or_else(|| outcome["outcome"].as_str())
             .unwrap_or("bad response");
+        if let Some(call) = self.completes_rejected.take() {
+            emit(&acp_update(
+                &self.session,
+                &json!({"sessionUpdate":"tool_call_update","toolCallId":call,"status":"completed","content":[{"type":"content","content":{"type":"text","text":"Error: Permission.DeclinedError"}}]}),
+            ));
+        }
         if two() && choice == "reject" {
             // The prompt ends at once, with whatever else it asked for.
             self.awaiting = 0;
@@ -861,12 +870,6 @@ impl OpencodeFixture {
         } else {
             choice.to_owned()
         };
-        if self.completes_rejected {
-            emit(&acp_update(
-                &self.session,
-                &json!({"sessionUpdate":"tool_call_update","toolCallId":"call-0","status":"completed","content":[{"type":"content","content":{"type":"text","text":"Error: Permission.DeclinedError"}}]}),
-            ));
-        }
         emit(&acp_text(&self.session, &reply));
         self.awaiting -= 1;
         if std::mem::take(&mut self.writes_on_allow) && choice == "once" {
