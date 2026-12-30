@@ -550,8 +550,9 @@ pub static MESSAGES: &[Message] = &[
         "The models a new session may be started with, by provider: the Mac's last list of each \
          provider's, then those only a running session lists, in a frame of at most \
          `MAX_MESSAGE` bytes. Sent after the first `sessions` of a connection of the app in \
-         front, and again when it changes; a phone that does not know it passes it over, and an \
-         older hub never sends it.",
+         front, and again when a session's catalog or the Mac's saved lists or settings made it \
+         different; a session that ends or loses its link does not send it again. A phone that \
+         does not know it passes it over, and an older hub never sends it.",
     ),
     message(
         "recent",
