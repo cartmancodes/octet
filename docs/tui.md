@@ -566,6 +566,15 @@ Octet first asks the CLI for its version (`opencode --version`, for at most
 10 s). A version it cannot read counts as 2.x. opencode 2.x serves the folder
 it starts in, the workspace, and takes no `--cwd`.
 
+On opencode 2.x Octet sends no command or skill in any mode, `/compact`
+included (2.x lists it as a command): 2.x answers a command at once and runs its
+turn afterwards, and nothing in the protocol marks where that turn ends, so
+Octet could neither show it, cancel it nor hold the next prompt for it. It says
+so once at connect ("Octet cannot yet follow a command's turn on opencode 2") and
+again, in place of the turn, for each one you send; plain prompts work. A prompt
+that starts with `/` and a word counts as a command. The checks described here
+are 1.x's, and Octet does not run `opencode debug` on a 2.x.
+
 Under Octet's launch settings opencode takes commands from your own
 configuration (`~/.config/opencode` and `~/.opencode`: `opencode.json`,
 `command/`, `commands/`, skill folders; `OPENCODE_CONFIG`,

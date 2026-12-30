@@ -8785,3 +8785,77 @@ async fn a_cancelled_opencode_turn_without_a_rejection_is_interrupted() {
     );
     stop(&handle, task).await;
 }
+/// What Octet says of the opencode 2.x `version`'s commands at connect.
+fn commands_off(version: &str) -> String {
+    format!(
+        "opencode {version}: Octet cannot yet follow a command's turn on opencode 2, so commands and \
+         skills, /compact included, are off in every mode; plain prompts work"
+    )
+}
+#[tokio::test]
+async fn opencode_2_runs_no_command_in_any_mode() {
+    // Its `session/prompt` for a command replies at once, and the command's
+    // turn runs afterwards, unmarked.
+    for mode in [Mode::Ask, Mode::AcceptEdits, Mode::Auto, Mode::FullAccess] {
+        let dir = opencode_version_workspace("octet-opencode-2-commands", "2.7.0");
+        let mut c = opencode();
+        c.mode = mode;
+        c.cwd = dir.path().to_path_buf();
+        let (handle, mut events, task) = spawn(c);
+        let mut notices = Vec::new();
+        loop {
+            match next(&mut events).await {
+                Event::Notice(notice) => notices.push(notice),
+                Event::Ready { .. } => break,
+                _ => {}
+            }
+        }
+        assert_eq!(notices, [commands_off("2.7.0")], "{mode:?}");
+        for (command, name) in [
+            (
+                opencode_skill(scenario::OPENCODE_SKILL, "go"),
+                scenario::OPENCODE_SKILL,
+            ),
+            (Command::Prompt("/not-listed x".into()), "not-listed"),
+            (Command::Compact, "compact"),
+            (Command::Prompt(" /compact".into()), "compact"),
+        ] {
+            let (error, outcome, text) = turn_end(&handle, &mut events, command).await;
+            assert_eq!(
+                error,
+                Some(format!(
+                    "Octet did not send /{name}: {}",
+                    commands_off("2.7.0")
+                )),
+                "{mode:?}"
+            );
+            assert_eq!((outcome, text.as_str()), (Outcome::Failed, ""));
+        }
+        let (error, outcome, text) =
+            turn_end(&handle, &mut events, Command::Prompt("hello".into())).await;
+        assert_eq!((error, outcome), (None, Outcome::Completed));
+        assert_eq!(text, scenario::OPENCODE_REPLY);
+        stop(&handle, task).await;
+        // `opencode debug` cannot read the commands there: it is not run.
+        let calls = std::fs::read_to_string(dir.path().join("debug-calls")).unwrap();
+        assert_eq!(calls, "", "{mode:?}");
+    }
+}
+#[tokio::test]
+async fn an_opencode_that_turns_out_to_be_2_after_a_1_x_start_is_stopped() {
+    // Updated between the two: it was started without what keeps a 2.x
+    // asking.
+    let frame = serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {"agentInfo": {"version": "2.7.0"}}});
+    let (_dir, vendor) = script_vendor(
+        "octet-opencode-changed",
+        &format!("read line\necho '{frame}'\nexec sleep 30\n"),
+    );
+    let (_handle, mut events, task) =
+        spawn(Config::new(Engine::OPENCODE, vendor, std::env::temp_dir()));
+    let error = expect_error(&mut events).await;
+    assert_eq!(
+        error,
+        "opencode changed to 2.7.0 while Octet started it as a 1.x; connect again"
+    );
+    ended(task).await;
+}

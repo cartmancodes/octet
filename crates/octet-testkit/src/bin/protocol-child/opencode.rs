@@ -285,6 +285,16 @@ fn list_commands(sid: &str, late: bool) {
     ));
 }
 
+/// 2.7.0's `available_commands_update` for `sid`: `/compact` is listed.
+fn list_commands_two(sid: &str) {
+    emit(&acp_update(
+        sid,
+        &json!({"sessionUpdate":"available_commands_update","availableCommands":[
+            {"name":"compact","description":"Compact the session"},
+            {"name":scenario::OPENCODE_SKILL,"description":"An opencode fixture skill"}]}),
+    ));
+}
+
 /// Echoes the images of the prompt `id`, so tests can check what was sent,
 /// and ends it; whether it had any.
 fn echo_images(sid: &str, id: &Value, blocks: &[Value]) -> bool {
@@ -388,7 +398,11 @@ impl OpencodeFixture {
             emit(&acp_text(sid, "REPLAYED"));
             emit(&tool_call(sid, "replayed-call"));
         }
-        list_commands(sid, false);
+        if two() {
+            list_commands_two(sid);
+        } else {
+            list_commands(sid, false);
+        }
         if fs::exists("ticks").unwrap_or(false) {
             // Frames that keep coming whatever Octet does: the same list,
             // every 100 ms for ten seconds.

@@ -848,7 +848,17 @@ impl OpencodeProtocol {
         let version = v
             .pointer("/result/agentInfo/version")
             .and_then(Value::as_str);
-        if let Some(notice) = self.commands.reported(version)
+        let launched = version::of(&core.config);
+        let generation = version.map_or(launched, version::generation);
+        if (launched, generation) == (Generation::One, Generation::Two) {
+            // Its asking agents lack what a 2.x needs (see `launch_env_for`).
+            return Err(format!(
+                "opencode changed to {} while Octet started it as a 1.x; connect again",
+                short(version.unwrap_or_default())
+            )
+            .into());
+        }
+        if let Some(notice) = self.commands.reported(version, generation)
             && !core.config.catalog_only
         {
             core.emit(Event::Notice(notice))?;
