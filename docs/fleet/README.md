@@ -77,11 +77,11 @@ limits:
   max_rounds: 5            # backward jumps per edge
   transient_retries: 3
 profiles:
-  claude-research: { engine: claude, model: claude-opus-5-5, effort: high }
-  codex-review:    { engine: codex,  model: gpt-6-astra }
-  codex-code:      { engine: codex,  model: gpt-6-astra, mode: full-access }
+  claude-research: { engine: claude, model: claude-opus-5-6, effort: high }
+  codex-review:    { engine: codex,  model: gpt-6.3-astra }
+  codex-code:      { engine: codex,  model: gpt-6.3-astra, mode: full-access }
   opencode-test:   { engine: opencode, mode: accept-edits }
-  claude-review:   { engine: claude, model: claude-opus-5-5 }
+  claude-review:   { engine: claude, model: claude-opus-5-6 }
 roles:
   researcher: { kind: document, instructions: "Investigate the code: what exists, …" }
   planner:    { kind: document, instructions: "Write an implementation plan from …" }
@@ -157,7 +157,7 @@ for. For example, to run Codex on a model its config file does not name:
 
 ```sh
 #!/bin/sh
-exec codex -c model="gpt-5.6-terra" -c model_reasoning_effort="low" "$@"
+exec codex -c model="gpt-5.6-luna" -c model_reasoning_effort="low" "$@"
 ```
 
 A write step can edit any file in the work tree, a wrapper there too. So a `binary` inside the
@@ -391,7 +391,7 @@ stripped), each outcome, and at the end the parts of the completion record:
 
 ```
 run f1795467341-a39b
-▸ plan · round 1 · claude claude-sonnet-5-5
+▸ plan · round 1 · claude claude-sonnet-5-6
 …
   → document_produced
 ▸ implement · round 1 · codex
@@ -401,7 +401,7 @@ run f1795467341-a39b
 ▸ test · round 1 · opencode opencode/deepseek-v4.1-flash-free
   $ python3 -m unittest -q
   → tests_passed
-▸ review_change · round 1 · claude claude-sonnet-5-5
+▸ review_change · round 1 · claude claude-sonnet-5-6
 …
   → change_approved
 completed f1795467341-a39b

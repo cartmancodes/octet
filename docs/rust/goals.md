@@ -70,7 +70,7 @@ The opt-in live test uses installed, authenticated vendor CLIs and subscription
 usage. Each provider creates and reads back one file in a disposable workspace:
 
 ```sh
-OCTET_LIVE_ENGINE=codex OCTET_LIVE_CODEX_MODEL=gpt-5.5 \
+OCTET_LIVE_ENGINE=codex OCTET_LIVE_CODEX_MODEL=gpt-6.3-astra \
   scripts/rust-env.sh cargo test --locked -p octet \
   installed_providers_complete_a_goal_in_auto_mode -- --ignored --nocapture
 OCTET_LIVE_ENGINE=claude \

@@ -841,8 +841,8 @@ once at connect, naming the model and where it came from (`--model` or
 `/model`, the model Codex resumed a thread on, or Codex's own config default
 when none was given); the model is
 still used, since Codex may take a model it does not list. Models Codex marks
-hidden (such as `gpt-5.6-terra`) count as listed but, as in Codex's own
-picker, stay out of the model picker.
+hidden count as listed but, as in Codex's own picker, stay out of the model
+picker.
 
 `/model` alone, or typing `/model ` (with the space), opens the model picker
 above the prompt box: every provider's models, the current provider's first,

@@ -1462,8 +1462,8 @@ steps:
     #[test]
     fn read_only_profiles_must_ask() {
         let found = errors(check(&replaced(
-            "claude-research: { engine: claude, model: claude-opus-5-5, effort: high }",
-            "claude-research: { engine: claude, model: claude-opus-5-5, effort: high, mode: auto }",
+            "claude-research: { engine: claude, model: claude-opus-5-6, effort: high }",
+            "claude-research: { engine: claude, model: claude-opus-5-6, effort: high, mode: auto }",
         )));
         assert!(
             found.iter().any(|e| matches!(
@@ -1476,8 +1476,8 @@ steps:
         // An explicit `ask` is fine.
         assert!(
             check(&replaced(
-                "codex-review:    { engine: codex,  model: gpt-6-astra }",
-                "codex-review:    { engine: codex,  model: gpt-6-astra, mode: ask }",
+                "codex-review:    { engine: codex,  model: gpt-6.3-astra }",
+                "codex-review:    { engine: codex,  model: gpt-6.3-astra, mode: ask }",
             ))
             .is_ok()
         );
@@ -1825,7 +1825,7 @@ steps:
             ValidationError::BadDuration { key, value, .. } if key == "timeout" && value == "soon"
         )));
         let found = errors(check(&replaced(
-            "codex-review:    { engine: codex,  model: gpt-6-astra }",
+            "codex-review:    { engine: codex,  model: gpt-6.3-astra }",
             "codex-review:    { engine: codex,  approval_timeout: 0m }",
         )));
         assert!(found.iter().any(|e| matches!(

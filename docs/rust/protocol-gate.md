@@ -78,7 +78,7 @@ that run it, and exits 0.
   `system/init` names the model Claude was asked for before it has tried it.
   `init`'s is used only when nothing answered. For Claude an alias counts as
   a match when it is a word of the reported ID (`sonnet` for
-  `claude-sonnet-5-5`), since Claude resolves aliases itself, and a `[…]`
+  `claude-sonnet-5-6`), since Claude resolves aliases itself, and a `[…]`
   suffix on either side is ignored. A vendor retires models, so when a pinned
   one goes, name one it offers today.
 - **`--timeout`:** 1–300 seconds for the scenario; 90 by default, except

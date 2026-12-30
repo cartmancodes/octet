@@ -720,7 +720,7 @@ impl CodexProtocol {
     }
 
     /// Asks for a page of the model catalog, hidden models included: Codex
-    /// leaves out of its picker models that work (`gpt-5.6-terra`).
+    /// can leave out of its picker a model it still accepts.
     async fn request_models(
         &mut self,
         core: &Core,
