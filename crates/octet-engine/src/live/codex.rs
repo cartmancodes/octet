@@ -105,6 +105,10 @@ pub(super) struct CodexProtocol {
     pending_steer: VecDeque<String>,
     /// Each `fileChange` item's paths from its start, for its approval; cleared as the turn ends.
     file_changes: HashMap<String, Vec<String>>,
+    /// The MCP server of each elicitation Octet declined this turn. Codex then
+    /// fails the call that asked, and the request names no item, only its
+    /// server.
+    declined_servers: Vec<String>,
     /// Each listed model's default reasoning effort, by its selection.
     model_efforts: HashMap<String, String>,
     /// The effort Codex's config names.
@@ -324,13 +328,13 @@ impl Protocol for CodexProtocol {
                         }
                     }
                     "commandExecution" | "fileChange" | "mcpToolCall" => {
-                        let started = method == "item/started";
-                        if started && item["type"] == "fileChange" && self.file_changes.len() < 64 {
-                            let id = one_line(item["id"].as_str().unwrap_or_default());
-                            self.file_changes.insert(id, change_paths(item));
-                        }
-                        self.last_text_item = None;
-                        core.emit(Event::Tool(codex_tool_call(item, started)))?;
+                        self.tool_item(core, item, method == "item/started")?;
+                    }
+                    // Not shown as calls, but they are tools that ran.
+                    "webSearch" | "imageView" | "dynamicToolCall" | "collabAgentToolCall"
+                        if method == "item/completed" =>
+                    {
+                        core.tool_finished(item["id"].as_str().unwrap_or_default());
                     }
                     _ => {}
                 }
@@ -341,6 +345,7 @@ impl Protocol for CodexProtocol {
                     return Ok(());
                 }
                 self.file_changes.clear();
+                self.declined_servers.clear();
                 let status = v
                     .pointer("/params/turn/status")
                     .and_then(Value::as_str)
@@ -720,7 +725,7 @@ impl CodexProtocol {
     }
 
     /// Asks for a page of the model catalog, hidden models included: Codex
-    /// leaves out of its picker models that work (`gpt-5.6-terra`).
+    /// can leave out of its picker a model it still accepts.
     async fn request_models(
         &mut self,
         core: &Core,
@@ -793,9 +798,32 @@ impl CodexProtocol {
         self.release_ready(core)
     }
 
+    /// A tool item's start or end, as a call.
+    fn tool_item(&mut self, core: &Core, item: &Value, started: bool) -> Result<(), DriverError> {
+        if started && item["type"] == "fileChange" && self.file_changes.len() < 64 {
+            let id = one_line(item["id"].as_str().unwrap_or_default());
+            self.file_changes.insert(id, change_paths(item));
+        }
+        self.last_text_item = None;
+        let call = codex_tool_call(item, started);
+        if !started && (item["status"] == "declined" || self.asked(item)) {
+            core.note_declined_call(&call.id);
+        }
+        core.emit(Event::Tool(call))
+    }
+
+    /// Whether `item`, a call that ended, is an MCP call to a server whose
+    /// elicitation Octet declined. Each decline is charged to the first of that
+    /// server's calls to end, well or badly, and to no later one.
+    fn asked(&mut self, item: &Value) -> bool {
+        let mut servers = self.declined_servers.iter();
+        let at = servers.position(|server| item["server"] == server.as_str());
+        at.map(|at| self.declined_servers.remove(at)).is_some()
+    }
+
     /// A request from Codex: an approval for the running turn is shown to the
     /// user; anything else gets a stray reply.
-    async fn server_request(&self, core: &mut Core, v: Value) -> Result<(), DriverError> {
+    async fn server_request(&mut self, core: &mut Core, v: Value) -> Result<(), DriverError> {
         let method = v["method"].as_str().unwrap_or("");
         let approval = matches!(
             method,
@@ -817,6 +845,13 @@ impl CodexProtocol {
         }
         if let Some(reply) = stray(&v) {
             let notice = format!("Request declined: {}", short(method));
+            core.note_declined(&v);
+            if let Some(server) = v.pointer("/params/serverName").and_then(Value::as_str)
+                && this_turn
+                && self.declined_servers.len() < 64
+            {
+                self.declined_servers.push(server.to_owned());
+            }
             core.send(reply).await?;
             core.emit(Event::Notice(notice))?;
         }

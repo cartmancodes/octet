@@ -7,6 +7,7 @@ import type { Batch } from "../coalesce";
 import { macOfKey } from "../macs";
 import { EMPTY_VIEW, reduceView, type SessionView } from "../model/session";
 import { field } from "../model/text";
+import type { ModelInfo } from "../protocol";
 import { reduceBatches } from "./batches";
 import { FIELD, merged, type ListedSession } from "./rows";
 
@@ -32,6 +33,9 @@ export interface OctetState {
    * A Mac's list from before (its link dropped, or the app was in the background) stays in
    * `sessions` but is not current until the next one comes: an approve link waits for it. */
   current: ReadonlySet<string>;
+  /** The models a new session may be started with, by Mac, as each last said (its `models` frame);
+   * a Mac with an older hub says none. Kept while the link is down. */
+  models: ReadonlyMap<string, readonly ModelInfo[]>;
   /** Applies each Mac's frames, their sessions already keyed by it, in order, in one commit. Each
    * sessions frame is the Mac's whole list, so only the last of a Mac's in its batch is
    * reconciled. Returns, for each batch, the sessions that just ended (they were listed before and
@@ -117,7 +121,7 @@ function without<V>(map: ReadonlyMap<string, V>, drop: (key: string) => boolean)
 /** The data of a new store, each map and set its own: what `reset()` puts back. */
 export function initialData(): Pick<
   OctetState,
-  "sessions" | "slices" | "bySession" | "hubs" | "tried" | "listed" | "current" | "taskOpen" | "drafts" | "firsts" | "sent" | "answered" | "replyTo"
+  "sessions" | "slices" | "bySession" | "hubs" | "tried" | "listed" | "current" | "models" | "taskOpen" | "drafts" | "firsts" | "sent" | "answered" | "replyTo"
 > {
   return {
     sessions: [],
@@ -127,6 +131,7 @@ export function initialData(): Pick<
     tried: NO_TRIED,
     listed: NO_LISTED,
     current: NO_LISTED,
+    models: new Map(),
     taskOpen: false,
     drafts: new Map(),
     firsts: new Map(),
@@ -167,6 +172,7 @@ export function createOctetStore(o?: { onReset?: (mac?: string) => void }): Octe
         tried,
         listed,
         current,
+        models: without(st.models, (key) => key === mac),
         drafts: without(st.drafts, mine),
         firsts: without(st.firsts, mine),
         sent: without(st.sent, mine),

@@ -37,6 +37,8 @@ struct CodexFixture {
     /// A settings update is not answered yet: a compaction sent before its
     /// reply is refused, so a test sees the order Octet sends them in.
     settings_pending: Arc<AtomicBool>,
+    /// The goal's turns so far, for the `GOAL_STALL_*` scripts.
+    stall_turns: u32,
 }
 
 pub(crate) fn run() {
@@ -266,6 +268,7 @@ impl CodexFixture {
             return;
         }
         if !self.fleet_turn(text) {
+            self.stall_tools(text);
             self.turn_script(text, v);
         }
     }
@@ -287,6 +290,92 @@ impl CodexFixture {
             }
         }
         true
+    }
+
+    /// The tool calls of a stalling goal's turn, before its reply.
+    fn stall_tools(&mut self, text: &str) {
+        let active = &self.active;
+        let frame = |method: &str, item: Value| {
+            emit(
+                &json!({"method":method,"params":{"threadId":"fixture-thread","turnId":active,"item":item}}),
+            );
+        };
+        // A goal's turns are counted from its first prompt.
+        if text.contains("Begin the objective.") {
+            self.stall_turns = 0;
+        }
+        self.stall_turns += 1;
+        if scenario::is_goal_prompt(text, scenario::GOAL_STALL_TOOL) && self.stall_turns == 2 {
+            frame(
+                "item/completed",
+                json!({"id":"cmd-s","type":"commandExecution","command":"false","status":"failed","exitCode":1}),
+            );
+        }
+        if scenario::is_goal_prompt(text, scenario::GOAL_STALL_UNSHOWN) {
+            let item = match self.stall_turns {
+                2 => json!({"id":"i","type":"webSearch","query":"octet"}),
+                3 => json!({"id":"i","type":"imageView","path":"/tmp/a.png"}),
+                4 => {
+                    json!({"id":"i","type":"dynamicToolCall","tool":"t","arguments":{},"status":"completed"})
+                }
+                5 => {
+                    json!({"id":"i","type":"collabAgentToolCall","tool":"spawnAgent","status":"completed","senderThreadId":"fixture-thread","receiverThreadIds":[],"agentsStates":{}})
+                }
+                _ => Value::Null,
+            };
+            if !item.is_null() {
+                frame("item/started", item.clone());
+                frame("item/completed", item);
+            }
+        }
+        if scenario::is_goal_prompt(text, scenario::GOAL_STALL_DECLINED) {
+            // Two calls at once, as Codex 0.180.0 sends each: it fails the call
+            // once Octet has declined its server's request, which names no item.
+            let call = |n: u8, status: &str, error: Value| json!({"id":format!("mcp-{n}"),"type":"mcpToolCall","server":"cua_repl","tool":"js","status":status,"error":error});
+            for n in 1..=2 {
+                frame("item/started", call(n, "inProgress", Value::Null));
+            }
+            for n in 1..=2 {
+                emit(
+                    &json!({"id":format!("elicit-{n}"),"method":"mcpServer/elicitation/request","params":{"threadId":"fixture-thread","turnId":active,"serverName":"cua_repl","mode":"form","message":"Allow?","requestedSchema":{"type":"object","properties":{}}}}),
+                );
+            }
+            for n in 1..=2 {
+                let error = json!({"message":"user rejected MCP tool call"});
+                frame("item/completed", call(n, "failed", error));
+            }
+            // And a command that Codex's own review declined.
+            frame(
+                "item/completed",
+                json!({"id":"cmd-d","type":"commandExecution","command":"rm x","status":"declined"}),
+            );
+        }
+    }
+
+    /// An MCP call that completes though Octet declined its server's request;
+    /// `then_failed` adds a call to that server that asks nothing and fails.
+    fn mcp_declined_done(&self, then_failed: bool) {
+        let active = &self.active;
+        let call = |id: &str, status: &str| {
+            let method = if status == "inProgress" {
+                "item/started"
+            } else {
+                "item/completed"
+            };
+            emit(
+                &json!({"method":method,"params":{"threadId":"fixture-thread","turnId":active,"item":{"id":id,"type":"mcpToolCall","server":"fx","tool":"js","arguments":{},"status":status}}}),
+            );
+        };
+        call("mcp-1", "inProgress");
+        emit(
+            &json!({"id":"elicit-1","method":"mcpServer/elicitation/request","params":{"threadId":"fixture-thread","turnId":active,"serverName":"fx","mode":"form","message":"Allow?","requestedSchema":{"type":"object","properties":{}}}}),
+        );
+        call("mcp-1", "completed");
+        if then_failed {
+            call("mcp-2", "inProgress");
+            call("mcp-2", "failed");
+        }
+        emit(&codex_turn_completed(active, "completed"));
     }
 
     /// What the turn does, chosen by its text.
@@ -363,6 +452,8 @@ impl CodexFixture {
                     emit(&codex_delta("other-thread", "other", "x", "."));
                 }
             }
+            scenario::MCP_DECLINED_DONE => self.mcp_declined_done(false),
+            scenario::MCP_DECLINED_DONE_THEN_FAILED => self.mcp_declined_done(true),
             scenario::FAIL => fail(&active),
             scenario::MODEL_REFUSED => refuse_model(
                 &active,

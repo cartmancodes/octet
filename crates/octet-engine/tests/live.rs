@@ -6178,13 +6178,18 @@ async fn antigravity_an_unverified_version_is_noticed_once() {
     assert_eq!(
         notices,
         [concat!(
-            "Octet has not been checked against Antigravity 9.9.9 (checked: 1.5.5, 1.5.21). ",
+            "Octet has not been checked against Antigravity 9.9.9 (checked: 1.5.5, 1.5.21, 1.6.6). ",
             "If a command or an edit runs without asking in ask or accept-edits, ",
             "Octet cancels the turn and stops sending prompts"
         )]
     );
-    let (_dir, c) = antigravity(serde_json::Value::Null);
-    assert!(unverified(&agy_two_turns(c).await).is_empty());
+    for checked in [
+        serde_json::Value::Null,
+        serde_json::json!({"version": "1.6.6"}),
+    ] {
+        let (_dir, c) = antigravity(checked);
+        assert!(unverified(&agy_two_turns(c).await).is_empty());
+    }
 }
 #[tokio::test]
 async fn antigravity_an_unverified_version_is_noticed_once_per_process() {
@@ -6701,6 +6706,88 @@ async fn agy_answered(c: Config, answer: Option<bool>) -> (String, Vec<ToolCall>
     }
     stop(&handle, task).await;
     (text, tools, notices)
+}
+/// The turn `prompt` starts in a session of `c`, each approval answered with
+/// `allow`: how its tool calls ended, as the vendor reported it, and how many
+/// of them the session counts as run.
+async fn calls_answered(c: Config, prompt: &str, allow: bool) -> (Vec<ToolPhase>, u64) {
+    let (handle, mut events, task) = spawn(c);
+    wait_for(&mut events, |e| matches!(e, Event::Ready { .. })).await;
+    handle.send(Command::Prompt(prompt.into())).unwrap();
+    let mut ended = Vec::new();
+    loop {
+        match next(&mut events).await {
+            Event::Approval { id, .. } => handle.send(Command::Answer { id, allow }).unwrap(),
+            Event::Tool(call) if call.phase != ToolPhase::Running => ended.push(call.phase),
+            Event::Finished { .. } => break,
+            Event::Error(error) => panic!("{error}"),
+            _ => {}
+        }
+    }
+    let ran = handle.tools_ran();
+    stop(&handle, task).await;
+    (ended, ran)
+}
+/// The first prompt of a goal for `objective`.
+fn goal_prompt(objective: &str) -> String {
+    let prefix = scenario::GOAL_PROMPT_PREFIX;
+    format!("{prefix}{objective}\n\nBegin the objective.")
+}
+#[tokio::test]
+async fn a_call_the_user_denied_does_not_count_as_run_however_it_ends() {
+    use ToolPhase::{Done, Failed};
+    let asked = scenario::TOOL_ASKED;
+    assert_eq!(
+        calls_answered(claude(), asked, false).await,
+        (vec![Failed], 0)
+    );
+    assert_eq!(
+        calls_answered(claude(), asked, true).await,
+        (vec![Failed], 1),
+        "it ran, badly"
+    );
+    // opencode ends the rejected call as completed, and that is what is told.
+    let rejected = goal_prompt(scenario::GOAL_STALL_REJECTED);
+    assert_eq!(
+        calls_answered(opencode(), &rejected, false).await,
+        (vec![Done], 0)
+    );
+    assert_eq!(
+        calls_answered(opencode(), &rejected, true).await,
+        (vec![Done], 1)
+    );
+    for (allow, ended, ran) in [(false, Failed, 0), (true, Done, 1)] {
+        let (_dir, c) = antigravity(serde_json::Value::Null);
+        assert_eq!(
+            calls_answered(c, scenario::APPROVAL, allow).await,
+            (vec![ended], ran)
+        );
+    }
+}
+#[tokio::test]
+async fn a_codex_call_that_was_declined_does_not_count_as_run() {
+    use ToolPhase::Failed;
+    let declined = goal_prompt(scenario::GOAL_STALL_DECLINED);
+    assert_eq!(
+        calls_answered(config(), &declined, false).await,
+        (vec![Failed; 3], 0)
+    );
+    assert_eq!(
+        calls_answered(config(), scenario::TOOL_FAIL, false).await,
+        (vec![Failed], 1)
+    );
+}
+#[tokio::test]
+async fn a_codex_decline_is_charged_to_the_call_that_asked_and_to_no_later_one() {
+    use ToolPhase::{Done, Failed};
+    assert_eq!(
+        calls_answered(config(), scenario::MCP_DECLINED_DONE, false).await,
+        (vec![Done], 0)
+    );
+    assert_eq!(
+        calls_answered(config(), scenario::MCP_DECLINED_DONE_THEN_FAILED, false).await,
+        (vec![Done, Failed], 1)
+    );
 }
 #[tokio::test]
 async fn antigravity_approval_allowed_sends_allow() {
@@ -8537,8 +8624,8 @@ async fn codex_a_resumed_threads_model_its_catalog_does_not_list_is_noted_as_the
 
 #[tokio::test]
 async fn codex_a_hidden_model_counts_as_listed_but_stays_out_of_the_picker() {
-    // Codex's picker leaves out models that work (`gpt-5.6-terra`); its
-    // list names them when asked for hidden ones too.
+    // Codex's picker can leave out a model Codex still accepts; its list
+    // names such models when asked for hidden ones too.
     let mut c = config();
     c.model = Some(scenario::CODEX_HIDDEN_MODEL.into());
     let (handle, mut events, task) = spawn(c);

@@ -231,6 +231,8 @@ pub(crate) struct Channels {
     /// The key the session masks, once its `prepare` step has one, so a
     /// driver that panics is reported masked too.
     pub(crate) key: std::sync::Arc<std::sync::OnceLock<Secret>>,
+    /// Counts the tool calls that ran; see [`Handle::tools_ran`].
+    pub(crate) tools_ran: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// The arguments Octet launches `config`'s vendor CLI with: the one
@@ -1002,6 +1004,8 @@ pub struct Handle {
     stop: watch::Sender<bool>,
     /// Turn commands sent so far.
     turns: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Tool calls that ran so far, counted by the driver.
+    tools_ran: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 impl Handle {
     /// Queues `command` without waiting for it to run.
@@ -1024,6 +1028,13 @@ impl Handle {
         }
         permit.send(command);
         Ok(())
+    }
+    /// How many tool calls have finished in this session, well or badly, not
+    /// counting those whose request was declined, whatever the vendor then
+    /// reported. A turn's calls are counted before its
+    /// [`Event::Finished`] is sent.
+    pub fn tools_ran(&self) -> u64 {
+        self.tools_ran.load(std::sync::atomic::Ordering::SeqCst)
     }
     /// Cancels the running turn, any turn already sent but not yet started,
     /// or the connection while it is being made.
@@ -1236,7 +1247,9 @@ pub fn spawn_with_limits(
         interrupt,
         stop,
         turns: std::sync::Arc::default(),
+        tools_ran: std::sync::Arc::default(),
     };
+    let tools_ran = std::sync::Arc::clone(&handle.tools_ran);
     let task = tokio::spawn(async move {
         let key = std::sync::Arc::new(std::sync::OnceLock::new());
         let channels = Channels {
@@ -1245,6 +1258,7 @@ pub fn spawn_with_limits(
             stopping,
             events: events.clone(),
             key: std::sync::Arc::clone(&key),
+            tools_ran,
         };
         // The driver runs as its own task, so a bug that panics in it still
         // ends the session with an error and `Stopped`.
@@ -1404,6 +1418,7 @@ mod tests {
             interrupt,
             stop,
             turns: std::sync::Arc::default(),
+            tools_ran: std::sync::Arc::default(),
         };
         (handle, rx)
     }
@@ -1448,6 +1463,7 @@ mod tests {
             interrupt,
             stop,
             turns: std::sync::Arc::default(),
+            tools_ran: std::sync::Arc::default(),
         };
         handle.send(Command::Compact).unwrap();
         // The queue is full: the prompt is refused and never counted.

@@ -19,6 +19,7 @@ export {
   useApprovals,
   useCatalog,
   useCatalogs,
+  useStartModels,
   useConnecting,
   useDraft,
   useFirst,

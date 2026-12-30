@@ -323,6 +323,57 @@ fn print_and_rpc_cannot_be_combined() {
     assert!(stderr.contains("--print and --rpc"), "{stderr}");
 }
 
+/// Runs `octet --engine claude --resume id --print hello` with a vendor that
+/// writes its arguments, one a line, to a file before it is the fake Claude:
+/// the exit code, stderr, and those arguments (`None`: never started).
+fn resume_claude(id: &str) -> (i32, String, Option<Vec<String>>) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let temp = octet_testkit::TempDir::new("octet-headless-resume");
+    std::fs::create_dir_all(temp.path()).unwrap();
+    let (vendor, log) = (temp.path().join("vendor"), temp.path().join("argv"));
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nexec '{}' \"$@\"\n",
+        log.display(),
+        octet_testkit::protocol_child().display()
+    );
+    std::fs::write(&vendor, script).unwrap();
+    std::fs::set_permissions(&vendor, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let binary = vendor.to_str().unwrap();
+    let (code, _, stderr) = run(
+        &[
+            "--engine", "claude", "--binary", binary, "--resume", id, "--print", "hello",
+        ],
+        "",
+    );
+    let argv = std::fs::read_to_string(&log)
+        .ok()
+        .map(|text| text.lines().map(str::to_owned).collect());
+    (code, stderr, argv)
+}
+
+#[test]
+fn a_malformed_resume_id_is_a_usage_error_and_starts_no_vendor() {
+    for bad in ["-v", "", "a b", "a;b", "a#b", "a\tb"] {
+        let (code, stderr, argv) = resume_claude(bad);
+        assert_eq!(argv, None, "{bad:?} started the vendor");
+        assert_eq!(code, 2, "{bad:?}: {stderr}");
+        assert!(
+            stderr.contains("--resume takes a session ID: not empty, not starting with -"),
+            "{bad:?}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn a_plain_resume_id_reaches_the_vendor_unchanged() {
+    let id = "3ef6ef72-6d3c-4b0e-9d2a-0a1b2c3d4e5f";
+    let (code, stderr, argv) = resume_claude(id);
+    assert_eq!(code, 0, "{stderr}");
+    let argv = argv.unwrap();
+    let at = argv.iter().position(|arg| arg == "--resume").unwrap();
+    assert_eq!(argv[at + 1], id, "{argv:?}");
+}
+
 /// An RPC client: writes commands, reads event lines.
 struct Rpc {
     child: Child,

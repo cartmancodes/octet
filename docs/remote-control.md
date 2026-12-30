@@ -612,7 +612,14 @@ A paired phone is sent the list of live sessions, one row each: what it is
 doing, its workspace, mode and model, how many approvals wait (with a short
 gist of the first), its goal, the NOW line, a usage line, and whether its turn
 ended on a question. It is sent the transcript, state and catalog only of the
-sessions it opens. For a session hosted in the terminal interface, the approval
+sessions it opens. It is also sent the models a new session may use, with no
+session opened: each provider's last list on the Mac (`models.json` in Octet's
+data folder; for Claude, the list for the sign-in new sessions use), then any
+model only a running session lists. They come when the app connects and again
+when they change. The hub reads those lists and never starts an agent to fetch
+one, so a provider's list is as old as the last time the desk fetched it.
+
+For a session hosted in the terminal interface, the approval
 text in the session list's gist and in the state frame the terminal interface
 sends already carries the escaped tokens the terminal shows (such as `\u{202e}`
 for an invisible or control character), not the raw characters. The

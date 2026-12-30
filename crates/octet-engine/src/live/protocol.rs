@@ -3,17 +3,21 @@
 //! vendor implements `Protocol` in its own file and adds a provider row.
 use super::{
     ApprovalSummary, Command, Config, DriverError, EVENT_BYTES, Event, FINAL_WAIT, ImageAttachment,
-    Limits, Mode, Outcome, deadline_after, emit, mode::confirm_mode, redact::Redactor,
+    Limits, Mode, Outcome, ToolPhase, activity::one_line, deadline_after, emit, mode::confirm_mode,
+    redact::Redactor,
 };
 use crate::auth::Secret;
 use octet_proc::Process;
 use serde_json::Value;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::OsString,
     future::Future,
     path::Path,
-    sync::{Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
@@ -57,6 +61,9 @@ pub(super) const COMPACTED: &str = "Context compacted";
 
 /// The most approvals waiting on the user at once; more are denied.
 pub(super) const MAX_PENDING_APPROVALS: usize = 8;
+
+/// The most declined tool calls remembered in one turn.
+const MAX_DECLINED: usize = 1024;
 
 /// A vendor approval shown to the user, denied when its deadline passes.
 pub(super) struct Pending {
@@ -145,6 +152,12 @@ pub(crate) struct Core {
     answer: fn(&Value, bool) -> Value,
     /// The protocol's deny with a reason, where the vendor takes one.
     deny: fn(&Value, &str) -> Value,
+    /// The tool calls whose requests were declined this turn, by ID: none of
+    /// them counts as run, however the vendor ends it. A lock, because
+    /// requests are declined, and events go out, through `&self`.
+    declined: Mutex<HashSet<String>>,
+    /// The tool calls that ran, for [`super::Handle::tools_ran`].
+    tools_ran: Arc<AtomicU64>,
     /// Set in key mode: every event passes through it on its way out. A
     /// lock, because events go out through `&self`.
     key_mode: Option<Mutex<KeyMode>>,
@@ -156,6 +169,7 @@ impl Core {
         limits: Limits,
         process: Process,
         tx: mpsc::Sender<Event>,
+        tools_ran: Arc<AtomicU64>,
     ) -> Self {
         Self {
             mode: config.mode,
@@ -171,6 +185,8 @@ impl Core {
             rejected: false,
             answer: P::answer,
             deny: P::deny,
+            declined: Mutex::default(),
+            tools_ran,
             key_mode: None,
         }
     }
@@ -197,8 +213,46 @@ impl Core {
         deliver(&self.tx, events).await;
     }
 
+    /// Notes that the vendor request `wire` was declined, so the call it
+    /// names (if it names one) does not count as run.
+    pub(super) fn note_declined(&self, wire: &Value) {
+        // Claude's, ACP's and Codex's name for it.
+        let call = [
+            "/request/tool_use_id",
+            "/params/toolCall/toolCallId",
+            "/params/itemId",
+            "/params/callId",
+        ]
+        .iter()
+        .find_map(|pointer| wire.pointer(pointer)?.as_str());
+        if let Some(call) = call {
+            self.note_declined_call(call);
+        }
+    }
+
+    /// Notes that the tool call `id` was declined.
+    pub(super) fn note_declined_call(&self, id: &str) {
+        let mut declined = self.declined.lock().unwrap_or_else(PoisonError::into_inner);
+        if declined.len() < MAX_DECLINED {
+            declined.insert(one_line(id));
+        }
+    }
+
+    /// The tool call `id` finished: it is counted as run unless it was declined.
+    pub(super) fn tool_finished(&self, id: &str) {
+        let declined = self.declined.lock().unwrap_or_else(PoisonError::into_inner);
+        if !declined.contains(&one_line(id)) {
+            self.tools_ran.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
     /// Sends `event` to the interface; in key mode, masked.
     pub(super) fn emit(&self, event: Event) -> Result<(), DriverError> {
+        if let Event::Tool(call) = &event
+            && call.phase != ToolPhase::Running
+        {
+            self.tool_finished(&call.id);
+        }
         let Some(key_mode) = &self.key_mode else {
             return emit(&self.tx, event);
         };
@@ -228,8 +282,11 @@ impl Core {
     }
 
     /// The wire reply denying a vendor approval, saying why where the vendor
-    /// passes a reason on to the model.
+    /// passes a reason on to the model. It also records the call the request
+    /// names as declined, so it does not count as run: build a deny only to
+    /// send it.
     pub(super) fn deny(&self, wire: &Value, reason: &str) -> Value {
+        self.note_declined(wire);
         (self.deny)(wire, reason)
     }
 
@@ -315,6 +372,10 @@ impl Core {
         error: Option<String>,
     ) -> Result<(), DriverError> {
         self.phase = Phase::Idle;
+        self.declined
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
         self.close_all_pending()?;
         if let Some(error) = error {
             self.emit(Event::Error(error))?;

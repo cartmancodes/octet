@@ -52,6 +52,16 @@ pub const PARAMS: &str = "params";
 pub const TOOL: &str = "tool";
 /// Codex, Claude, opencode and Antigravity: one tool whose result is an error.
 pub const TOOL_FAIL: &str = "tool-fail";
+/// Codex: an MCP call whose elicitation Octet declines completes all the same.
+pub const MCP_DECLINED_DONE: &str = "mcp-declined-done";
+/// Codex: [`MCP_DECLINED_DONE`], then a second call to that server, which asks
+/// nothing, runs and fails.
+pub const MCP_DECLINED_DONE_THEN_FAILED: &str = "mcp-declined-done-then-failed";
+/// Claude: a command that asks first, naming its call. Denied, its result is
+/// the refusal; allowed, it runs and fails.
+pub const TOOL_ASKED: &str = "tool-asked";
+/// Claude: the request ID of the `TOOL_ASKED` script's permission request.
+pub const TOOL_ASKED_ID: &str = "perm-3";
 /// Claude: a turn that ends with a background task running; when the task
 /// finishes, Claude starts a turn of its own that replies
 /// [`BACKGROUND_REPLY`].
@@ -139,11 +149,12 @@ pub const REFUSE_SETTINGS: &str = "refuse-settings";
 /// Codex `--model`: report a stricter policy than asked for.
 pub const REPORT_STRICTER: &str = "report-stricter";
 /// A model the fake Codex lists only when asked for hidden models too, as
-/// Codex lists `gpt-5.6-terra`, which works but its picker leaves out.
+/// Codex can list one that its picker leaves out but it still accepts.
 pub const CODEX_HIDDEN_MODEL: &str = "gpt-hidden-fixture";
-/// The effort the fake Codex's model refuses, as `gpt-5.6-terra` refuses
-/// `minimal`: Codex takes it on the thread with the turn, then fails that
-/// turn, and every compaction after it, until another level is set.
+/// The effort the fake Codex's model refuses, as `gpt-5.6-terra` refused
+/// `minimal` while Codex offered it: Codex takes it on the thread with the
+/// turn, then fails that turn, and every compaction after it, until another
+/// level is set.
 pub const CODEX_REFUSED_EFFORT: &str = "minimal";
 
 /// The reply the fake Codex gives a prompt with no script.
@@ -261,6 +272,24 @@ pub const GOAL: &str = "fixture-goal";
 pub const GOAL_HOLD: &str = "fixture-hold";
 /// Goal objective: fail each goal turn.
 pub const GOAL_FAIL: &str = "fixture-fail";
+/// Goal objective: Codex and Claude answer every goal turn without the
+/// completion marker and run no tool.
+pub const GOAL_STALL: &str = "fixture-stall";
+/// Goal objective: Codex answers as for [`GOAL_STALL`], but the goal's second
+/// turn runs a command.
+pub const GOAL_STALL_TOOL: &str = "fixture-stall-tool";
+/// Goal objective: Codex answers as for [`GOAL_STALL`], and every turn tries
+/// two MCP calls whose elicitations Octet declines and a command that Codex's
+/// own review declines.
+pub const GOAL_STALL_DECLINED: &str = "fixture-stall-declined";
+/// Goal objective: Codex answers as for [`GOAL_STALL`], but the goal's second
+/// to fifth turns each complete one item of a kind Octet does not show: a web
+/// search, an image view, a dynamic tool call and a subagent call.
+pub const GOAL_STALL_UNSHOWN: &str = "fixture-stall-unshown";
+/// Goal objective: opencode never writes the completion marker, and every turn
+/// asks for a call it ends as completed even when it was rejected, as opencode
+/// 2.7.0 does for its `execute` tool.
+pub const GOAL_STALL_REJECTED: &str = "fixture-stall-rejected";
 /// How every goal prompt starts; `octet_core::goal::PROMPT_PREFIX` must
 /// match (a test in octet-core pins it).
 pub const GOAL_PROMPT_PREFIX: &str = "Octet active goal: ";

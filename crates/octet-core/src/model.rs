@@ -109,12 +109,34 @@ impl Selection {
 /// Whether `name` can be a model ID, for `/model` and `--model` alike: a
 /// vendor identifier (not empty, at most 256 bytes, no control characters)
 /// with no whitespace, and not starting with `/`, which is a mistyped
-/// command (`/model /bogus-id`). A name outside the vendor's list passes.
+/// command (`/model /bogus-id`), or `-`, which would be an option on
+/// Claude's command line. A name outside the vendor's list passes.
 #[must_use]
 pub fn valid_model(name: &str) -> bool {
     octet_engine::live::valid_identifier(name)
-        && !name.starts_with('/')
+        && !name.starts_with(['/', '-'])
         && !name.chars().any(char::is_whitespace)
+}
+/// Whether `value` is one plain command-line word: not empty, not starting
+/// with `-` (an option to the program given it), and with no whitespace,
+/// control character, `;` or `#` (tmux's separator and format character).
+/// `--resume` takes only such an ID, and the hub's launcher takes a phone's
+/// choices by the same rule.
+///
+/// ```
+/// use octet_core::model::plain_word;
+///
+/// assert!(plain_word("3ef6ef72-6d3c-4b0e-9d2a-0a1b2c3d4e5f"));
+/// assert!(!plain_word("-v"));
+/// assert!(!plain_word("a;b"));
+/// ```
+#[must_use]
+pub fn plain_word(value: &str) -> bool {
+    !value.is_empty()
+        && !value.starts_with('-')
+        && !value
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == ';' || c == '#')
 }
 /// Where `/model`'s name was found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -491,7 +513,16 @@ mod tests {
                 "{bad:?}"
             );
         }
-        for bad in ["/bogus-id", "a b", "tab\tid", "", "bell\u{7}"] {
+        for bad in [
+            "/bogus-id",
+            "a b",
+            "tab\tid",
+            "",
+            "bell\u{7}",
+            "-",
+            "-v",
+            "--x",
+        ] {
             assert!(!valid_model(bad), "{bad:?}");
         }
         for good in [

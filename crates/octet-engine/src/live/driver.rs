@@ -60,6 +60,7 @@ pub(super) async fn run<P: Protocol>(
         mut stopping,
         events,
         key,
+        tools_ran,
     } = channels;
     let engine = config.engine;
     if config.fork && !engine.provider().forks {
@@ -101,7 +102,7 @@ pub(super) async fn run<P: Protocol>(
     let process = Process::spawn(&command)
         .map_err(|e| format!("{CANNOT_START}{engine}: {e}. Install the CLI and sign in first."))?;
     let mut driver = Driver {
-        core: Core::new::<P>(config, limits, process, events),
+        core: Core::new::<P>(config, limits, process, events, tools_ran),
         protocol: P::default(),
         gate: TurnGate::default(),
         held: None,
@@ -667,6 +668,7 @@ impl<P: Protocol> Driver<P> {
         core.rejected |= !allow || withheld;
         core.send(core.answer(&pending.wire, allow)).await?;
         if withheld {
+            core.note_declined(&pending.wire);
             core.emit(Event::Notice(format!(
                 "{} offered no way to allow this request once; Octet refused it instead",
                 core.config.engine.title()

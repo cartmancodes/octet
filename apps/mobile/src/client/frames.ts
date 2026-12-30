@@ -24,6 +24,7 @@ const SHAPES: { readonly [T in ToPhone["type"]]: (v: Obj) => boolean } = {
   event: (v) => isStr(v.session) && isStr(v.journal) && isUint(v.seq) && isObj(v.event) && isStr(v.event.type),
   state: (v) => isStr(v.session) && isObj(v.state),
   catalog: (v) => isStr(v.session) && isObj(v.catalog),
+  models: (v) => Array.isArray(v.models),
   recent: (v) => isUint(v.req) && Array.isArray(v.items),
   // Their strings and numbers are cleaned before the request resolves (answers.ts).
   changes: (v) => isUint(v.req) && Array.isArray(v.files),
@@ -39,8 +40,8 @@ const isKnown = (type: string): type is ToPhone["type"] => Object.prototype.hasO
 /**
  * Parses one text frame from the hub, or returns null for anything not worth acting on: too
  * large, not JSON, a wrong or missing `v`, an unknown `type`, or fields of the wrong shape.
- * Only the fields the client reads are checked; the payloads inside `sessions`, `state` and
- * `catalog` are the hub's, and a consumer reads them as untrusted.
+ * Only the fields the client reads are checked; the payloads inside `sessions`, `state`,
+ * `catalog` and `models` are the hub's, and a consumer reads them as untrusted.
  */
 export function parseFrame(text: string): ToPhone | null {
   // A UTF-8 byte is at most three UTF-16 units, so short texts need no count.

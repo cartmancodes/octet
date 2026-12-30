@@ -26,6 +26,21 @@ const NOTCH_GAP = 6;
  * the keyboard up and the slash menu open). */
 const FLOOR_LINES = 1.4;
 
+/** Between two rows of the body, and between two lines of one row. */
+const ROW_GAP = 2;
+/** The most the body's text takes, in points: eleven and a half lines at the default size. */
+const BODY_ROOM = 11.5 * type.body.lineHeight;
+
+/** The body's most height for a request drawn with `gaps` gaps, its text at `scale`: as many whole
+ * lines as `BODY_ROOM` holds, half a line, and every gap. A cap that forgets the gaps (or a flat
+ * one) can fall a few points short of the content, which cuts the feet off the last line and looks
+ * like the end; with the half line a body either shows whole or ends in the middle of a line, so
+ * it reads as one that scrolls. */
+function bodyHeight(gaps: number, scale: number): number {
+  const line = type.body.lineHeight * scale;
+  return (Math.floor(BODY_ROOM / line - 0.5) + 0.5) * line + gaps * ROW_GAP;
+}
+
 /** A command longer than this many lines says how many it has. */
 const COUNT_PAST = 3;
 
@@ -58,12 +73,12 @@ function makeStyles(theme: Theme) {
       color: theme.amber,
     },
     bold: { fontWeight: "700" },
-    body: { maxHeight: 220 },
-    rows: { gap: 2 },
+    // Its height is capped where it is drawn (`bodyHeight`).
+    rows: { gap: ROW_GAP },
     // A label and its value side by side, the value under its label once both no longer fit.
     row: { flexDirection: "row", flexWrap: "wrap" },
     label: { ...type.body, minWidth: 64, flexShrink: 0, paddingRight: spacing.sm, color: theme.muted },
-    value: { flexBasis: 0, flexGrow: 1, minWidth: 160, gap: 2 },
+    value: { flexBasis: 0, flexGrow: 1, minWidth: 160, gap: ROW_GAP },
     text: { ...type.body, color: theme.fg },
     muted: { ...type.body, color: theme.muted },
     shortened: { ...type.label, color: theme.amber, fontWeight: "600" },
@@ -147,6 +162,9 @@ function Card({ approval, more, answer, held, onOpenedFull }: CardProps) {
   const files = summary.files.slice(0, FILES_SHOWN);
   const rest = summary.files.length - files.length;
   const command = summary.command ? foldCommand(summary.command) : null;
+  // The body's gaps: one over each row but TOOL (the full request is one more), and one between
+  // the lines of FILE and of REASON.
+  const gaps = 1 + (command ? 1 : 0) + files.length + (rest > 0 ? 1 : 0) + (summary.cwd ? 1 : 0) + (full ? 1 : 0);
   return (
     // The notch's line rises half over the card, into the room above it, inside what scrolls.
     <ScrollView
@@ -168,7 +186,7 @@ function Card({ approval, more, answer, held, onOpenedFull }: CardProps) {
         {/* Out of the scrolled body: however far a long command scrolls, its size stays in sight. */}
         {command && command.lines > COUNT_PAST ? <Text style={s.muted}>{`${command.lines} lines`}</Text> : null}
         {/* Inside the card's own scroll: Android scrolls it only when it asks to. */}
-        <ScrollView testID="permission-body" style={s.body} contentContainerStyle={s.rows} nestedScrollEnabled>
+        <ScrollView testID="permission-body" style={{ maxHeight: bodyHeight(gaps, scale) }} contentContainerStyle={s.rows} nestedScrollEnabled>
           <Row label="TOOL" s={s}>
             <Text style={s.text}>{summary.action}</Text>
           </Row>

@@ -34,6 +34,7 @@ const CASES: Record<string, { ok: Record<string, unknown>; bad: Record<string, u
   },
   state: { ok: { session: "s", state: {} }, bad: [{ session: "s" }, { session: "s", state: [] }, { state: {} }] },
   catalog: { ok: { session: "s", catalog: {} }, bad: [{ session: "s" }, { session: "s", catalog: null }, { catalog: {} }] },
+  models: { ok: { models: [] }, bad: [{}, { models: {} }, { models: null }] },
   recent: { ok: { req: 1, items: [] }, bad: [{ req: 1 }, { req: 1, items: {} }, { req: "1", items: [] }] },
   changes: { ok: { req: 1, files: [] }, bad: [{ req: 1 }, { req: 1, files: "none" }, { files: [] }] },
   diff: { ok: { req: 1, path: "a", text: "" }, bad: [{ req: 1, path: "a" }, { req: 1, path: "a", text: 5 }, { req: 1, text: "" }, { path: "a", text: "" }] },

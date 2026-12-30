@@ -142,6 +142,8 @@ const DETAIL_CHARS = 16_000;
 const MAX_FILES = 200;
 const MAX_QUEUE = 8;
 const MAX_MODELS = 500;
+/** The hub's `models` frame: every provider's list, each at most 256. */
+const MAX_START_MODELS = 1_024;
 const MAX_MODES = 16;
 
 const str = (x: unknown, limit: number): string => field(x, limit);
@@ -223,21 +225,29 @@ export function cleanState(
   return { ...state, approvals: cleanApprovals(s.approvals, known, closed) };
 }
 
+/** The first `max` of `raw` that are models, cleaned: they are the hub's, so untrusted. */
+function cleanModels(raw: unknown, max: number): ModelInfo[] {
+  const models: ModelInfo[] = [];
+  if (!Array.isArray(raw)) return models;
+  for (const m of (raw as unknown[]).slice(0, max)) {
+    const engine = isObj(m) ? member(ENGINES, m.engine) : null;
+    if (!isObj(m) || engine === null) continue;
+    models.push({
+      engine,
+      selection: str(m.selection, SHORT_CHARS),
+      name: str(m.name, SHORT_CHARS),
+      id: str(m.id, SHORT_CHARS),
+    });
+  }
+  return models;
+}
+
+/** A `models` frame's list, cleaned; one with no selection cannot be started with, so it goes. */
+export const cleanStartModels = (raw: unknown): ModelInfo[] => cleanModels(raw, MAX_START_MODELS).filter((m) => m.selection !== "");
+
 function cleanCatalog(raw: CatalogInfo): CatalogInfo {
   const c: Record<string, unknown> = isObj(raw) ? raw : {};
-  const models: ModelInfo[] = [];
-  if (Array.isArray(c.models)) {
-    for (const m of c.models.slice(0, MAX_MODELS)) {
-      const engine = isObj(m) ? member(ENGINES, m.engine) : null;
-      if (!isObj(m) || engine === null) continue;
-      models.push({
-        engine,
-        selection: str(m.selection, SHORT_CHARS),
-        name: str(m.name, SHORT_CHARS),
-        id: str(m.id, SHORT_CHARS),
-      });
-    }
-  }
+  const models = cleanModels(c.models, MAX_MODELS);
   const out: CatalogInfo = {
     modes: Array.isArray(c.modes) ? c.modes.slice(0, MAX_MODES).flatMap((m) => member(MODES, m) ?? []) : [],
     current_mode: member(MODES, c.current_mode) ?? "ask",
@@ -250,7 +260,7 @@ function cleanCatalog(raw: CatalogInfo): CatalogInfo {
 }
 
 /** The same value when `a` and `b` are alike (state and catalog are small and plain data). */
-const alike = (a: unknown, b: unknown): boolean => a === b || JSON.stringify(a) === JSON.stringify(b);
+export const alike = (a: unknown, b: unknown): boolean => a === b || JSON.stringify(a) === JSON.stringify(b);
 
 /** `closed` with `ids` added, the oldest forgotten past `MAX_CLOSED`. */
 function remember(closed: number[], ids: number[]): number[] {

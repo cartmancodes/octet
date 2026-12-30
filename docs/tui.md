@@ -702,8 +702,8 @@ never writes to your Antigravity settings, and a journal directory inside
 own data folder (`~/.gemini/antigravity-cli`), so Octet names it by climbing
 to the root first: 32 `../`, then the folder's absolute path without its
 leading `/`. Antigravity keeps its own `cache` and `log` folders inside the
-settings folder of the mode in use (checked against Antigravity 1.5.5 and
-1.5.21 for `antigravity/review`). The model list is fetched in
+settings folder of the mode in use (checked against Antigravity 1.5.5, 1.5.21
+and 1.6.6 for `antigravity/review`). The model list is fetched in
 a scratch home Octet makes under the journal directory and removes afterwards,
 so listing models adds no session to Antigravity's history.
 
@@ -717,15 +717,16 @@ an MCP server you set up for all workspaces, asks first in `ask` or
 In `ask` and `accept-edits`, a subagent must ask for what the mode makes
 Antigravity ask for. Depending on the Antigravity version, its request either
 comes to Octet as an approval whose action starts "Subagent:" ("Subagent: Run
-a shell command"), as on 1.5.21, or waits unseen and does not run, as on
-1.5.5. Octet says so once per turn when Antigravity starts a subagent. On
-1.5.21 this was checked for a subagent's command in `ask` and `accept-edits`
-and for its edit in `ask`; in `accept-edits` its edit ran without asking, as
-the mode allows, and Antigravity reported no tool call for it, so Octet shows
-none. Octet answers a subagent's request only while the turn runs. One that
-arrives after the turn has ended is rejected, with a notice that Antigravity
-asked for a permission outside the running turn; in every run checked, the
-turn waited for its subagent.
+a shell command"), as on 1.5.21 and 1.6.6, or waits unseen and does not run,
+as on 1.5.5. Octet says so once per turn when Antigravity starts a subagent.
+On 1.5.21 (2026-12-19) and 1.6.6 (2026-12-31) this was checked for a
+subagent's command in `ask` and `accept-edits` and for its edit in `ask`; in
+`accept-edits` its edit ran without asking, as the mode allows, and
+Antigravity reported no tool call for it, so Octet shows none. Octet answers a
+subagent's request only while the turn runs. One that arrives after the turn
+has ended is rejected, with a notice that Antigravity asked for a permission
+outside the running turn; in every run checked, the turn waited for its
+subagent.
 
 Octet checks that Antigravity asks, and the check comes after the fact: once
 a call has run without asking, Octet cancels the turn. This applies to a
@@ -735,10 +736,10 @@ command without asking while Octet shows ask: …"), and sends nothing more in
 that session: later prompts fail unsent and say to start a new session. What
 ran cannot be undone. A call is judged by the loosest mode in force while it
 ran, and a turn with more tool calls than Octet can track (1024) is stopped in
-those modes. The check was made against `agy` 1.5.5 and 1.5.21; for another
-version Octet shows one notice the first time it connects to that version,
-saying so and that it will still cancel the turn if a command or an edit runs
-unasked. A
+those modes. The check was made against `agy` 1.5.5, 1.5.21 and 1.6.6 (1.6.6 on
+2026-12-30 and 2026-12-31); for another version Octet shows one notice the
+first time it connects to that version, saying so and that it will still
+cancel the turn if a command or an edit runs unasked. A
 reconnect, `/new`, `/model`, `/trust` or `/resume` in the same Octet process
 does not repeat it, so only the journal of the session that first connected
 records the notice.
@@ -823,7 +824,8 @@ passes the name to that CLI; it does not maintain a hard-coded catalog or guaran
 that every name is available. Vendor errors remain visible in the conversation.
 A text that cannot be a model name is refused before any reconnect, by `/model`
 and by `--model` alike: one that is empty, over 256 bytes, has spaces or control
-characters, or starts with `/` (a mistyped command, as in `/model /bogus-id`).
+characters, or starts with `/` (a mistyped command, as in `/model /bogus-id`)
+or `-` (an option, as in `--model -v`).
 
 Model changes require an idle session. Changing models within one provider
 reconnects with the existing vendor session ID. Switching providers starts a new
@@ -893,8 +895,8 @@ once at connect, naming the model and where it came from (`--model` or
 `/model`, the model Codex resumed a thread on, or Codex's own config default
 when none was given); the model is
 still used, since Codex may take a model it does not list. Models Codex marks
-hidden (such as `gpt-5.6-terra`) count as listed but, as in Codex's own
-picker, stay out of the model picker.
+hidden count as listed but, as in Codex's own picker, stay out of the model
+picker.
 
 On opencode 2.x, a model set in a session becomes the one opencode starts its
 next new session with, in opencode itself too; opencode 1.x kept it to the
@@ -1203,7 +1205,10 @@ sent. This is a model-reported audit,
 not independent verification. `/goal` or `/goal status` shows state; `/goal pause`,
 `/goal resume`, `/goal complete` (request an audit turn), and `/goal clear` manage
 it. Esc/Ctrl+C pauses an active goal while interrupting its current turn. Failed
-turns and the 200-turn guard also pause it. State is stored in a private goal
+turns and the 200-turn guard also pause it, and so do three goal turns in a row
+that end without the marker and in which no tool ran (a declined request is not
+a tool that ran): Octet then says the goal made no progress, and `/goal resume`
+gives it three more such turns. State is stored in a private goal
 file per workspace alongside the preview journals. On restart, an active goal
 loads paused and needs `/goal resume`; no inference starts automatically.
 There is no token-budget option yet because the two drivers do not expose a
@@ -1213,6 +1218,8 @@ See [the goal workflow guide](rust/goals.md).
 
 `/session` shows the vendor session ID and journal path. `/reconnect` reopens that
 vendor context; `--resume VENDOR_SESSION_ID` does the same on a later launch.
+An ID that is empty, starts with `-`, or holds whitespace, a control character,
+`;` or `#` is a usage error (exit 2), and no vendor is started.
 `/sessions` lists up to 20 recent vendor sessions in this workspace, newest
 first: provider, session ID, model, age and the session's first prompt (from its
 oldest journal listed), then its latest prompt when that differs. `/resume N` reopens
@@ -1235,8 +1242,8 @@ with a write of its own, so the text before it is not held for its sync), and
 `--rpc` writes the lines of everything ready at once with one write.
 
 Tool activity is journaled as `tool` records, `{id, name, target, phase,
-detail}`, with `phase` one of `running`, `done` or `failed`, so a call's start
-and end share an `id`; a vendor frame that changes nothing a call shows (Antigravity
+detail}`, with `phase` one of `running`, `done` or `failed` (a declined call is `failed`
+too), so a call's start and end share an `id`; a vendor frame that changes nothing a call shows (Antigravity
 repeats a call's running state up to three times) is neither shown nor journaled
 again. An `approval` record carries `id`, `detail` and a
 `summary`, `{action, command, files, cwd, scope}`, the same facts the dialog

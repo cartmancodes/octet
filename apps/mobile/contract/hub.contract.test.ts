@@ -466,6 +466,10 @@ run("the app's hub client against the real octet hub", () => {
       }),
     );
 
+    // The desk's cache of model lists: Codex's, which has no session here.
+    const cached = [{ selection: "gpt-6.3-astra", id: "gpt-6.3-astra", name: "GPT-6.3-Astra", description: "" }];
+    writeFileSync(path.join(root, "models.json"), JSON.stringify({ codex: { fetched: 5, models: cached } }));
+
     pushFake = new PushFake();
     const pushPort = await pushFake.listen();
 
@@ -566,6 +570,28 @@ run("the app's hub client against the real octet hub", () => {
     const sessions = await until("the sessions frame", () => frames("sessions")[0]);
     if (sessions.type !== "sessions") throw new Error("not sessions");
     expect(sessions.sessions.map((s) => [s.id, s.engine])).toEqual([[sessionId, "claude"]]);
+  });
+
+  it("a relaunched app has every provider's models with no conversation opened: the running session's, and the Mac's last list of another", async () => {
+    const opus = { engine: "claude", selection: "opus", name: "Opus 5.6", id: "claude-opus-5-6" };
+    bridge?.send({ v: 1, type: "catalog", catalog: { modes: ["ask"], current_mode: "ask", models: [opus] } });
+    const astra = { engine: "codex", selection: "gpt-6.3-astra", name: "GPT-6.3-Astra", id: "gpt-6.3-astra" };
+    // The app open now hears of the session's list as it comes.
+    await until("the session's models", () => frames("models").some((f) => f.type === "models" && f.models.length === 2));
+    // The app relaunched: a new client and an empty store, which asks for no session.
+    if (!identity) throw new Error("not paired");
+    const sent: string[] = [];
+    const again = clientOf(identity, sockets, { wire: [], trace: sent });
+    const store = createOctetStore();
+    const mac = "m00000001";
+    const stop = connectStore(store, again, { mac, links: { client: () => again, macs: () => [mac] } });
+    again.start();
+    const models = await until("the models", () => store.getState().models.get(mac));
+    expect(models).toEqual(expect.arrayContaining([opus, astra]));
+    expect(models).toHaveLength(2);
+    expect(sent.filter((line) => line.startsWith(">"))).toEqual(["> hello"]);
+    stop();
+    again.stop();
   });
 
   it("a hub key the link did not name never gets in: the handshake fails and nothing is welcomed", async () => {
