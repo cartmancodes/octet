@@ -311,6 +311,23 @@ impl CodexFixture {
                 json!({"id":"cmd-s","type":"commandExecution","command":"false","status":"failed","exitCode":1}),
             );
         }
+        if scenario::is_goal_prompt(text, scenario::GOAL_STALL_UNSHOWN) {
+            let item = match self.stall_turns {
+                2 => json!({"id":"i","type":"webSearch","query":"octet"}),
+                3 => json!({"id":"i","type":"imageView","path":"/tmp/a.png"}),
+                4 => {
+                    json!({"id":"i","type":"dynamicToolCall","tool":"t","arguments":{},"status":"completed"})
+                }
+                5 => {
+                    json!({"id":"i","type":"collabAgentToolCall","tool":"spawnAgent","status":"completed","senderThreadId":"fixture-thread","receiverThreadIds":[],"agentsStates":{}})
+                }
+                _ => Value::Null,
+            };
+            if !item.is_null() {
+                frame("item/started", item.clone());
+                frame("item/completed", item);
+            }
+        }
         if scenario::is_goal_prompt(text, scenario::GOAL_STALL_DECLINED) {
             // Two calls at once, as Codex 0.180.0 sends each: it fails the call
             // once Octet has declined its server's request, which names no item.

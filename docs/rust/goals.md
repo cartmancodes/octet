@@ -29,10 +29,10 @@ A goal that makes no progress also pauses by itself: after three goal turns in
 a row that completed without the completion marker and in which no tool ran. A
 command, an edit or any other tool call that ran restarts the count, even if it
 failed; a request that Octet, you or Codex's own review declined does not.
-Codex reports only its commands, file changes and MCP calls to Octet as tools,
-so a turn that only searched the web counts as one with no tool. Octet says that
-the goal made no progress and how to go on: `/goal resume` tries again, with the
-count at zero, and `/goal clear` drops the goal.
+Codex's web searches, image views, dynamic tool calls and subagent calls restart
+it too, though the transcript does not show them. Octet says that the goal made
+no progress and how to go on: `/goal resume` tries again, with the count at
+zero, and `/goal clear` drops the goal.
 
 Anything that reconnects the session pauses an active goal: `/model`,
 `/reconnect`, `/fork`, `/resume`, `/mode full-access` or a Claude `/effort`

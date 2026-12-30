@@ -653,6 +653,15 @@ fn a_rejected_call_the_vendor_ends_as_completed_does_not_restart_the_goals_count
 }
 
 #[test]
+fn codex_items_the_transcript_does_not_show_restart_the_goals_count() {
+    // One in each of turns 2 to 5, and no tool record for any.
+    assert_eq!(
+        turns_until_paused("codex", scenario::GOAL_STALL_UNSHOWN, 0, ""),
+        8
+    );
+}
+
+#[test]
 fn goals_pause_cancel_resume_audit_and_stop_on_failure_for_both_providers() {
     let binary = provider_fixture();
     for engine in ["codex", "claude"] {

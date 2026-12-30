@@ -269,6 +269,10 @@ pub const GOAL_STALL_TOOL: &str = "fixture-stall-tool";
 /// two MCP calls whose elicitations Octet declines and a command that Codex's
 /// own review declines.
 pub const GOAL_STALL_DECLINED: &str = "fixture-stall-declined";
+/// Goal objective: Codex answers as for [`GOAL_STALL`], but the goal's second
+/// to fifth turns each complete one item of a kind Octet does not show: a web
+/// search, an image view, a dynamic tool call and a subagent call.
+pub const GOAL_STALL_UNSHOWN: &str = "fixture-stall-unshown";
 /// Goal objective: opencode never writes the completion marker, and every turn
 /// asks for a call it ends as completed even when it was rejected, as opencode
 /// 2.7.0 does for its `execute` tool.

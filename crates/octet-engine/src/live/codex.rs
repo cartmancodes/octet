@@ -330,6 +330,12 @@ impl Protocol for CodexProtocol {
                     "commandExecution" | "fileChange" | "mcpToolCall" => {
                         self.tool_item(core, item, method == "item/started")?;
                     }
+                    // Not shown as calls, but they are tools that ran.
+                    "webSearch" | "imageView" | "dynamicToolCall" | "collabAgentToolCall"
+                        if method == "item/completed" =>
+                    {
+                        core.tool_finished(item["id"].as_str().unwrap_or_default());
+                    }
                     _ => {}
                 }
             }

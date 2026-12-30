@@ -18,6 +18,7 @@ pub(crate) fn goal_reply(text: &str) -> Option<&'static str> {
         scenario::GOAL_STALL,
         scenario::GOAL_STALL_TOOL,
         scenario::GOAL_STALL_DECLINED,
+        scenario::GOAL_STALL_UNSHOWN,
     ];
     if stalls
         .iter()
