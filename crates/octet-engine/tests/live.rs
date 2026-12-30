@@ -9282,6 +9282,25 @@ async fn stopping_an_opencode_session_does_not_wait_for_its_checks() {
     }
 }
 #[tokio::test]
+async fn cancelling_an_opencode_session_does_not_wait_for_its_checks() {
+    for hangs in ["version-hangs", "debug-hangs", "api-hangs"] {
+        let dir = opencode_version_workspace("octet-opencode-2-esc", "2.7.0");
+        std::fs::write(dir.path().join(hangs), "").unwrap();
+        let mut c = opencode();
+        c.cwd = dir.path().to_path_buf();
+        c.resume = Some("ses-1".into());
+        let (handle, mut events, task) = spawn(c);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        handle.interrupt();
+        let ended = timeout(Duration::from_secs(3), events.recv()).await;
+        let Ok(Some(Event::Error(error))) = ended else {
+            panic!("{hangs}: {ended:?}");
+        };
+        assert_eq!(error, "Connection cancelled", "{hangs}");
+        self::ended(task).await;
+    }
+}
+#[tokio::test]
 async fn opencode_2_asks_before_it_removes_a_worktree_the_workspace_held_at_the_start() {
     let dir = opencode_version_workspace("octet-opencode-2-worktrees", "2.7.0");
     let git = |args: &[&str]| {

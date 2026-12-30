@@ -71,16 +71,19 @@ pub(super) const PROVIDER: Provider = Provider {
 };
 
 /// Runs one opencode session through the shared driver, after [`check`],
-/// which gives way to a stop. Every way of opening a session, a reconnect
+/// which gives way to a stop and to a cancel. Every way of opening a session, a reconnect
 /// included, comes through here.
 fn start(mut config: Config, limits: Limits, channels: Channels) -> BoxFuture<Result<(), String>> {
     Box::pin(async move {
         let mut stopping = channels.stopping.clone();
+        let mut cancel = channels.cancel.clone();
         tokio::select! {
             biased;
             // Dropping the check kills what it runs. A handle that is gone
             // stops the session too.
             _ = stopping.wait_for(|stopping| *stopping) => return Ok(()),
+            // Esc, as while the driver connects.
+            Ok(()) = cancel.changed() => return Err(DriverError::Cancelled.to_string()),
             checked = check(&mut config) => checked?,
         }
         super::driver::run::<OpencodeProtocol>(config, limits, channels).await
