@@ -615,9 +615,15 @@ ended on a question. It is sent the transcript, state and catalog only of the
 sessions it opens. It is also sent the models a new session may use, with no
 session opened: each provider's last list on the Mac (`models.json` in Octet's
 data folder; for Claude, the list for the sign-in new sessions use), then any
-model only a running session lists. They come when the app connects and again
-when they change. The hub reads those lists and never starts an agent to fetch
-one, so a provider's list is as old as the last time the desk fetched it.
+model only a running session lists. For Claude a running session on the other
+sign-in adds its own models too, so New session can offer a model the new
+session's sign-in lacks; picking it fails with Claude's own error. The lists
+come when the app connects, and again when a running session reports its models
+or the Mac's saved lists or settings change, if that made them different. A
+session that ends or loses its link does not send them again: its models can
+stay on offer until the next of those. The hub reads those lists and never
+starts an agent to fetch one, so a provider's list is as old as the last time
+the desk fetched it.
 
 For a session hosted in the terminal interface, the approval
 text in the session list's gist and in the state frame the terminal interface
@@ -829,6 +835,14 @@ It then creates no socket and no file, and the hub and the phone never see it.
   phone's model change, `new`, and a mode change to or from `full-access`
   (a switch between `ask`, `accept-edits` and `auto` is live and does not
   reconnect). Trust the workspace at the desk first.
+- Two opencode 2.x refusals reach the phone's transcript with advice for the
+  desk, since they name `octet` options. When opencode did not switch to `ask`
+  or `accept-edits` because the session has been in a mode that does not ask,
+  end the session (its name at the top, then Session info) and resume it from
+  Recent: a resume from the phone names no mode, so it starts in `ask`. A
+  session with permissions of its own is not opened in a mode that asks, so
+  the phone cannot resume it at all: start a new session, or resume it at the
+  desk with `--mode auto`.
 - The phone runs exactly these desk commands and no others: `/model`,
   `/mode`, `/new`, `/session`, `/help` and `/export`. The last four go as one
   `command` request naming one of `new`, `session`, `help` or `export`, with
