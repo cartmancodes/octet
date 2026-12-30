@@ -202,8 +202,17 @@ impl Env {
         self.connect(&PhoneKey::new()).await
     }
 
-    /// A fresh connection of `key` that said hello, and the `sessions` frame it got.
+    /// A fresh connection of `key` that said hello, and the `sessions` frame it got; the `models`
+    /// frame that follows is taken too.
     async fn hello(&self, key: &PhoneKey) -> (Phone, Value) {
+        let (mut phone, sessions) = self.hello_before_models(key).await;
+        let models = recv(&mut phone).await;
+        assert_eq!(models["type"], "models", "{models}");
+        (phone, sessions)
+    }
+
+    /// Like [`hello`](Self::hello), with the `models` frame still to come.
+    async fn hello_before_models(&self, key: &PhoneKey) -> (Phone, Value) {
         let mut phone = self.connect(key).await;
         send(&mut phone, json!({"v": 1, "req": 2, "type": "hello"})).await;
         let welcome = recv(&mut phone).await;
@@ -850,6 +859,165 @@ async fn state_and_catalog_follow_subscriptions() {
     bridge_write(&mut write, bridge_catalog_frame(&catalog("ask"))).await;
     env.journal(JOURNAL, 1..2);
     assert!(quiet(&mut phone).await);
+}
+
+/// A `CatalogInfo` model, as the terminal UI's bridge lists it.
+fn model(engine: &str, selection: &str) -> Value {
+    json!({"engine": engine, "selection": selection, "name": selection.to_uppercase(),
+        "id": format!("{engine}-{selection}")})
+}
+
+/// A `CatalogInfo` listing `models`.
+fn catalog_of(models: &[Value]) -> Value {
+    json!({"modes": ["ask"], "current_mode": "ask", "models": models})
+}
+
+/// The next `models` frame that lists `wanted`, each as `engine/selection`, in that order.
+async fn models_are(phone: &mut Phone, wanted: &[&str]) -> Value {
+    loop {
+        let frame = recv_kind(phone, "models").await;
+        let got: Vec<String> = frame["models"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .map(|m| {
+                let text = |key: &str| m[key].as_str().expect("text").to_owned();
+                format!("{}/{}", text("engine"), text("selection"))
+            })
+            .collect();
+        if got == wanted {
+            return frame;
+        }
+    }
+}
+
+/// Writes the desk's cache of model lists, as `octet_core::catalog` does.
+fn cache_models(env: &Env, lists: &Value) {
+    std::fs::write(env.root.join("models.json"), lists.to_string()).expect("models.json");
+}
+
+#[tokio::test]
+async fn a_phone_hears_every_running_sessions_models_without_opening_one() {
+    let mut env = Env::new();
+    let one = env.bridge(5101, 0..1).await;
+    let two = env.bridge(5102, 0..1).await;
+    env.start().await;
+    let (_read_one, mut write_one) = one.accept().await;
+    let (_read_two, mut write_two) = two.accept().await;
+    let key = env.pair("Test phone").await;
+    let (mut phone, _) = env.hello_before_models(&key).await;
+    // Listed while the phone is connected.
+    let opus = catalog_of(&[model("claude", "opus"), model("codex", "gpt-6.3-astra")]);
+    bridge_write(&mut write_one, bridge_catalog_frame(&opus)).await;
+    let frame = models_are(&mut phone, &["codex/gpt-6.3-astra", "claude/opus"]).await;
+    assert_eq!(
+        frame,
+        json!({"v": 1, "type": "models",
+            "models": [model("codex", "gpt-6.3-astra"), model("claude", "opus")]})
+    );
+    // Another session adds its own; a model both list is there once.
+    let more = catalog_of(&[model("claude", "opus"), model("claude", "sonnet")]);
+    bridge_write(&mut write_two, bridge_catalog_frame(&more)).await;
+    let all = ["codex/gpt-6.3-astra", "claude/opus", "claude/sonnet"];
+    models_are(&mut phone, &all).await;
+    // The app is relaunched: a new connection has them at once, having opened nothing.
+    drop(phone);
+    let (mut again, _) = env.hello_before_models(&key).await;
+    models_are(&mut again, &all).await;
+}
+
+#[tokio::test]
+async fn a_background_connection_is_sent_no_models() {
+    let mut env = Env::new();
+    cache_models(
+        &env,
+        &json!({"codex": {"fetched": 5, "models": [{"selection": "gpt"}]}}),
+    );
+    env.start().await;
+    let key = env.pair("Test phone").await;
+    // The app in front has them; its background connection does not need them.
+    let (mut front, _) = env.hello_before_models(&key).await;
+    models_are(&mut front, &["codex/gpt"]).await;
+    let mut phone = env.connect(&key).await;
+    let hello = json!({"v": 1, "req": 2, "type": "hello", "background": true});
+    send(&mut phone, hello).await;
+    assert_eq!(recv(&mut phone).await["type"], "welcome");
+    assert_eq!(recv(&mut phone).await["type"], "sessions");
+    assert!(quiet(&mut phone).await);
+}
+
+#[tokio::test]
+async fn a_model_a_start_would_refuse_is_not_offered() {
+    let mut env = Env::new();
+    let bridge = env.bridge(5103, 0..1).await;
+    env.start().await;
+    let (_read, mut write) = bridge.accept().await;
+    let (mut phone, _) = env.phone("Test phone").await;
+    let listed: Vec<Value> = ["/bogus", "a b", "-x", "a;b", "a#b", "", "good"]
+        .iter()
+        .map(|selection| model("claude", selection))
+        .chain([model("nobody", "x"), json!({"engine": "claude"}), json!(7)])
+        .collect();
+    bridge_write(&mut write, bridge_catalog_frame(&catalog_of(&listed))).await;
+    models_are(&mut phone, &["claude/good"]).await;
+}
+
+#[tokio::test]
+async fn a_provider_with_no_session_has_its_cached_models() {
+    let mut env = Env::new();
+    cache_models(
+        &env,
+        &json!({"codex": {"fetched": 5, "models": [
+            {"selection": "gpt-6.3-astra", "id": "gpt-6.3-astra", "name": "GPT-6.3-Astra", "description": "New"}]},
+            "claude": {"fetched": 5, "models": [{"selection": "sonnet", "name": "Sonnet 5.6"}]},
+            "claude:key": {"fetched": 5, "models": [{"selection": "opus", "name": "Opus 5.6"}]}}),
+    );
+    env.start().await;
+    let key = env.pair("Test phone").await;
+    let (mut phone, sessions) = env.hello_before_models(&key).await;
+    assert_eq!(sessions["sessions"], json!([]));
+    // Claude's list is the one for the sign-in a new session would use.
+    let frame = models_are(&mut phone, &["codex/gpt-6.3-astra", "claude/sonnet"]).await;
+    assert_eq!(
+        frame["models"],
+        json!([
+            {"engine": "codex", "selection": "gpt-6.3-astra", "name": "GPT-6.3-Astra", "id": "gpt-6.3-astra"},
+            {"engine": "claude", "selection": "sonnet", "name": "Sonnet 5.6", "id": ""},
+        ])
+    );
+    // The stored sign-in changes, then the desk fetches a list again: a connected phone hears.
+    std::fs::write(env.root.join("settings.json"), r#"{"claude_auth":"key"}"#).expect("settings");
+    models_are(&mut phone, &["codex/gpt-6.3-astra", "claude/opus"]).await;
+    cache_models(
+        &env,
+        &json!({"opencode": {"fetched": 6, "models": [{"selection": "opencode/glm"}]}}),
+    );
+    models_are(&mut phone, &["opencode/opencode/glm"]).await;
+}
+
+#[tokio::test]
+async fn a_missing_or_damaged_model_cache_lists_nothing_and_breaks_nothing() {
+    let mut env = Env::new();
+    let bridge = env.bridge(5104, 0..1).await;
+    env.start().await;
+    let key = env.pair("Test phone").await;
+    let (mut phone, _) = env.hello_before_models(&key).await;
+    models_are(&mut phone, &[]).await;
+    drop(phone);
+    for damaged in ["", "not json", "[]", r#"{"codex":7}"#, "\u{0}\u{1}"] {
+        std::fs::write(env.root.join("models.json"), damaged).expect("models.json");
+        let (mut phone, _) = env.hello_before_models(&key).await;
+        models_are(&mut phone, &[]).await;
+    }
+    std::fs::remove_file(env.root.join("models.json")).expect("remove");
+    std::fs::create_dir(env.root.join("models.json")).expect("a folder in its place");
+    let (mut phone, _) = env.hello_before_models(&key).await;
+    models_are(&mut phone, &[]).await;
+    // What a running session lists still comes.
+    let (_read, mut write) = bridge.accept().await;
+    let listed = catalog_of(&[model("claude", "opus")]);
+    bridge_write(&mut write, bridge_catalog_frame(&listed)).await;
+    models_are(&mut phone, &["claude/opus"]).await;
 }
 
 /// The next line a watching control client gets, parsed.

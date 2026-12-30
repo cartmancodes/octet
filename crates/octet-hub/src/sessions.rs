@@ -857,6 +857,11 @@ impl Sessions {
         self.find(id)?.catalog.as_ref()
     }
 
+    /// Every linked session's last catalog, oldest session first.
+    pub(crate) fn catalogs(&self) -> impl Iterator<Item = &Value> {
+        self.live.iter().filter_map(|live| live.catalog.as_ref())
+    }
+
     /// Queues `command` for session `id`'s bridge, on behalf of the device `by`. It never
     /// waits for the bridge: one whose queue is full is let go (and linked again by the next
     /// refresh).

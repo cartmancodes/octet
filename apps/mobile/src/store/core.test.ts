@@ -79,6 +79,35 @@ describe("reset", () => {
   });
 });
 
+describe("the models a new session may use", () => {
+  const models = (...selections: string[]): ToPhone => ({
+    v: 1,
+    type: "models",
+    models: selections.map((selection) => ({ engine: "claude", selection, name: selection, id: "" })),
+  });
+  const of = (mac: string) => store.getState().models.get(mac)?.map((m) => m.selection);
+
+  it("are each Mac's own, replaced by its next list, and the same object while that says the same", () => {
+    applyM([models("opus")]);
+    applyFor(store, "m00000009", [models("sonnet")]);
+    expect([of(M), of("m00000009")]).toEqual([["opus"], ["sonnet"]]);
+    const before = store.getState().models;
+    applyM([models("opus")]);
+    expect(store.getState().models).toBe(before);
+    applyM([models("fable"), models("opus", "haiku")]);
+    expect([of(M), of("m00000009")]).toEqual([["opus", "haiku"], ["sonnet"]]);
+  });
+
+  it("stay while the link is down, and go with their Mac", () => {
+    applyM([models("opus")]);
+    applyFor(store, "m00000009", [models("sonnet")]);
+    store.getState().setHub(M, "offline");
+    expect(of(M)).toEqual(["opus"]);
+    store.getState().reset(M);
+    expect([of(M), of("m00000009")]).toEqual([undefined, ["sonnet"]]);
+  });
+});
+
 describe("a question answered from the phone", () => {
   const question = (id: string, extra: Partial<SessionInfo> = {}) => info(id, { question: true, ...extra });
 

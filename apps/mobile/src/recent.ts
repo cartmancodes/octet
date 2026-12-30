@@ -2,7 +2,7 @@
 // models can be offered, and the tmux name in the hub's start ack. Pure; the screen draws it.
 import { ENGINES, member } from "./model/enums";
 import { FIELD_CHARS, field } from "./model/text";
-import type { CatalogInfo, Engine, ModelInfo, RecentFrame, RecentInfo, SessionInfo } from "./protocol";
+import type { Engine, ModelInfo, RecentFrame, RecentInfo, SessionInfo } from "./protocol";
 import { folderName } from "./sessionWords";
 
 const isItem = (r: unknown): r is RecentInfo =>
@@ -72,9 +72,14 @@ export function workspaceChoices(
   });
 }
 
-/** The models of `engine` that any of the live sessions' catalogs offer, in catalog order, the
- * first of a selection winning. */
-export function modelsFor(catalogs: readonly CatalogInfo[], engine: Engine): ModelInfo[] {
+/** A list of models: a session's catalog, or the Mac's of what a new session may use. */
+interface Listing {
+  models: readonly ModelInfo[];
+}
+
+/** The models of `engine` that any of `catalogs` (live sessions', or the Mac's own list) offers, in
+ * their order, the first of a selection winning. */
+export function modelsFor(catalogs: readonly Listing[], engine: Engine): ModelInfo[] {
   const seen = new Set<string>();
   const models: ModelInfo[] = [];
   for (const catalog of catalogs) {
@@ -125,11 +130,15 @@ export function mergeRecent(
   return all.sort((a, b) => (b.started || 0) - (a.started || 0) || byText(a.macName, b.macName) || byText(recentKey(a), recentKey(b)));
 }
 
-/** Said when the Mac has listed no models for the engine yet. */
-export const NO_MODELS = "No models listed yet: the Mac lists them once one of its sessions is running.";
+/** Said when there is no model but the engine's own default to choose, and the Mac is connected:
+ * it has no list of the engine's, or lists only the default, or its hub is an older one that sends
+ * none. */
+export const NO_MODELS = "The Mac has sent no other models for this engine: a new session uses its default.";
+/** Said in its place while the phone is not connected to the Mac. */
+export const NO_LINK_MODELS = "No models to choose from while the phone is not connected to the Mac.";
 
 /** The models a new session of `engine` may be started with, after the engine's own default
  * (which is no model sent): `modelsFor`, less a model that is that default by name ("default"). */
-export function startModels(catalogs: readonly CatalogInfo[], engine: Engine): ModelInfo[] {
+export function startModels(catalogs: readonly Listing[], engine: Engine): ModelInfo[] {
   return modelsFor(catalogs, engine).filter((m) => m.selection !== "default");
 }

@@ -79,6 +79,7 @@ use crate::{
     git::{self, Git},
     keys::HubKeys,
     launch::{self, Launches, StartRequest, clip as clip_to},
+    models::Models,
     push::{self, Due, Limiter, Pusher, Sender, Snapshot},
     relay::{self, Arrival, FIRST_FRAME_WITHIN, Log, RelayState, Room, Seat, Stream},
     secure::{Incoming, Secure},
@@ -683,6 +684,8 @@ pub struct Hub {
     pending: HashMap<u64, Pending>,
     /// Each device's command allowance, by key.
     buckets: HashMap<String, Bucket>,
+    /// The desk's cached model lists, and the last `models` frame made.
+    models: Models,
     /// The last `sessions` frame made, one text shared by every connection given it.
     listed: Utf8Bytes,
     /// When a `sessions` frame asked for within [`RELIST_GAP`] of the last goes out.
@@ -817,6 +820,7 @@ impl Hub {
         let mut hub = Hub {
             store,
             sessions: Sessions::new(run),
+            models: Models::new(directory.clone()),
             directory,
             launches: Launches::default(),
             scanning: Arc::new(AtomicBool::new(false)),
@@ -1073,6 +1077,9 @@ impl Hub {
                 // A fresh hello is answered at once, whenever the last list went.
                 let frame = self.sessions.frame().into();
                 self.offer_sessions(conn, &frame);
+                if !background {
+                    self.relist_models(Some(conn)).await;
+                }
             }
             PhoneCommand::Pair {
                 secret,
@@ -1655,6 +1662,7 @@ impl Hub {
                     let frame = catalog_frame(&id, catalog).to_string();
                     self.tell_subscribers(&id, &frame);
                 }
+                self.relist_models(None).await;
             }
             SessionUpdate::Reply {
                 id,
@@ -1806,6 +1814,27 @@ impl Hub {
         }
     }
 
+    /// Makes the `models` frame again, from the cached lists as they are now and the sessions'
+    /// catalogs. A changed one goes to every phone whose app is in front; `newcomer`, a connection
+    /// that just said hello, gets it either way.
+    async fn relist_models(&mut self, newcomer: Option<u64>) {
+        let in_front = |state: &Conn| state.device.is_some() && !state.background;
+        if !self.conns.values().any(in_front) {
+            return;
+        }
+        self.models.refresh().await;
+        let (frame, changed) = self.models.offer(self.sessions.catalogs());
+        let targets: Vec<u64> = self
+            .conns
+            .iter()
+            .filter(|(conn, state)| newcomer == Some(**conn) || (changed && in_front(state)))
+            .map(|(&conn, _)| conn)
+            .collect();
+        for conn in targets {
+            self.push(conn, frame.clone());
+        }
+    }
+
     /// Gives `conn` `frame` as the `sessions` frame its writer sends next; a connection whose
     /// queue is full is dropped.
     fn offer_sessions(&mut self, conn: u64, frame: &Utf8Bytes) {
@@ -1856,7 +1885,8 @@ impl Hub {
         }
     }
 
-    /// Re-reads `devices.json` and closes the connections of devices no longer in it.
+    /// Re-reads `devices.json` and closes the connections of devices no longer in it, and tells
+    /// phones of model lists the desk has fetched since.
     async fn reload(&mut self) {
         self.store.reload_if_changed().await;
         let revoked: Vec<u64> = self
@@ -1869,6 +1899,9 @@ impl Hub {
             self.revoke(conn);
         }
         self.want_relay();
+        if self.models.refresh().await {
+            self.relist_models(None).await;
+        }
     }
 
     /// Refuses, for their phones, the commands no session answered in time, and closes

@@ -143,7 +143,7 @@ pub struct HubConfig {
 }
 
 /// A file's mtime and size.
-type Stamp = (SystemTime, u64);
+pub(crate) type Stamp = (SystemTime, u64);
 
 /// A pairing secret as the hub remembers it: its hash and when it was issued.
 #[derive(Debug)]
@@ -879,7 +879,7 @@ async fn write_private(directory: &Path, name: &str, bytes: &[u8]) -> io::Result
 }
 
 /// The mtime and size of `path`, if it exists.
-async fn file_stamp(path: &Path) -> Option<Stamp> {
+pub(crate) async fn file_stamp(path: &Path) -> Option<Stamp> {
     let metadata = fs::metadata(path).await.ok()?;
     Some((metadata.modified().ok()?, metadata.len()))
 }

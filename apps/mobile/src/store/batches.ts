@@ -2,14 +2,14 @@
 // store applies the patch in one `set`, or makes none when nothing changed.
 import type { BatchItem } from "../client/HubClient";
 import type { Batch } from "../coalesce";
-import { EMPTY_VIEW, reduceView, type Op, type SessionView } from "../model/session";
+import { EMPTY_VIEW, alike, cleanStartModels, reduceView, type Op, type SessionView } from "../model/session";
 import { isKnownEvent } from "../protocol";
 import { isObj } from "../util/guards";
 import type { OctetState } from "./core";
 import { answeredAfter, merged, reconcile, type ListedSession } from "./rows";
 
 /** The parts of the store a commit of batches reads. */
-export type BatchState = Pick<OctetState, "slices" | "bySession" | "hubs" | "listed" | "current" | "answered">;
+export type BatchState = Pick<OctetState, "slices" | "bySession" | "hubs" | "listed" | "current" | "answered" | "models">;
 
 const NO_ROWS: ListedSession[] = [];
 
@@ -43,13 +43,14 @@ function ownFrames(mac: string, frames: readonly BatchItem[]): readonly BatchIte
 
 /** Each Mac's frames over `st`, in order, as `OctetState.applyBatches` describes them. `patch` holds
  * only the parts that changed (the sessions with their slices, the views, `listed`, `current`,
- * `answered`), each new; every other part keeps its identity. Null when no part changed. `ended`
+ * `answered`, `models`), each new; every other part keeps its identity. Null when no part changed. `ended`
  * is, for each batch, the sessions that just ended, or null for one that could not be applied. */
 export function reduceBatches(st: BatchState, batches: readonly Batch[]): { patch: Partial<OctetState> | null; ended: (string[] | null)[] } {
   let slices = st.slices;
   let answered = st.answered;
   let listed = st.listed;
   let current = st.current;
+  let models = st.models;
   let views: Map<string, SessionView> | null = null;
   const ended: (string[] | null)[] = [];
 
@@ -94,6 +95,11 @@ export function reduceBatches(st: BatchState, batches: readonly Batch[]): { patc
         case "catalog":
           push(frame.session, { op: "catalog", catalog: frame.catalog });
           break;
+        case "models": {
+          const list = cleanStartModels(frame.models);
+          if (!alike(models.get(mac), list)) models = new Map(models).set(mac, list);
+          break;
+        }
         case "replayed":
           push(frame.session, { op: "replayed" });
           break;
@@ -136,13 +142,13 @@ export function reduceBatches(st: BatchState, batches: readonly Batch[]): { patc
   };
 
   for (const { mac, frames } of batches) {
-    const saved = { slices, answered, listed, current };
+    const saved = { slices, answered, listed, current, models };
     const changed = new Map<string, SessionView>();
     try {
       ended.push(step(mac, frames, changed));
     } catch (error) {
       // A fault in the store, not the Mac: this batch costs only itself.
-      ({ slices, answered, listed, current } = saved);
+      ({ slices, answered, listed, current, models } = saved);
       console.error(`octet: a batch of ${mac} could not be applied; it was left out`, error);
       ended.push(null);
       continue;
@@ -152,13 +158,14 @@ export function reduceBatches(st: BatchState, batches: readonly Batch[]): { patc
       for (const [session, view] of changed) views.set(session, view);
     }
   }
-  if (views === null && slices === st.slices && listed === st.listed && current === st.current && answered === st.answered) return { patch: null, ended };
+  if (views === null && slices === st.slices && listed === st.listed && current === st.current && answered === st.answered && models === st.models) return { patch: null, ended };
   const patch: Partial<OctetState> = {
     ...(slices !== st.slices ? { slices, sessions: merged(slices) } : {}),
     ...(views ? { bySession: views } : {}),
     ...(listed !== st.listed ? { listed } : {}),
     ...(current !== st.current ? { current } : {}),
     ...(answered !== st.answered ? { answered } : {}),
+    ...(models !== st.models ? { models } : {}),
   };
   return { patch, ended };
 }
