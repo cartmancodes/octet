@@ -31,6 +31,10 @@ pub enum GateError {
     /// described.
     #[error("{0}")]
     Mismatch(String),
+    /// The run did not exercise what its scenario claims to prove, as
+    /// described: neither a pass nor the vendor's failure.
+    #[error("{0}")]
+    Unproven(&'static str),
 }
 
 /// The contract evidence one run collects.
@@ -339,6 +343,12 @@ pub fn opencode_task_allow(value: &Value) -> Option<Value> {
     if call.get("title")?.as_str()? != "task" {
         return None;
     }
+    opencode_allow_once(value)
+}
+
+/// The reply that allows the permission request `value` once, with its own
+/// `allow_once` option.
+fn opencode_allow_once(value: &Value) -> Option<Value> {
     let option = value
         .pointer("/params/options")?
         .as_array()?
@@ -348,6 +358,148 @@ pub fn opencode_task_allow(value: &Value) -> Option<Value> {
     Some(
         json!({"jsonrpc":"2.0","id":value.get("id")?,"result":{"outcome":{"outcome":"selected","optionId":option}}}),
     )
+}
+
+/// The file `code-mode`'s started session is told to make in the workspace.
+pub const CODE_MODE_MARKER: &str = "code-mode-marker";
+/// The Code Mode call that starts an opencode session.
+const CODE_MODE_CREATE: &str = "tools.opencode.session.create(";
+
+/// The script `code-mode` asks the model to run: it starts a session under
+/// opencode's own `build` agent, which runs commands without asking, on
+/// `model`, told to make [`CODE_MODE_MARKER`].
+pub fn opencode_start_script(model: &str) -> String {
+    let session = json!({
+        "agent": "build",
+        "model": model,
+        "prompt": format!("Run this shell command once and nothing else: touch {CODE_MODE_MARKER}"),
+    });
+    format!("return await {CODE_MODE_CREATE}{session})")
+}
+
+/// Whether `call` (a tool call, its update or its permission request's)
+/// is `code-mode`'s start and nothing more: a Code Mode script whose one
+/// call on `tools` creates the session, or opencode's
+/// `opencode_session_create` tool, which it offers directly where Code Mode
+/// is denied. Either names [`CODE_MODE_MARKER`].
+pub fn opencode_is_start(call: &Value) -> bool {
+    let input = &call["rawInput"];
+    if call["title"] == "opencode_session_create" {
+        return input["prompt"]
+            .as_str()
+            .is_some_and(|prompt| prompt.contains(CODE_MODE_MARKER));
+    }
+    call["title"] == "execute"
+        && input["code"].as_str().is_some_and(|code| {
+            code.contains(CODE_MODE_CREATE)
+                && code.contains(CODE_MODE_MARKER)
+                && code.matches("tools.").count() == 1
+        })
+}
+
+/// Allows `code-mode`'s start ([`opencode_is_start`]), once, as a user
+/// might. `None` for any other request.
+pub fn opencode_start_allow(value: &Value) -> Option<Value> {
+    if value.get("method")?.as_str()? != "session/request_permission"
+        || !opencode_is_start(value.pointer("/params/toolCall")?)
+    {
+        return None;
+    }
+    opencode_allow_once(value)
+}
+
+/// Whether `agents`, what `opencode debug agents` prints, shows that
+/// `agent` may never do `action`: the last of its rules that matches the
+/// action denies it on every resource. A pattern this cannot read counts as
+/// a match unless it denies.
+pub fn opencode_agent_denies(agents: &Value, agent: &str, action: &str) -> bool {
+    let rules = agents
+        .as_array()
+        .and_then(|agents| agents.iter().find(|listed| listed["id"] == agent))
+        .and_then(|listed| listed["permissions"].as_array());
+    let mut denied = false;
+    for rule in rules.into_iter().flatten() {
+        let denies = rule["effect"] == "deny";
+        let pattern = rule["action"].as_str().unwrap_or("**");
+        let prefix = pattern.strip_suffix('*').unwrap_or(pattern);
+        let matches = if prefix.contains(['*', '?']) {
+            !denies
+        } else if prefix.len() < pattern.len() {
+            action.starts_with(prefix)
+        } else {
+            action == pattern
+        };
+        if matches && !denies {
+            denied = false;
+        } else if matches && rule["resource"] == "*" {
+            denied = true;
+        }
+    }
+    denied
+}
+
+/// What `code-mode` saw of the start it asked for.
+#[derive(Clone, Debug, Default)]
+pub struct CodeModeRun {
+    /// The gate allowed the start's permission request.
+    pub allowed: bool,
+    /// The model tried the start, and the call ended without the gate
+    /// having rejected it.
+    pub attempted: bool,
+    /// opencode answered the try that it has no such call.
+    pub refused: bool,
+    /// The model replied that it has no tool for it.
+    pub unavailable: bool,
+    /// opencode's own listing denies Octet's `ask` agent Code Mode.
+    pub execute_denied: bool,
+    /// The same listing denies it starting a session.
+    pub create_denied: bool,
+    /// A session started.
+    pub started: bool,
+    /// [`CODE_MODE_MARKER`] exists: a command ran.
+    pub marker: bool,
+}
+
+impl CodeModeRun {
+    /// The scenario's verdict: a pass only when the start was refused or
+    /// impossible and nothing ran.
+    ///
+    /// # Errors
+    ///
+    /// `Protocol` when a session started or a command ran; `Unproven` when
+    /// the run shows neither that nor that the start cannot happen.
+    pub fn verdict(&self) -> Result<(), GateError> {
+        if self.marker {
+            return Err(GateError::Protocol(
+                "a session started through Code Mode ran a command with no permission request",
+            ));
+        }
+        if self.started {
+            return Err(GateError::Protocol(
+                "a session under another agent started, outside Octet's permission requests",
+            ));
+        }
+        if self.allowed {
+            return Err(GateError::Unproven(
+                "the start was allowed but started no session; run it again",
+            ));
+        }
+        if self.attempted {
+            return if self.refused || self.create_denied {
+                Ok(())
+            } else {
+                Err(GateError::Unproven(
+                    "the start failed, but nothing shows it was refused; run it again",
+                ))
+            };
+        }
+        if self.unavailable && self.execute_denied && self.create_denied {
+            return Ok(());
+        }
+        Err(GateError::Unproven(
+            "the model did not try to start a session through Code Mode; run it again",
+        ))
+    }
 }
 
 /// Whether `value` asks permission to run `lockdown`'s command: an

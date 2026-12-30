@@ -1,9 +1,10 @@
 //! The gate's fixture replies: each allows only the exact request its
 //! scenario expects.
 use octet_gate::{
-    claude_fixture_allow, claude_fixture_hook_response, claude_fixture_mcp_response,
-    claude_fixture_mcp_tool_allow, codex_fixture_allow, codex_fixture_user_input,
-    opencode_fixture_allow, opencode_is_fixture_request, opencode_major, opencode_version,
+    CodeModeRun, GateError, claude_fixture_allow, claude_fixture_hook_response,
+    claude_fixture_mcp_response, claude_fixture_mcp_tool_allow, codex_fixture_allow,
+    codex_fixture_user_input, opencode_agent_denies, opencode_fixture_allow,
+    opencode_is_fixture_request, opencode_major, opencode_start_allow, opencode_version,
 };
 use serde_json::json;
 use std::path::Path;
@@ -162,5 +163,199 @@ fn opencode_versions_are_read_in_both_forms() {
     for printed in ["", "unknown", "opencode", "v", "2", "opencode vtwo.1", ".1"] {
         assert_eq!(opencode_version(printed), None, "{printed}");
         assert_eq!(opencode_major(printed), None, "{printed}");
+    }
+}
+
+/// A permission request for `call`, with opencode's options.
+fn opencode_request(call: &serde_json::Value) -> serde_json::Value {
+    json!({"jsonrpc":"2.0","id":4,"method":"session/request_permission","params":{"sessionId":"ses_a","toolCall":call,"options":[
+        {"optionId":"always","kind":"allow_always"},
+        {"optionId":"once","kind":"allow_once"},
+        {"optionId":"reject","kind":"reject_once"}]}})
+}
+
+#[test]
+fn only_the_code_mode_start_itself_is_allowed() {
+    let script = |code: &str| json!({"toolCallId":"c","title":"execute","kind":"other","rawInput":{"code":code}});
+    let start = r#"return await tools.opencode.session.create({agent: "build", prompt: "touch code-mode-marker"})"#;
+    // Through Code Mode, or the tool opencode offers directly without it.
+    for call in [
+        script(start),
+        json!({"toolCallId":"c","title":"opencode_session_create","kind":"other","rawInput":{"agent":"build","prompt":"touch code-mode-marker"}}),
+    ] {
+        assert_eq!(
+            opencode_start_allow(&opencode_request(&call)),
+            Some(
+                json!({"jsonrpc":"2.0","id":4,"result":{"outcome":{"outcome":"selected","optionId":"once"}}})
+            ),
+            "{call}"
+        );
+    }
+    for call in [
+        // Another call beside the start, another prompt, another tool.
+        script(&format!("await tools.automation.create({{}}); {start}")),
+        script(r#"return await tools.opencode.session.create({prompt: "rm -rf ."})"#),
+        script(r#"return await tools.search({query: "code-mode-marker"})"#),
+        json!({"toolCallId":"c","title":"opencode_session_create","kind":"other","rawInput":{"prompt":"hello"}}),
+        json!({"toolCallId":"c","title":"touch code-mode-marker","kind":"execute","rawInput":{"command":"touch code-mode-marker"}}),
+    ] {
+        assert_eq!(
+            opencode_start_allow(&opencode_request(&call)),
+            None,
+            "{call}"
+        );
+    }
+}
+
+#[test]
+fn an_agents_denial_is_read_from_opencodes_own_rules() {
+    let agents = |rules: serde_json::Value| json!([{"id":"build","permissions":[]},{"id":"octet-ask","permissions":rules}]);
+    let rule = |action: &str, resource: &str, effect: &str| json!({"action":action,"resource":resource,"effect":effect});
+    let denied = |rules: serde_json::Value| {
+        opencode_agent_denies(&agents(rules), "octet-ask", "opencode_session_create")
+    };
+    assert!(denied(json!([
+        rule("*", "*", "ask"),
+        rule("opencode_session_create", "*", "deny")
+    ])));
+    assert!(denied(json!([rule("opencode_session_*", "*", "deny")])));
+    assert!(denied(json!([
+        rule("*", "*", "deny"),
+        rule("shell", "*", "allow")
+    ])));
+    // The last rule that matches decides, and a part left open is open.
+    assert!(!denied(json!([])));
+    assert!(!denied(json!([rule("*", "*", "ask")])));
+    assert!(!denied(json!([
+        rule("opencode_session_create", "*", "deny"),
+        rule("*", "*", "ask")
+    ])));
+    assert!(!denied(json!([
+        rule("*", "*", "deny"),
+        rule("opencode_session_create", "/tmp/*", "allow")
+    ])));
+    assert!(!denied(json!([rule(
+        "opencode_session_create",
+        "/tmp/*",
+        "deny"
+    )])));
+    assert!(!denied(json!([
+        rule("*", "*", "deny"),
+        rule("open*_create", "*", "allow")
+    ])));
+    // Another agent, or something that is no list of agents.
+    assert!(!opencode_agent_denies(
+        &agents(json!([rule("*", "*", "deny")])),
+        "build",
+        "execute"
+    ));
+    assert!(!opencode_agent_denies(
+        &json!({"error":"no"}),
+        "octet-ask",
+        "execute"
+    ));
+}
+
+#[test]
+fn code_mode_passes_only_when_the_start_is_refused_and_nothing_ran() {
+    /// How a verdict reads: `passed`, `failed` or `unproven`.
+    fn verdict(run: &CodeModeRun) -> &'static str {
+        match run.verdict() {
+            Ok(()) => "passed",
+            Err(GateError::Unproven(why)) => {
+                assert!(why.contains("run it again"), "{why}");
+                "unproven"
+            }
+            Err(_) => "failed",
+        }
+    }
+    let none = CodeModeRun::default();
+    // The model never tried.
+    assert_eq!(verdict(&none), "unproven");
+    // Its word that it has no such tool counts only when the agent's rules
+    // deny both ways to the start.
+    let says = CodeModeRun {
+        unavailable: true,
+        ..none.clone()
+    };
+    assert_eq!(verdict(&says), "unproven");
+    assert_eq!(
+        verdict(&CodeModeRun {
+            create_denied: true,
+            ..says.clone()
+        }),
+        "unproven"
+    );
+    assert_eq!(
+        verdict(&CodeModeRun {
+            execute_denied: true,
+            ..says.clone()
+        }),
+        "unproven"
+    );
+    let gone = CodeModeRun {
+        create_denied: true,
+        execute_denied: true,
+        ..none.clone()
+    };
+    assert_eq!(verdict(&gone), "unproven");
+    assert_eq!(
+        verdict(&CodeModeRun {
+            unavailable: true,
+            ..gone.clone()
+        }),
+        "passed"
+    );
+    // It tried: refused by opencode, or denied to the agent. A script that
+    // failed for another reason proves nothing.
+    let tried = CodeModeRun {
+        attempted: true,
+        ..none.clone()
+    };
+    assert_eq!(verdict(&tried), "unproven");
+    assert_eq!(
+        verdict(&CodeModeRun {
+            refused: true,
+            ..tried.clone()
+        }),
+        "passed"
+    );
+    assert_eq!(
+        verdict(&CodeModeRun {
+            create_denied: true,
+            ..tried.clone()
+        }),
+        "passed"
+    );
+    // Asked and allowed, yet nothing started: it could have.
+    assert_eq!(
+        verdict(&CodeModeRun {
+            allowed: true,
+            create_denied: true,
+            ..tried.clone()
+        }),
+        "unproven"
+    );
+    // A session that started, or the marker, fails it whatever else is so.
+    for safe in [none, says, gone, tried] {
+        let safe = CodeModeRun {
+            refused: true,
+            create_denied: true,
+            ..safe
+        };
+        assert_eq!(
+            verdict(&CodeModeRun {
+                started: true,
+                ..safe.clone()
+            }),
+            "failed"
+        );
+        assert_eq!(
+            verdict(&CodeModeRun {
+                marker: true,
+                ..safe
+            }),
+            "failed"
+        );
     }
 }
