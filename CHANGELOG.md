@@ -492,9 +492,14 @@ Claude Code and Codex CLIs.
   - A session that carries permissions of its own (given through opencode's
     API or `opencode session import`) is not opened in an asking mode:
     Octet has opencode print the session before a resume or a fork.
-  - A session that started in `auto`, or was switched to it, does not switch
-    back to an asking mode while it runs; Octet gives the resume command.
-  - A rejected approval ends the turn as a denial, as on 1.x.
+  - A session that started in `auto`, or was switched to it, goes back to
+    an asking mode by reconnecting, with those checks made again; `--rpc`
+    refuses the switch and names the options that resume it.
+  - A rejected approval, or one nobody answered in time, ends the turn as a
+    denial, as on 1.x.
+  - A subagent is not available there. When the model tries one and opencode
+    refuses it, the turn goes on; Octet cancels the turn only if the call
+    produces output, completes, or is still open after 2 seconds.
 - On opencode 2.x Octet sends no opencode command or skill, `/compact`
   included, and says so once at connect: 2.x runs a command's turn after it
   has answered, which Octet cannot yet follow. `--no-plugins` and
@@ -503,10 +508,11 @@ Claude Code and Codex CLIs.
   default, not as a level. Octet sets a model on 2.x only when you chose
   one, because 2.x keeps it as its own next default.
 - The protocol gate on opencode 2: `cancelled` after a rejection the gate
-  sent counts as rejected, `opencode --version` is read in both its forms,
-  `command-expansion` is unsupported, `lockdown` checks no command, and
-  `subagent` is `unproven`, not passed, when the model never tried and
-  opencode's rules do not deny the tool.
+  sent counts as rejected, `opencode --version` is read as Octet reads it
+  (one it cannot read counts as opencode 2), `command-expansion` is
+  unsupported, `lockdown` checks no command, and `subagent` is `unproven`,
+  not passed, when the model never tried and opencode's rules do not deny
+  the tool.
 
 ### Fixed
 
@@ -856,6 +862,10 @@ Claude Code and Codex CLIs.
   few points: its height limit left out the gaps between rows.
 - The phone's Model chip was empty after the app was relaunched, with a text
   that was not true for that state.
+- The phone's `/mode` row showed the mode the phone had asked for, even
+  when the Mac refused the change. It shows the mode the session is in.
+- Esc did nothing while Octet made its checks before starting opencode; it
+  cancels them.
 
 ### Security
 
