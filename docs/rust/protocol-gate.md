@@ -17,6 +17,8 @@ turn costs nothing. Each
 opencode session a run opens is deleted afterwards
 (`opencode session delete`), whatever the outcome, so your opencode history
 keeps none of them.
+On opencode 2 a model set over its protocol becomes the one your next
+opencode session starts on, so after a run there pick your own again.
 
 Antigravity scenarios run on `gemini-helium` (or the model `--model` names)
 at thinking level `low` where the model offers it, in Antigravity's mode
