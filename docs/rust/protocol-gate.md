@@ -336,8 +336,9 @@ account is recorded: not `authMethods`, not the tier, and any word with an
 ### Verifying a new opencode version
 
 Octet's command check holds only for the opencode versions in
-`VERIFIED_VERSIONS` (`opencode/commands.rs`); on any other, Octet runs no
-command or skill in `ask` and `accept-edits`. When opencode updates:
+`VERIFIED_VERSIONS` (`opencode/commands.rs`); on any other 1.x, Octet runs
+no command or skill in `ask` and `accept-edits`. On 2.x it runs none in any
+mode, whether the version is listed or not. When opencode updates:
 
 1. Read the new version's `Command.state`, `SessionPrompt.command` and
    `ACP.prompt` (and how often it lists commands) against `commands.rs` and
@@ -351,7 +352,22 @@ command or skill in `ask` and `accept-edits`. When opencode updates:
      own rules, see above) and `code-mode`. Octet sends no commands there,
      so step 1's reading is not needed until it does.
 3. Add the version to `VERIFIED_VERSIONS`, with the gate evidence in the
-   commit message.
+   commit message. A 2.x, 2.7.0 included, may be listed only once
+   `reported()` in `opencode/commands.rs` tests the generation before it
+   looks at the list: while the list comes first, listing a 2.x turns its
+   commands back on.
+
+Two limits of the gate on opencode 2.x:
+
+- It lists and deletes sessions (`opencode session list` and `delete`)
+  through opencode's background service. It therefore cannot run in an
+  isolated data folder unless that folder has a service of its own.
+- It does not exercise the two checks Octet makes before it opens a
+  session in a mode that asks: that no other policy brings opencode's saved
+  approvals back (`opencode/policy.rs`), and that the session has no
+  permissions of its own (`opencode/session.rs`). The engine's own tests
+  cover them, and so did real 2.7.0 runs when they were written. A gate
+  pass says nothing about them.
 
 ## Result
 
