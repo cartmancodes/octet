@@ -4,7 +4,7 @@
 //! model catalog, turns, skills and the probe.
 use super::{
     BoxFuture, Channels, Command, Config, DriverError, Event, ImageAttachment, Limits, Mode,
-    Outcome, Provider, ToolCall, acp,
+    Outcome, Prepared, Provider, ToolCall, acp,
     activity::one_line,
     deadline_after,
     protocol::{Core, Phase, Protocol},
@@ -17,6 +17,9 @@ use std::{
 use tokio::time::Instant;
 
 mod commands;
+mod version;
+
+use version::Generation;
 
 pub use commands::{
     VERIFIED_VERSIONS as OPENCODE_VERIFIED_VERSIONS,
@@ -55,13 +58,21 @@ pub(super) const PROVIDER: Provider = Provider {
     own_model_words: &[],
     launch_args: <OpencodeProtocol as Protocol>::launch_args,
     launch_env,
-    prepare: super::no_prepare,
+    prepare,
     start,
 };
 
 /// Runs one opencode session through the shared driver.
 fn start(config: Config, limits: Limits, channels: Channels) -> BoxFuture<Result<(), String>> {
     Box::pin(async move { super::driver::run::<OpencodeProtocol>(config, limits, channels).await })
+}
+
+/// What runs before `opencode` starts, at every connection: Octet asks it
+/// for its version, which decides how it is started (see [`version::of`]).
+#[expect(clippy::unnecessary_wraps, reason = "the provider table's signature")]
+fn prepare(config: &Config) -> Result<Prepared, String> {
+    version::read(config);
+    Ok(Prepared::default())
 }
 
 /// The most tool calls one turn remembers the names of.
@@ -1341,11 +1352,21 @@ pub(super) fn mode_of(agent_name: &str) -> Option<Mode> {
 
 /// The arguments that start `opencode acp` in the workspace.
 pub(super) fn launch_args(config: &Config) -> Vec<OsString> {
-    vec![
-        "acp".into(),
-        "--cwd".into(),
-        config.cwd.clone().into_os_string(),
-    ]
+    launch_args_for(version::of(config), config)
+}
+
+/// The arguments that start `generation`'s `opencode acp` in the workspace.
+/// 2.x takes no `--cwd`: it serves the folder it starts in, which is the
+/// workspace, and `session/new` names it.
+fn launch_args_for(generation: Generation, config: &Config) -> Vec<OsString> {
+    match generation {
+        Generation::One => vec![
+            "acp".into(),
+            "--cwd".into(),
+            config.cwd.clone().into_os_string(),
+        ],
+        Generation::Two => vec!["acp".into()],
+    }
 }
 
 /// The variables that start opencode, with the user's
@@ -1714,7 +1735,23 @@ mod tests {
 
     #[test]
     fn the_launch_is_acp_in_the_workspace() {
-        assert_eq!(launch_args(&config()), ["acp", "--cwd", "/w"]);
+        assert_eq!(
+            launch_args_for(version::generation("1.18.25"), &config()),
+            ["acp", "--cwd", "/w"]
+        );
+    }
+
+    #[test]
+    fn opencode_2_takes_its_workspace_from_the_working_directory() {
+        // Its `acp` refuses `--cwd`; it starts in the workspace, and
+        // `session/new` names it.
+        for version in ["opencode v2.7.0", "2.0.0", "3.1.0", "", "garbage"] {
+            assert_eq!(
+                launch_args_for(version::generation(version), &config()),
+                ["acp"],
+                "{version:?}"
+            );
+        }
     }
 
     #[test]

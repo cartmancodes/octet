@@ -501,7 +501,7 @@ pub(super) async fn read(launch: Launch) -> Result<Book, String> {
 /// provider keys included) must be neither found by another program nor
 /// left behind, even when Octet is killed. The file is made `O_EXCL` and
 /// 0600, and its name removed at once; Octet and the child keep it open.
-fn unnamed_output(what: &str) -> std::io::Result<std::fs::File> {
+pub(super) fn unnamed_output(what: &str) -> std::io::Result<std::fs::File> {
     /// Tells this process's output files apart.
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);

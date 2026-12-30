@@ -59,7 +59,40 @@ struct OpencodeFixture {
     fs_pending: bool,
 }
 
+/// The version the fake reports: 1.18.25, or the one `fixture-version` in
+/// the working directory holds.
+fn version() -> String {
+    fs::read_to_string("fixture-version")
+        .map_or_else(|_| "1.18.25".to_owned(), |text| text.trim().to_owned())
+}
+
+/// Whether the fake is to behave as opencode 2.7.0 does (`fixture-version`
+/// names a 2.x).
+fn two() -> bool {
+    version().starts_with("2.")
+}
+
+/// `protocol-child --version`: 1.18.25 prints the version alone, 2.7.0 with
+/// its name. `none` hides the version from `initialize` alone.
+/// `fixture-cli-version` holds what to print instead.
+pub(crate) fn version_command() {
+    let version = version();
+    if let Ok(text) = fs::read_to_string("fixture-cli-version") {
+        print!("{text}");
+    } else if two() {
+        println!("opencode v{version}");
+    } else if version == "none" {
+        println!("1.18.25");
+    } else {
+        println!("{version}");
+    }
+}
+
 pub(crate) fn run() {
+    if two() && env::args().any(|arg| arg == "--cwd") {
+        eprintln!("Unrecognized flag: --cwd in command opencode acp");
+        process::exit(1);
+    }
     let mut fixture = OpencodeFixture {
         session: String::new(),
         opened: String::new(),
@@ -102,8 +135,7 @@ pub(crate) fn run() {
 /// version, or the one `fixture-version` in the working directory holds
 /// (`none`: no `agentInfo` at all).
 fn initialized() -> Value {
-    let version = fs::read_to_string("fixture-version")
-        .map_or_else(|_| "1.18.25".to_owned(), |text| text.trim().to_owned());
+    let version = version();
     let mut reply = json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true},"sessionCapabilities":{"resume":{},"fork":{},"close":{}}}});
     if version != "none" {
         reply["agentInfo"] = json!({"name":"OpenCode","version":version});

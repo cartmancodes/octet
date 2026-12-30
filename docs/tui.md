@@ -537,6 +537,11 @@ that name: opencode then runs its own summary, with no expansion and no
 shell, so Octet still sends it. `docs/rust/protocol-gate.md` says how a new
 version is verified.
 
+opencode 1.x and 2.x start and behave differently, so at every connection
+Octet first asks the CLI for its version (`opencode --version`, for at most
+10 s). A version it cannot read counts as 2.x. opencode 2.x serves the folder
+it starts in, the workspace, and takes no `--cwd`.
+
 Under Octet's launch settings opencode takes commands from your own
 configuration (`~/.config/opencode` and `~/.opencode`: `opencode.json`,
 `command/`, `commands/`, skill folders; `OPENCODE_CONFIG`,

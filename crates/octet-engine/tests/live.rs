@@ -61,11 +61,15 @@ async fn next(events: &mut mpsc::Receiver<Event>) -> Event {
         .unwrap()
         .unwrap()
 }
+/// A scripted vendor's answer to `--version`, which Octet asks opencode
+/// before it starts it: 1.18.25.
+const SCRIPT_VERSION: &str = "if [ \"$1\" = --version ]; then echo 1.18.25; exit 0; fi\n";
 /// A fake vendor from a shell script, in a directory that lives as long as
 /// the returned guard.
 fn script_vendor(name: &str, body: &str) -> (octet_testkit::TempDir, std::path::PathBuf) {
     let dir = octet_testkit::TempDir::new(name);
-    let path = octet_testkit::write_script(dir.path(), "vendor", body);
+    let path =
+        octet_testkit::write_script(dir.path(), "vendor", &format!("{SCRIPT_VERSION}{body}"));
     (dir, path)
 }
 #[tokio::test]
@@ -4401,7 +4405,7 @@ async fn opencode_permission_outside_a_turn_is_rejected_with_a_notice() {
         json!({"jsonrpc": "2.0", "id": 1, "result": {"agentInfo": {"version": "1.18.25"}}}),
         json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "s1", "configOptions": []}}),
     ];
-    let mut body = String::new();
+    let mut body = String::from(SCRIPT_VERSION);
     for frame in &frames {
         let _ = write!(body, "read line\necho '{frame}'\n");
     }
@@ -4794,6 +4798,10 @@ async fn opencode_compact_is_sent_though_opencode_does_not_list_it() {
     assert_eq!(turn_text(&mut events).await, "/compact");
     stop(&handle, task).await;
 }
+/// What a scripted opencode does with `session delete ID`, before its `acp`
+/// script.
+const OPENCODE_SCRIPT_COMMANDS: &str =
+    "if [ \"$1\" = session ]; then touch \"deleted-$3\"; exit 0; fi\n";
 /// An opencode that opens its session and never lists any commands, then
 /// answers the mode switch if one comes. Its `session delete ID` leaves
 /// `deleted-ID` in its working directory.
@@ -4808,7 +4816,7 @@ fn opencode_without_commands() -> (octet_testkit::TempDir, Config) {
         json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "s1", "configOptions": options}}),
         json!({"jsonrpc": "2.0", "id": 3, "result": {}}),
     ];
-    let mut body = String::from("if [ \"$1\" = session ]; then touch \"deleted-$3\"; exit 0; fi\n");
+    let mut body = String::from(OPENCODE_SCRIPT_COMMANDS);
     for frame in &frames {
         let _ = write!(body, "read line\necho '{frame}'\n");
     }
@@ -4871,7 +4879,7 @@ async fn opencode_probe_that_fails_still_deletes_its_session() {
         json!({"jsonrpc": "2.0", "id": 1, "result": {"agentInfo": {"version": "1.18.25"}}}),
         json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "s1"}}),
     ];
-    let mut body = String::from("if [ \"$1\" = session ]; then touch \"deleted-$3\"; exit 0; fi\n");
+    let mut body = String::from(OPENCODE_SCRIPT_COMMANDS);
     for frame in &frames {
         let _ = write!(body, "read line\necho '{frame}'\n");
     }
@@ -8577,4 +8585,42 @@ async fn codex_a_requested_model_its_catalog_does_not_list_is_noted() {
         unlisted[0].contains("not in Codex's model list") && unlisted[0].contains("--model"),
         "{unlisted:?}"
     );
+}
+/// A workspace in which the fake opencode behaves as `version` does.
+fn opencode_version_workspace(name: &str, version: &str) -> octet_testkit::TempDir {
+    let dir = opencode_workspace(name, &serde_json::json!({}), &serde_json::json!([]));
+    std::fs::write(dir.path().join("fixture-version"), version).unwrap();
+    dir
+}
+/// What the fake opencode in `dir` was started with (`PARAMS`), in `mode`.
+async fn opencode_params_in(dir: &octet_testkit::TempDir, mode: Mode) -> serde_json::Value {
+    let (error, outcome, text) = opencode_turn_in(
+        dir,
+        mode,
+        Limits::default(),
+        Command::Prompt(scenario::PARAMS.into()),
+    )
+    .await;
+    assert_eq!((error, outcome), (None, Outcome::Completed));
+    serde_json::from_str(&text).unwrap()
+}
+#[tokio::test]
+async fn opencode_2_starts_without_the_cwd_flag_it_no_longer_takes() {
+    let dir = opencode_version_workspace("octet-opencode-2-launch", "2.7.0");
+    let echo = opencode_params_in(&dir, Mode::Ask).await;
+    assert_eq!(echo["argv"], serde_json::json!(["acp"]));
+    // The CLI is updated between two connections: the next one follows it.
+    std::fs::write(dir.path().join("fixture-version"), "1.18.25").unwrap();
+    let echo = opencode_params_in(&dir, Mode::Ask).await;
+    assert_eq!(
+        echo["argv"],
+        serde_json::json!(["acp", "--cwd", dir.path()])
+    );
+}
+#[tokio::test]
+async fn an_opencode_whose_version_cannot_be_read_starts_without_the_cwd_flag() {
+    let dir = opencode_version_workspace("octet-opencode-unreadable", "2.7.0");
+    std::fs::write(dir.path().join("fixture-cli-version"), "no version here\n").unwrap();
+    let echo = opencode_params_in(&dir, Mode::Ask).await;
+    assert_eq!(echo["argv"], serde_json::json!(["acp"]));
 }
