@@ -542,7 +542,7 @@ pub(crate) fn answer_approval(
         .map_err(|error| error.to_string())?;
     app.overlay.approvals.remove(at);
     if at == 0 {
-        app.overlay.front_changed();
+        app.front_approval_changed();
     }
     Ok(())
 }
@@ -561,7 +561,7 @@ async fn approval_key(app: &mut App, vendor: &dyn Vendor, key: KeyEvent, id: u64
         // restarts the quiet period, and while the keyboard is not quiet it is typing, as an
         // answer key refused as too soon is.
         KeyCode::Char('a' | 'A') => {
-            app.hint(
+            app.approval_hint(
                 "Read the whole request first: PgDn to its end (a larger window shows more), then A",
             );
             if app.overlay.approval_guard.armed() {
@@ -586,10 +586,12 @@ async fn approval_key(app: &mut App, vendor: &dyn Vendor, key: KeyEvent, id: u64
         }
         // Typed as the dialog opened, or while typing: never an answer.
         Guarded::TooSoon => {
-            app.hint("Keys count once you stop typing: pause, then press A or D to answer");
+            app.approval_hint(
+                "Keys count once you stop typing: pause, then press A or D to answer",
+            );
         }
         Guarded::AgainToAllow => {
-            app.hint("Keys were typed into this approval: press A again to allow");
+            app.approval_hint("Keys were typed into this approval: press A again to allow");
         }
         Guarded::Nothing if key.code == KeyCode::PageDown => {
             app.overlay.approval_scroll = app.overlay.approval_scroll.saturating_add(page);

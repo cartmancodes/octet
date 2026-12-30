@@ -672,8 +672,7 @@ impl App {
         };
         self.chat.catalog_focus = None;
         self.calls_over();
-        self.overlay.approvals.clear();
-        self.overlay.approval_scroll = 0;
+        self.drop_approvals();
         self.goals.reset_turn();
     }
     /// The turn ended, finished or not: its calls still running were stopped.
@@ -1208,6 +1207,21 @@ impl App {
             "Tool details hidden"
         });
     }
+    /// A different approval is now in front, or none: a hint about the one
+    /// that was goes with it. Every path that closes the front one ends here.
+    pub(crate) fn front_approval_changed(&mut self) {
+        self.overlay.front_changed();
+        self.clear_status(StatusKind::ApprovalGuard);
+    }
+    /// The session is over, and every waiting approval with it.
+    fn drop_approvals(&mut self) {
+        self.overlay.approvals.clear();
+        self.front_approval_changed();
+    }
+    /// Why a key did not answer the approval in front, on the status line.
+    pub(crate) fn approval_hint(&mut self, text: &str) {
+        self.status(StatusKind::ApprovalGuard, text);
+    }
     /// A refusal or a passing hint, on the status line only.
     pub(crate) fn hint(&mut self, text: impl Into<String>) {
         self.status(StatusKind::Plain, &text.into());
@@ -1359,7 +1373,7 @@ impl App {
                     arrived: tokio::time::Instant::now(),
                 });
                 if first {
-                    self.overlay.front_changed();
+                    self.front_approval_changed();
                 }
                 // Keys reach an approval before the palette, so it must not wait under one: the
                 // palette closes, and (taking no keys while an approval is open) stays closed.
@@ -1374,7 +1388,7 @@ impl App {
                 let front = self.overlay.approvals.front().map(|asked| asked.id);
                 self.overlay.approvals.retain(|asked| asked.id != id);
                 if front == Some(id) {
-                    self.overlay.front_changed();
+                    self.front_approval_changed();
                 }
             }
             Event::Usage(text) => self.conn.usage = clean(&text),
@@ -1460,7 +1474,7 @@ impl App {
                         "The fork from {from} did not open; /reconnect tries again"
                     ));
                 }
-                self.overlay.approvals.clear();
+                self.drop_approvals();
                 // Nothing would send them, and after a reconnect they would
                 // follow newer prompts.
                 let dropped = std::mem::take(&mut self.composer.queue).len();
@@ -1707,6 +1721,8 @@ pub(crate) enum StatusKind {
     QuitHint,
     /// "Cancelling…", until the turn (or connection) ends.
     Cancelling,
+    /// Why a key did not answer the approval in front, until it closes.
+    ApprovalGuard,
 }
 
 #[cfg(test)]
