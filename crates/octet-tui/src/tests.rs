@@ -144,26 +144,26 @@ fn only_the_first_waiting_approval_rings() {
 #[test]
 fn mode_notice_says_what_the_reconnect_does() {
     use octet_core::Mode;
-    let entering = mode_notice(Mode::Ask, Mode::FullAccess, Engine::CLAUDE, "session-1");
+    let entering = mode_notice(Mode::Ask, Mode::FullAccess, Engine::CLAUDE, true);
     assert!(entering.starts_with("Full access:"), "{entering}");
     assert!(
         entering.ends_with("Reconnecting to the same session…"),
         "{entering}"
     );
     assert!(
-        mode_notice(Mode::Ask, Mode::FullAccess, Engine::CLAUDE, "")
+        mode_notice(Mode::Ask, Mode::FullAccess, Engine::CLAUDE, false)
             .ends_with("Starting a new session (no session ID yet)…")
     );
     assert!(
-        mode_notice(Mode::FullAccess, Mode::Ask, Engine::DEMO, "demo · offline")
+        mode_notice(Mode::FullAccess, Mode::Ask, Engine::DEMO, false)
             .ends_with("Restarting the offline demo…")
     );
     assert!(
-        mode_notice(Mode::FullAccess, Mode::Ask, Engine::CODEX, "thread")
+        mode_notice(Mode::FullAccess, Mode::Ask, Engine::CODEX, true)
             .starts_with("Leaving full access for ask.")
     );
     assert_eq!(
-        mode_notice(Mode::Auto, Mode::Ask, Engine::OPENCODE, "ses-1"),
+        mode_notice(Mode::Auto, Mode::Ask, Engine::OPENCODE, true),
         "Mode → ask. Reconnecting to the same session…"
     );
 }
