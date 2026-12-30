@@ -230,6 +230,10 @@ impl Args {
     }
 }
 
+/// What `--resume` takes: the hub's launcher refuses the same IDs.
+const RESUME_RULE: &str = "--resume takes a session ID: not empty, not starting with -, \
+                           and with no spaces, control characters, ; or #";
+
 fn usage(message: impl Into<String>) -> CliError {
     CliError::Usage(message.into())
 }
@@ -326,7 +330,13 @@ pub(crate) fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Par
             "--binary" => binary = Some(PathBuf::from(value(&mut args, name)?)),
             "--cwd" => cwd = Some(PathBuf::from(value(&mut args, name)?)),
             "--model" => model = Some(text(&mut args, name)?),
-            "--resume" => resume = Some(text(&mut args, name)?),
+            "--resume" => {
+                resume = Some(
+                    Some(text(&mut args, name)?)
+                        .filter(|id| octet_core::model::plain_word(id))
+                        .ok_or_else(|| usage(RESUME_RULE))?,
+                );
+            }
             "--auth" => {
                 auth = Some(
                     Auth::parse(&text(&mut args, name)?)
@@ -1224,6 +1234,44 @@ mod tests {
                 .as_deref(),
             Some("opencode/glm-5.3-flash-free")
         );
+    }
+
+    #[test]
+    fn a_resume_id_that_is_not_one_plain_word_is_a_usage_error() {
+        for bad in [
+            "",
+            "-",
+            "-v",
+            "-resume",
+            "a b",
+            " a",
+            "a\u{a0}b",
+            "a\n",
+            "a;b",
+            "a#b",
+            "bell\u{7}",
+        ] {
+            assert_eq!(
+                error(&["--engine", "claude", "--resume", bad]),
+                "--resume takes a session ID: not empty, not starting with -, and with no \
+                 spaces, control characters, ; or #",
+                "{bad:?}"
+            );
+        }
+        // The next option is still a missing value.
+        assert_eq!(
+            error(&["--resume", "--rpc"]),
+            "--resume requires a value. Use --help."
+        );
+        // No vendor's own form is asked for here.
+        for good in [
+            "3ef6ef72-6d3c-4b0e-9d2a-0a1b2c3d4e5f",
+            "ses_5f6ef477",
+            "a/b.c:d",
+            "é",
+        ] {
+            assert_eq!(args(&["--resume", good]).resume.as_deref(), Some(good));
+        }
     }
 
     #[test]

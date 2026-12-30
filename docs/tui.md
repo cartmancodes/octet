@@ -1147,6 +1147,8 @@ See [the goal workflow guide](rust/goals.md).
 
 `/session` shows the vendor session ID and journal path. `/reconnect` reopens that
 vendor context; `--resume VENDOR_SESSION_ID` does the same on a later launch.
+An ID that is empty, starts with `-`, or holds whitespace, a control character,
+`;` or `#` is a usage error (exit 2), and no vendor is started.
 `/sessions` lists up to 20 recent vendor sessions in this workspace, newest
 first: provider, session ID, model, age and the session's first prompt (from its
 oldest journal listed), then its latest prompt when that differs. `/resume N` reopens
