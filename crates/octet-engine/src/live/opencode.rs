@@ -1179,6 +1179,7 @@ impl OpencodeProtocol {
                 .filter(|title| !title.is_empty())
                 .unwrap_or_else(|| "tool".to_owned());
             let target = target.unwrap_or_default();
+        self.effort = name_the_default(std::mem::take(&mut self.effort));
             if !id.is_empty() && self.tools.len() < MAX_TOOLS {
                 self.tools
                     .insert(id.clone(), (name.clone(), target.clone()));
@@ -1245,6 +1246,28 @@ fn slash_command(prompt: &[Value]) -> Option<(String, String)> {
     if rest.starts_with(commands::js_space) {
         return None;
     }
+/// The value opencode 2.x lists among a model's effort levels for the
+/// model's own default.
+const DEFAULT_EFFORT: &str = "default";
+
+/// `levels` with opencode 2.x's [`DEFAULT_EFFORT`] taken as what it is: the
+/// value that goes back to the model's default, not a level on offer. A
+/// model that lists nothing else has no levels.
+fn name_the_default(levels: Efforts) -> Efforts {
+    match levels {
+        Efforts::Listed(mut option) if option.values.iter().any(|v| v == DEFAULT_EFFORT) => {
+            option.values.retain(|value| value != DEFAULT_EFFORT);
+            option.default = Some(DEFAULT_EFFORT.to_owned());
+            if option.values.is_empty() {
+                Efforts::Absent
+            } else {
+                Efforts::Listed(option)
+            }
+        }
+        other => other,
+    }
+}
+
     let mut words = rest
         .split(commands::js_space)
         .filter(|word| !word.is_empty());

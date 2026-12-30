@@ -370,6 +370,9 @@ sets the level in force on the thread (`thread/settings/update`) when the
 thread may run at another. If Codex refuses that, the compaction goes on
 anyway and a notice says so ("Codex did not set reasoning effort high for the
 compaction (…); it runs at the thread's level").
+opencode 2.x lists `default` among a model's levels; Octet takes it as the
+model's default, which `/effort default` sends, and never shows or offers it as a
+level.
 opencode sets it in the open session: `--effort` once the session opens,
 after the model and before the first prompt (a level the model does not
 list is dropped with a notice and the session goes on), and `/effort` at

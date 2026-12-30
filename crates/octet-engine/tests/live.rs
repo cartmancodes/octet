@@ -8898,3 +8898,46 @@ async fn opencode_2_does_not_start_plugin_free() {
         stop(&handle, task).await;
     }
 }
+#[tokio::test]
+async fn opencode_2s_default_effort_is_the_models_default_not_a_level() {
+    let dir = opencode_version_workspace("octet-opencode-2-effort", "2.7.0");
+    let (handle, mut events, task) = opencode_session_in(&dir, Mode::Ask, Limits::default()).await;
+    wait_for(&mut events, |e| matches!(e, Event::ModeChanged(_))).await;
+    let mut notice_of = async |command| {
+        handle.send(command).unwrap();
+        let notice = wait_for(&mut events, |e| matches!(e, Event::Notice(_))).await;
+        let Event::Notice(notice) = notice else {
+            unreachable!()
+        };
+        notice
+    };
+    let model = "opencode's model opencode/fixture-free";
+    assert_eq!(
+        notice_of(Command::DescribeEffort).await,
+        format!(
+            "Reasoning effort: the model's default. {model} takes low, high or max. Use /effort \
+             <level> or /effort default."
+        )
+    );
+    assert_eq!(
+        notice_of(Command::SetEffort(Some("default".into()))).await,
+        format!("{model} takes effort low, high or max")
+    );
+    assert_eq!(
+        notice_of(Command::SetEffort(Some("high".into()))).await,
+        "Reasoning effort: high (from now on)"
+    );
+    assert_eq!(
+        notice_of(Command::SetEffort(None)).await,
+        "Reasoning effort: vendor default (from now on)"
+    );
+    let (_, _, text) = turn_end(
+        &handle,
+        &mut events,
+        Command::Prompt(scenario::PARAMS.into()),
+    )
+    .await;
+    let echo: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(echo["efforts"], serde_json::json!(["high", "default"]));
+    stop(&handle, task).await;
+}
