@@ -277,7 +277,7 @@ export const PromptLine = memo(function PromptLine({
     },
     [runControl],
   );
-  const { current: currentMode, canCycle, cycle } = useModeCycle({ session, mode, modes, run: runMode, blocked: busy });
+  const { canCycle, cycle } = useModeCycle({ session, mode, modes, run: runMode, blocked: busy });
   // Offline, nothing goes (runSlash says so for /mode).
   const cycleKey = useCallback(() => void (down.current || cycle()), [cycle, down]);
 
@@ -384,7 +384,7 @@ export const PromptLine = memo(function PromptLine({
     (matches.length > 0 ? MENU_LEAST : 0) + notesHeight + (keyboard ? fieldFloor : Math.max(lineHeight, fieldFloor)) + LINE_GAP + barHeight;
   useEffect(() => onFloor?.(floor), [floor, onFloor]);
 
-  const values = useMemo(() => ({ "/model": model ?? "", "/mode": currentMode, "/session": shortId(session) }), [model, currentMode, session]);
+  const values = useMemo(() => ({ "/model": model ?? "", "/mode": mode, "/session": shortId(session) }), [model, mode, session]);
   const failed = prompt.failed ?? control.failed ?? desk.failed;
   const looks = s.looks;
   return (

@@ -2,7 +2,7 @@
 // a steer while a Codex turn runs, a deny then a prompt while an approval waits. The Composer's
 // and the Steer field's behaviours, moved here.
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { act, fireEvent, render, screen } from "@testing-library/react-native";
+import { act, fireEvent, render, screen, within } from "@testing-library/react-native";
 import * as Haptics from "expo-haptics";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -111,6 +111,24 @@ describe("the prompt line", () => {
     const source = readFileSync(path.join(__dirname, "PromptLine.tsx"), "utf8");
     expect(source).toMatch(/\/\*\*[^\n]*grows to this many lines[^\n]*\*\/\s*\nexport const PROMPT_LINES /);
     expect(source).toMatch(/\/\*\*[^\n]*400 ms after an approval came[^\n]*\*\/\s*\nexport const JUST_APPEARED /);
+  });
+
+  it("the /mode row says the session's own mode: an acked change shows only once the session is in it", async () => {
+    // A Mac acks "Switching to ask" before the vendor answers, and opencode 2.x may then refuse:
+    // the session stays in auto, and no mode the phone is sent says otherwise.
+    const r = rig();
+    const modes = ["ask", "accept-edits", "auto"] as const;
+    const modeRow = () => screen.getByRole("button", { name: /^\/mode, / });
+    const view = await render(controls(r.send, { mode: "auto", modes }));
+    await fireEvent.press(key("Next mode (⇧tab)"));
+    expect(r.sent).toEqual([{ type: "set_mode", session: "s", mode: "ask" }]);
+    r.waiting[0]?.resolve({ message: "Switching to ask" });
+    await flush(0);
+    await fireEvent.changeText(input(), "/mode");
+    expect(within(modeRow()).queryByText("ask")).toBeNull();
+    expect(within(modeRow()).getByText("auto")).toBeTruthy();
+    await view.rerender(controls(r.send, { mode: "ask", modes }));
+    expect(within(modeRow()).getByText("ask")).toBeTruthy();
   });
 
   describe("placeholders follow the state", () => {
