@@ -6765,6 +6765,18 @@ async fn a_codex_call_that_was_declined_does_not_count_as_run() {
     );
 }
 #[tokio::test]
+async fn a_codex_decline_is_charged_to_the_call_that_asked_and_to_no_later_one() {
+    use ToolPhase::{Done, Failed};
+    assert_eq!(
+        calls_answered(config(), scenario::MCP_DECLINED_DONE, false).await,
+        (vec![Done], 0)
+    );
+    assert_eq!(
+        calls_answered(config(), scenario::MCP_DECLINED_DONE_THEN_FAILED, false).await,
+        (vec![Done, Failed], 1)
+    );
+}
+#[tokio::test]
 async fn antigravity_approval_allowed_sends_allow() {
     let (_dir, c) = antigravity(serde_json::Value::Null);
     let (text, tools, _) = agy_answered(c, Some(true)).await;

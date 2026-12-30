@@ -52,6 +52,11 @@ pub const PARAMS: &str = "params";
 pub const TOOL: &str = "tool";
 /// Codex, Claude, opencode and Antigravity: one tool whose result is an error.
 pub const TOOL_FAIL: &str = "tool-fail";
+/// Codex: an MCP call whose elicitation Octet declines completes all the same.
+pub const MCP_DECLINED_DONE: &str = "mcp-declined-done";
+/// Codex: [`MCP_DECLINED_DONE`], then a second call to that server, which asks
+/// nothing, runs and fails.
+pub const MCP_DECLINED_DONE_THEN_FAILED: &str = "mcp-declined-done-then-failed";
 /// Claude: a command that asks first, naming its call. Denied, its result is
 /// the refusal; allowed, it runs and fails.
 pub const TOOL_ASKED: &str = "tool-asked";

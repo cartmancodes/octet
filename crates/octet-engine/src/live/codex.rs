@@ -806,14 +806,15 @@ impl CodexProtocol {
         }
         self.last_text_item = None;
         let call = codex_tool_call(item, started);
-        if call.phase == ToolPhase::Failed && (item["status"] == "declined" || self.asked(item)) {
+        if !started && (item["status"] == "declined" || self.asked(item)) {
             core.note_declined_call(&call.id);
         }
         core.emit(Event::Tool(call))
     }
 
     /// Whether `item`, a call that ended, is an MCP call to a server whose
-    /// elicitation Octet declined; each decline is charged to one call.
+    /// elicitation Octet declined. Each decline is charged to the first of that
+    /// server's calls to end, well or badly, and to no later one.
     fn asked(&mut self, item: &Value) -> bool {
         let mut servers = self.declined_servers.iter();
         let at = servers.position(|server| item["server"] == server.as_str());

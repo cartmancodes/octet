@@ -352,6 +352,32 @@ impl CodexFixture {
         }
     }
 
+    /// An MCP call that completes though Octet declined its server's request;
+    /// `then_failed` adds a call to that server that asks nothing and fails.
+    fn mcp_declined_done(&self, then_failed: bool) {
+        let active = &self.active;
+        let call = |id: &str, status: &str| {
+            let method = if status == "inProgress" {
+                "item/started"
+            } else {
+                "item/completed"
+            };
+            emit(
+                &json!({"method":method,"params":{"threadId":"fixture-thread","turnId":active,"item":{"id":id,"type":"mcpToolCall","server":"fx","tool":"js","arguments":{},"status":status}}}),
+            );
+        };
+        call("mcp-1", "inProgress");
+        emit(
+            &json!({"id":"elicit-1","method":"mcpServer/elicitation/request","params":{"threadId":"fixture-thread","turnId":active,"serverName":"fx","mode":"form","message":"Allow?","requestedSchema":{"type":"object","properties":{}}}}),
+        );
+        call("mcp-1", "completed");
+        if then_failed {
+            call("mcp-2", "inProgress");
+            call("mcp-2", "failed");
+        }
+        emit(&codex_turn_completed(active, "completed"));
+    }
+
     /// What the turn does, chosen by its text.
     fn turn_script(&mut self, text: &str, v: &Value) {
         let active = self.active.clone();
@@ -426,6 +452,8 @@ impl CodexFixture {
                     emit(&codex_delta("other-thread", "other", "x", "."));
                 }
             }
+            scenario::MCP_DECLINED_DONE => self.mcp_declined_done(false),
+            scenario::MCP_DECLINED_DONE_THEN_FAILED => self.mcp_declined_done(true),
             scenario::FAIL => fail(&active),
             scenario::MODEL_REFUSED => refuse_model(
                 &active,
