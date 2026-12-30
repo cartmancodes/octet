@@ -150,12 +150,29 @@ describe("approvals_queue_and_close_elsewhere", () => {
       await setTextScale(scale);
       try {
         const view = await render(<Card approvals={[]} send={rig().send} />);
+        let asked = 0;
+        const six = ["a", "b", "c", "d", "e", "f"]; // one more than FILES_SHOWN: "+1 more"
         for (let n = 1; n <= 16; n++) {
-          for (const [files, cwd] of [[[], null], [[], "/w"], [["a"], null], [["a", "b", "c"], "/w"]] as const) {
+          for (const [files, cwd, full] of [
+            [[], null, false],
+            [[], "/w", false],
+            [["a"], null, false],
+            [["a", "b", "c"], "/w", false],
+            [six, null, false],
+            [six, "/w", false],
+            [[], null, true],
+            [six, "/w", true],
+          ] as const) {
             const command = Array.from({ length: n }, (_, i) => `l${i}`).join("\n");
-            await view.rerender(<Card approvals={[approval(n, { command, files: [...files], cwd })]} send={rig().send} />);
+            // An id of its own: the full request shuts when the approval changes.
+            const id = ++asked;
+            await view.rerender(<Card approvals={[approval(id, { command, files: [...files], cwd }, full ? "the request" : "")]} send={rig().send} />);
+            if (full) await fireEvent.press(screen.getByRole("button", { name: "Show full request" }));
             const past = hidden(scale);
-            if (past > 0) expect([n, files.length, cwd, past >= 0.49]).toEqual([n, files.length, cwd, true]);
+            // With every gap counted the foot falls in the middle of a line, or half a line or more
+            // under the last one. A row `gaps` does not count moves it by that row's gap.
+            const cut = past - Math.floor(past);
+            expect([n, files.length, cwd, full, cut.toFixed(3)]).toEqual([n, files.length, cwd, full, "0.500"]);
           }
         }
       } finally {
