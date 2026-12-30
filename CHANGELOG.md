@@ -280,11 +280,12 @@ Claude Code and Codex CLIs.
   takes. 2.7.0 is not yet on the list of checked versions: its free models
   were out of quota while this was built, so the protocol gate ran against
   the real 2.7.0 with a scripted model only.
-- The phone's New session screen lists every provider's models in its Model
-  chip as soon as the phone is connected, with no conversation opened and
-  after a relaunch. The hub sends the lists in a new `models` message; for a
-  provider with no running session it sends the Mac's last list, and never
-  starts a vendor to get one. Older phones ignore the message.
+- The phone's New session screen lists the models of every provider the Mac
+  has a list for in its Model chip as soon as the phone is connected, with
+  no conversation opened and after a relaunch. The hub sends the lists in a
+  new `models` message; for a provider with no running session it sends the
+  Mac's last list, and never starts a vendor to get one. Older phones ignore
+  the message.
 - The protocol gate's new opencode scenario, `code-mode`, fails if a session
   started through opencode 2's Code Mode, or any other call the gate did not
   approve, can run in `ask`.
@@ -731,9 +732,10 @@ Claude Code and Codex CLIs.
   (accept-edits, auto, full access), so a command rewritten on disk cannot
   pass the check while opencode runs the old copy.
 - The command check runs only on verified opencode versions (1.18.25). On
-  any other, Octet says so at connect and sends no command or skill in ask
-  and accept-edits (plain prompts work; `/mode auto` runs them under
-  opencode's settings; `/compact`, opencode's own summary, still goes).
+  any other 1.x, Octet says so at connect and sends no command or skill in
+  ask and accept-edits (plain prompts work; `/mode auto` runs them under
+  opencode's settings; `/compact`, opencode's own summary, still goes). On
+  2.x it sends none in any mode (see "Changed").
 - An opencode command or skill waiting for Octet's check froze the session
   (Esc took ~20 s). It now waits ("Checking /name against opencode's
   definitions…") while Esc, quit and opencode's output stay live, and Esc
