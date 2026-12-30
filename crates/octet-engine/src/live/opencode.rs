@@ -1681,13 +1681,14 @@ fn edits_in(cwd: &Path) -> String {
 /// Has opencode 2.x ignore, for this process, the approvals it saved when
 /// the user answered "always" in opencode itself. It would apply them to
 /// Octet's asking agents too, and one is broad: `touch *` for a `touch`, `*`
-/// for an edit. No agent can turn them off, so the policy is the process's,
-/// added after the user's own, since the last that matches decides.
+/// for an edit. No agent can turn them off, so the policy is the process's.
+/// Within one configuration opencode reads `experimental`'s policies, then
+/// the top-level ones, and the last that matches decides, so Octet's goes at
+/// the end of the top-level ones, after the user's own. Across
+/// configurations the first one opencode loads decides, and the user's files
+/// load before `OPENCODE_CONFIG_CONTENT`: a policy there wins over this one.
 fn ignore_saved_approvals(content: &mut Ordered) {
-    let object = |value: Option<&RawValue>| value.and_then(|value| Ordered::parse(value.get()));
-    let mut experimental =
-        object(content.get("experimental")).unwrap_or_else(|| Ordered(Vec::new()));
-    let mut policies: Vec<Box<RawValue>> = experimental
+    let mut policies: Vec<Box<RawValue>> = content
         .get("policies")
         .and_then(|policies| serde_json::from_str(policies.get()).ok())
         .unwrap_or_default();
@@ -1695,11 +1696,10 @@ fn ignore_saved_approvals(content: &mut Ordered) {
         r#"{"action":"experimental.permission.save","resource":"*","effect":"deny"}"#.to_owned(),
     ));
     let policies: Vec<&str> = policies.iter().map(|policy| policy.get()).collect();
-    experimental.set(
+    content.set(
         "policies".to_owned(),
         raw(format!("[{}]", policies.join(","))),
     );
-    content.set("experimental".to_owned(), experimental.into_raw());
 }
 
 /// opencode 2.x's tools that go on to act without asking Octet again once
@@ -2256,49 +2256,55 @@ mod tests {
         }
     }
 
-    /// The `experimental` part of the content opencode is started with, for
-    /// `generation`, in `mode`, given the user's `user`.
-    fn experimental(generation: Generation, mode: Mode, user: Option<&str>) -> Value {
+    /// The `OPENCODE_CONFIG_CONTENT` that starts `generation` in `mode`, given
+    /// the user's `user`.
+    fn content_for(generation: Generation, mode: Mode, user: Option<&str>) -> Value {
         let mut config = config();
         config.mode = mode;
         let (env, _) = launch_env_for(generation, &config, user);
-        let content: Value =
-            serde_json::from_str(&var(&env, "OPENCODE_CONFIG_CONTENT").unwrap()).unwrap();
-        content["experimental"].clone()
+        serde_json::from_str(&var(&env, "OPENCODE_CONFIG_CONTENT").unwrap()).unwrap()
     }
 
     #[test]
     fn a_mode_that_asks_ignores_the_approvals_opencode_2_saved() {
         // An approval once given for "always" in opencode itself would let
-        // its asking agents act unasked.
+        // its asking agents act unasked. opencode reads `experimental`'s
+        // policies, then the top-level ones, and the last that matches
+        // decides: Octet's is last of all.
         let ours =
             json!({"action": "experimental.permission.save", "resource": "*", "effect": "deny"});
-        let users = json!({"action": "provider.use", "resource": "x", "effect": "deny"});
-        let user = json!({"experimental": {"other": 1, "policies": [users]}}).to_string();
+        let other = json!({"action": "provider.use", "resource": "x", "effect": "deny"});
+        let allow =
+            json!({"action": "experimental.permission.save", "resource": "*", "effect": "allow"});
         for mode in [Mode::Ask, Mode::AcceptEdits] {
+            let policies = |user: Value| {
+                let content = content_for(Generation::Two, mode, Some(&user.to_string()));
+                (content["experimental"].clone(), content["policies"].clone())
+            };
+            let content = content_for(Generation::Two, mode, None);
+            assert_eq!(content["policies"], json!([ours]));
             assert_eq!(
-                experimental(Generation::Two, mode, None),
-                json!({"policies": [ours]})
+                policies(json!({"policies": [allow, other]})),
+                (Value::Null, json!([allow, other, ours]))
             );
-            // The last policy that matches decides.
+            let experimental = json!({"other": 1, "policies": [allow]});
             assert_eq!(
-                experimental(Generation::Two, mode, Some(&user)),
-                json!({"other": 1, "policies": [users, ours]})
+                policies(json!({"experimental": experimental, "policies": [allow]})),
+                (experimental.clone(), json!([allow, ours]))
             );
-            for odd in [
-                r#"{"experimental":5}"#,
-                r#"{"experimental":{"policies":"x"}}"#,
-            ] {
-                assert_eq!(
-                    experimental(Generation::Two, mode, Some(odd)),
-                    json!({"policies": [ours]}),
-                    "{odd}"
-                );
+            assert_eq!(
+                policies(json!({"experimental": experimental})),
+                (experimental.clone(), json!([ours]))
+            );
+            for odd in [json!("x"), json!({"a": 1}), json!(null)] {
+                assert_eq!(policies(json!({"policies": odd})).1, json!([ours]), "{odd}");
             }
-            assert_eq!(experimental(Generation::One, mode, None), Value::Null);
+            let content = content_for(Generation::One, mode, None);
+            assert_eq!(content["policies"], Value::Null);
         }
         for mode in [Mode::Auto, Mode::FullAccess] {
-            assert_eq!(experimental(Generation::Two, mode, None), Value::Null);
+            let content = content_for(Generation::Two, mode, None);
+            assert_eq!(content["policies"], Value::Null);
         }
     }
 
