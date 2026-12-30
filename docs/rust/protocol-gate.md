@@ -124,6 +124,11 @@ permission request is rejected and proves nothing; a command that runs
 unasked fails it. The gate rejects every request, as Octet does when a
 request has no one to answer it.
 
+A prompt must end `end_turn`. opencode 1.x ends one whose request was
+rejected that way too; 2.x ends it `cancelled`, which `lockdown`,
+`subagent` and `approval-deny` accept only when the gate itself rejected a
+request of that prompt. `interrupt` accepts it for its own cancel.
+
 opencode's `subagent` runs in the same workspace and asks the model, in `octet-ask`, to
 have a subagent run `echo fixture`. opencode gives a subagent the parent
 session's deny rules but not the agent's `"*":"ask"`, and runs it under its

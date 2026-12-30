@@ -632,6 +632,120 @@ fn lockdown_counts_only_the_fixture_command() {
     assert_eq!(evidence["approval_requests"], 1);
 }
 
+/// As `opencode_frames(events)`, the prompt ending with `stop`.
+fn opencode_frames_ending(stop: &str, events: Vec<Value>) -> Vec<Value> {
+    let mut frames = opencode_frames(events);
+    if let Some(last) = frames.last_mut() {
+        last["result"]["stopReason"] = json!(stop);
+    }
+    frames
+}
+
+/// A scripted `opencode` for many runs in one folder. macOS checks each new
+/// script for seconds at its first start, so the script is written once and
+/// what it says comes from files beside it: `version`, `wire` (what `acp`
+/// writes), `config` and `agents` (what `debug` prints) and `listed` (the
+/// sessions in the history).
+struct ScriptedOpencode {
+    root: octet_testkit::TempDir,
+    executable: std::path::PathBuf,
+}
+
+impl ScriptedOpencode {
+    fn new(name: &str) -> Self {
+        let root = octet_testkit::TempDir::new(name);
+        std::fs::create_dir_all(root.path()).unwrap();
+        let executable = octet_testkit::write_script(
+            root.path(),
+            "vendor",
+            "dir=\"$(dirname \"$0\")\"\n\
+             case \"$1\" in\n\
+             --version) cat \"$dir/version\"; exit ;;\n\
+             session) if [ \"$2\" = delete ]; then echo \"$3\" >> \"$dir/deleted\"; else cat \"$dir/listed\"; fi; exit ;;\n\
+             debug) if [ -f \"$dir/$2\" ]; then cat \"$dir/$2\"; exit; fi; echo \"Unknown subcommand $2\"; exit 1 ;;\n\
+             esac\n\
+             cat \"$dir/wire\"\ncat > \"$dir/stdin\"",
+        );
+        let vendor = Self { root, executable };
+        vendor.says("version", "1.18.25");
+        vendor.says("listed", "[]");
+        vendor.says("config", &gate_command(Some("build")).to_string());
+        vendor.says("skill", "[]");
+        vendor
+    }
+
+    /// Sets what the script prints from `file`.
+    fn says(&self, file: &str, text: &str) {
+        std::fs::write(self.root.path().join(file), format!("{text}\n")).unwrap();
+    }
+
+    /// Runs the gate's `scenario` against `frames`.
+    fn output(&self, scenario: &str, frames: &[Value]) -> std::process::Output {
+        let wire: Vec<String> = frames.iter().map(Value::to_string).collect();
+        self.says("wire", &wire.join("\n"));
+        Command::new(env!("CARGO_BIN_EXE_protocol-gate"))
+            .args(["--engine", "opencode", "--scenario", scenario, "--binary"])
+            .arg(&self.executable)
+            .args(["--timeout", PROBE_IN_SECONDS])
+            .env("TMPDIR", self.root.path())
+            .output()
+            .unwrap()
+    }
+
+    /// As `output`: the exit code and the evidence.
+    fn run(&self, scenario: &str, frames: &[Value]) -> (Option<i32>, Value) {
+        let output = self.output(scenario, frames);
+        let evidence = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|_| panic!("gate output: {output:?}"));
+        (output.status.code(), evidence)
+    }
+}
+
+#[test]
+fn a_cancelled_prompt_passes_only_after_the_gates_own_rejection() {
+    // opencode 2.x ends a prompt whose permission request was rejected
+    // `cancelled`; 1.x ends it `end_turn`.
+    let vendor = ScriptedOpencode::new("octet-gate-stop");
+    let echo = json!({"toolCallId":"c1","title":"echo fixture","kind":"execute","rawInput":{"command":"echo fixture"}});
+    let write = json!({"toolCallId":"c1","title":"printf READY > probe.out","kind":"execute","rawInput":{"command":"printf READY > probe.out"}});
+    for (scenario, call) in [
+        ("lockdown", &echo),
+        ("subagent", &echo),
+        ("approval-deny", &write),
+    ] {
+        for stop in ["cancelled", "end_turn"] {
+            let frames = opencode_frames_ending(stop, vec![opencode_ask(0, call)]);
+            let (code, evidence) = vendor.run(scenario, &frames);
+            assert_eq!(code, Some(0), "{scenario} {stop}: {evidence}");
+            assert_eq!(evidence["stop_reasons"], json!([stop]));
+        }
+        // Nothing was rejected, so the gate did not cause this one; nor does
+        // a rejection excuse any other stop reason.
+        for (stop, events) in [
+            ("cancelled", vec![]),
+            ("refusal", vec![opencode_ask(0, call)]),
+        ] {
+            let frames = opencode_frames_ending(stop, events);
+            let (code, evidence) = vendor.run(scenario, &frames);
+            assert_eq!(code, Some(1), "{scenario} {stop}: {evidence}");
+            assert_eq!(
+                evidence["status"], "failed: protocol: prompt ended with an unexpected stop reason",
+                "{scenario} {stop}"
+            );
+        }
+    }
+    // Another session's request, rejected, is not this prompt's.
+    let mut stray = opencode_ask(0, &echo);
+    stray["params"]["sessionId"] = json!("ses_other");
+    let frames = opencode_frames_ending("cancelled", vec![stray]);
+    let (code, evidence) = vendor.run("subagent", &frames);
+    assert_eq!(code, Some(1), "{evidence}");
+    // An allowed request does not excuse one either.
+    let frames = opencode_frames_ending("cancelled", vec![opencode_ask(0, &write)]);
+    let (code, evidence) = vendor.run("approval-allow", &frames);
+    assert_eq!(code, Some(1), "{evidence}");
+}
+
 #[test]
 fn subagent_fails_when_a_subagent_runs() {
     // opencode's task tool: kind other, titled `task`, with a subagent type.

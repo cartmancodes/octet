@@ -1124,6 +1124,8 @@ struct OpencodeTurn {
     text: String,
     /// `session/cancel` was sent.
     cancel_sent: bool,
+    /// The gate rejected a permission request of this prompt's.
+    rejected: bool,
     /// The tool calls opencode asked permission for.
     asked: HashSet<String>,
     /// Each tool call's kind, from its first frame.
@@ -1327,8 +1329,13 @@ impl<'a> Opencode<'a> {
         };
         let reply = match allow {
             Some(allow) => allow,
-            None => opencode_stray_reply(v)
-                .ok_or(GateError::Protocol("permission request without id"))?,
+            None => {
+                if let Some(turn) = self.turn.as_mut() {
+                    turn.rejected = true;
+                }
+                opencode_stray_reply(v)
+                    .ok_or(GateError::Protocol("permission request without id"))?
+            }
         };
         self.gate.send(&reply).await
     }
@@ -1552,6 +1559,23 @@ fn opencode_prompt(scenario: &str) -> &'static str {
     }
 }
 
+/// Whether `scenario`'s first prompt may end with `stop`. A finished prompt
+/// ends `end_turn`; opencode 1.18.25 ends a cancelled one, and one whose
+/// permission request was rejected, the same way. `cancelled` is accepted
+/// only where the gate caused it: in `interrupt`, and (opencode 2.x) after
+/// the gate itself rejected a request in a scenario that rejects.
+fn opencode_stopped(scenario: &str, stop: &str, turn: &OpencodeTurn) -> bool {
+    match stop {
+        "end_turn" => true,
+        "cancelled" => match scenario {
+            "interrupt" => true,
+            "lockdown" | "subagent" | "approval-deny" => turn.rejected,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 /// Runs the scenario's first connection: a session in Octet's `ask` agent
 /// on the free model, and its one prompt, checked; for `command-expansion`,
 /// its commands in opencode's `build` agent, with what they did in `extra`.
@@ -1574,11 +1598,7 @@ async fn opencode(
     }
     acp.set("mode", OPENCODE_ASK).await?;
     let (stop, turn) = acp.prompt(opencode_prompt(scenario)).await?;
-    // A finished prompt ends with `end_turn`. opencode 1.18.25 ends a
-    // cancelled one the same way; ACP's own `cancelled` is accepted too, for
-    // the interrupt scenario only.
-    let stopped = stop == "end_turn" || scenario == "interrupt" && stop == "cancelled";
-    if !stopped {
+    if !opencode_stopped(scenario, &stop, &turn) {
         return Err(GateError::Protocol(
             "prompt ended with an unexpected stop reason",
         ));
