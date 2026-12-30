@@ -352,10 +352,9 @@ mode, whether the version is listed or not. When opencode updates:
      own rules, see above) and `code-mode`. Octet sends no commands there,
      so step 1's reading is not needed until it does.
 3. Add the version to `VERIFIED_VERSIONS`, with the gate evidence in the
-   commit message. A 2.x, 2.7.0 included, may be listed only once
-   `reported()` in `opencode/commands.rs` tests the generation before it
-   looks at the list: while the list comes first, listing a 2.x turns its
-   commands back on.
+   commit message. `reported()` in `opencode/commands.rs` tests the
+   generation before it looks at the list, and must go on doing so: were the
+   list to come first, listing a 2.x would turn its commands back on.
 
 Two limits of the gate on opencode 2.x:
 

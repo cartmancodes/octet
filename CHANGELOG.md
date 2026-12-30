@@ -507,6 +507,10 @@ Claude Code and Codex CLIs.
   without its plugins' code. Its `default` effort is shown as the model's
   default, not as a level. Octet sets a model on 2.x only when you chose
   one, because 2.x keeps it as its own next default.
+- `/mode` on a stopped session reconnects to it in that mode, for every
+  provider; it used to be an error except for leaving full access. Full
+  access on a stopped session is still refused, and a running turn still
+  refuses the change.
 - The protocol gate on opencode 2: `cancelled` after a rejection the gate
   sent counts as rejected, `opencode --version` is read as Octet reads it
   (one it cannot read counts as opencode 2), `command-expansion` is
@@ -863,7 +867,8 @@ Claude Code and Codex CLIs.
 - The phone's Model chip was empty after the app was relaunched, with a text
   that was not true for that state.
 - The phone's `/mode` row showed the mode the phone had asked for, even
-  when the Mac refused the change. It shows the mode the session is in.
+  when the provider then refused the change. It shows the mode the session
+  is in.
 - Esc did nothing while Octet made its checks before starting opencode; it
   cancels them.
 

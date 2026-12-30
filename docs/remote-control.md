@@ -833,16 +833,18 @@ It then creates no socket and no file, and the hub and the phone never see it.
   started. While the configuration differs from that, every prompt is
   refused, whoever sends it, and so is every action that reconnects: the
   phone's model change, `new`, and a mode change to or from `full-access`
-  (a switch between `ask`, `accept-edits` and `auto` is live and does not
-  reconnect). Trust the workspace at the desk first.
-- Two opencode 2.x refusals reach the phone's transcript with advice for the
-  desk, since they name `octet` options. When opencode did not switch to `ask`
-  or `accept-edits` because the session has been in a mode that does not ask,
-  end the session (its name at the top, then Session info) and resume it from
-  Recent: a resume from the phone names no mode, so it starts in `ask`. A
-  session with permissions of its own is not opened in a mode that asks, so
-  the phone cannot resume it at all: start a new session, or resume it at the
-  desk with `--mode auto`.
+  (on Antigravity a switch between `ask`, `accept-edits` and `auto` in a
+  running session is live and does not reconnect). Trust the workspace at
+  the desk first.
+- On opencode 2.x a session that has been in `auto` goes back to `ask` or
+  `accept-edits` by reconnecting to the same session, once no turn is
+  running; the phone's mode change does that by itself. If a notice says
+  opencode did not switch (a change sent while the session was still
+  connecting), change the mode again. One opencode 2.x refusal reaches the
+  phone's transcript with advice for the desk, since it names `octet`
+  options: a session with permissions of its own is not opened in a mode
+  that asks, so the phone cannot resume it at all: start a new session, or
+  resume it at the desk with `--mode auto`.
 - The phone runs exactly these desk commands and no others: `/model`,
   `/mode`, `/new`, `/session`, `/help` and `/export`. The last four go as one
   `command` request naming one of `new`, `session`, `help` or `export`, with
