@@ -16,7 +16,7 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -158,6 +158,9 @@ pub(crate) struct Core {
     declined: Mutex<HashSet<String>>,
     /// The tool calls that ran, for [`super::Handle::tools_ran`].
     tools_ran: Arc<AtomicU64>,
+    /// A mode that asks takes a new connection, for
+    /// [`super::Handle::mode_needs_reconnect`].
+    pub(super) asks_anew: Arc<AtomicBool>,
     /// Set in key mode: every event passes through it on its way out. A
     /// lock, because events go out through `&self`.
     key_mode: Option<Mutex<KeyMode>>,
@@ -169,7 +172,7 @@ impl Core {
         limits: Limits,
         process: Process,
         tx: mpsc::Sender<Event>,
-        tools_ran: Arc<AtomicU64>,
+        (tools_ran, asks_anew): (Arc<AtomicU64>, Arc<AtomicBool>),
     ) -> Self {
         Self {
             mode: config.mode,
@@ -187,6 +190,7 @@ impl Core {
             deny: P::deny,
             declined: Mutex::default(),
             tools_ran,
+            asks_anew,
             key_mode: None,
         }
     }

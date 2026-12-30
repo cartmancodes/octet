@@ -246,6 +246,15 @@ async fn remote_mode_changes_follow_the_mode_command() {
         &vendor.sent.borrow()[..],
         [Command::SetMode(Mode::Auto)]
     ));
+    // One that needs a new connection takes the desk's way to it.
+    let mut again = super::app();
+    idle(&mut again);
+    again.conn.mode = Mode::Auto;
+    let anew = RecordingVendor::default();
+    anew.asks_anew.set(true);
+    let (result, action) = run(&mut again, &anew, mode("ask", None)).await;
+    assert_eq!(result, Ok("Reconnecting in ask".into()));
+    assert!(matches!(action, Action::Exit(Exit::Mode(Mode::Ask))));
     let (result, _) = run(&mut app, &vendor, mode("sideways", None)).await;
     assert!(result.is_err());
     let mut app = super::app();

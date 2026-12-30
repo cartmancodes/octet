@@ -132,7 +132,7 @@ pub(crate) fn plan(
             }
         }
         Exit::Mode(mode) => {
-            let note = full_access_notice(mode, config.engine, ended.session);
+            let note = mode_notice(ended.mode, mode, config.engine, ended.session);
             config.mode = mode;
             if resume.is_some() {
                 config.resume = resume;
@@ -372,12 +372,15 @@ pub(crate) fn reconnect_notice(resumed: bool, previous: &Path) -> String {
     )
 }
 
-/// Says whether a full-access change resumes the vendor session or starts over.
-pub(crate) fn full_access_notice(mode: Mode, engine: Engine, session: &str) -> String {
+/// Says that the mode goes from `from` to `mode` by a reconnect, and whether
+/// that resumes the vendor session or starts over.
+pub(crate) fn mode_notice(from: Mode, mode: Mode, engine: Engine, session: &str) -> String {
     let change = if mode == Mode::FullAccess {
         "Full access: the agent can run any command and edit any file without asking.".to_owned()
-    } else {
+    } else if from == Mode::FullAccess {
         format!("Leaving full access for {}.", mode.label())
+    } else {
+        format!("Mode → {}.", mode.label())
     };
     let next = if engine.offline() {
         "Restarting the offline demo…"

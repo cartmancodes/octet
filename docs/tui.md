@@ -164,7 +164,7 @@ respected. The minimum usable size is 38 columns by 12 rows.
 | Tab | Complete a path, or a `/command` at the start of the prompt |
 | Ctrl+G | Write the prompt in `$VISUAL` or `$EDITOR` (default `vi`), run by the shell as git runs it: quote a path with spaces |
 | Ctrl+X | Copy the last reply to the clipboard (same as `/copy`) |
-| Shift+Tab | Cycle permission mode: ask → accept-edits → auto |
+| Shift+Tab | Cycle permission mode: ask → accept-edits → auto (on opencode 2.x, from `auto` back to `ask` by a reconnect) |
 | F1 | Help |
 | Ctrl+C twice | Quit, as in Claude Code: on an idle, empty prompt the first press shows "Press Ctrl+C again to quit", and a second within 1.5 seconds stops vendor children, finishes journal writes and exits |
 | Ctrl+Z | Restore terminal and suspend; use the shell's `fg` to return |
@@ -408,9 +408,10 @@ turn; a reconnect before then (for example `/effort`) forks again, so the
 original is never written to.
 
 **Compaction.** `/compact` asks the vendor to compact its context (Codex
-`thread/compact/start`, Claude's own `/compact`, and opencode's `/compact`,
+`thread/compact/start`, Claude's own `/compact`, and opencode 1.x's `/compact`,
 which summarizes the session although opencode does not list it among its
-commands). Antigravity's `/compact` is sent only when its list of commands
+commands; opencode 2.x lists it, and Octet refuses it there with every other
+command). Antigravity's `/compact` is sent only when its list of commands
 for the session holds `compact`; otherwise the turn fails with
 "Antigravity does not offer compaction in this session" and nothing is sent.
 It runs as a turn: its output streams as usual and Esc cancels it.
@@ -527,7 +528,8 @@ outside the workspace asks, and so does removing a worktree. opencode counts
 that as an edit and has no rule for it alone, so Octet lists the worktrees
 inside the workspace (`.worktrees/x`, say) with git as the session starts, and
 has opencode ask for each. One that appears inside the workspace after the
-session started, or that belongs to another repository there, is removed in
+session started, that belongs to another repository there, or that opencode
+names through a symbolic link inside the workspace, is removed in
 `accept-edits` without asking, the uncommitted work in it included; so are all
 of them when git cannot list them, which Octet then says. In `ask` every
 removal asks. `auto` and `full-access` keep all of these. Without asking, both agents
@@ -561,8 +563,12 @@ it with `--mode auto`, where opencode's own rules apply.
 Octet looks once, as opencode starts: a policy or a session's permissions
 added while it runs are not seen. In `auto` the model could add either without
 asking, so on 2.x a session that started in `auto`, or that you switched to it,
-does not switch back to `ask` or `accept-edits`: Octet says so and names the
-options that resume it in that mode, with those checks made again.
+goes back to `ask` or `accept-edits` only by a new connection, with those checks
+made again. The interface makes it by itself, for `/mode`, Shift+Tab and the
+phone: it reconnects to the same session, as it does to leave full access, once
+no turn is running. A session it then refuses can go back with `/mode auto`.
+`--rpc` cannot reconnect: there Octet refuses the switch and names the options
+that resume the session in that mode.
 
 opencode's slash commands and skills run in ways those agents cannot see,
 so in `ask` and `accept-edits` Octet checks each one before it sends it,
@@ -638,8 +644,7 @@ connect still runs leaves it untrusted, so after a later switch to `ask` or
 `accept-edits` every command is refused until `/reconnect`. In both cases
 `/reconnect` starts opencode, and the reading, afresh. The turn then fails
 with the reason, and nothing reaches opencode;
-`/compact` (opencode's own summary) needs only to not be one of your
-commands.
+`/compact` (1.x's own summary) needs only to not be one of your commands.
 
 What this does not catch: a file changed in the seconds between opencode
 loading it and Octet reading it by anything other than an `accept-edits`,
@@ -647,7 +652,11 @@ loading it and Octet reading it by anything other than an `accept-edits`,
 including a plugin's `command.execute.before` hook, which runs outside these
 checks; and an MCP prompt with the same name and description as a command.
 Should a subagent still start, Octet cancels the turn as soon as opencode
-reports it; by then opencode has started it. A plain prompt runs no shell. In `auto`, opencode's
+reports it; by then opencode has started it. opencode 2.x also reports a
+subagent the model tried although it is off, and then refuses it itself: the
+turn goes on after that. Octet cancels the turn when that subagent completes or
+shows output instead, or when no refusal has come within 2 seconds; until then
+one that did start has been running. A plain prompt runs no shell. In `auto`, opencode's
 own permission settings decide; a subagent whose own settings ask then waits
 unseen (in `auto` and in `full-access`, where its own agent's settings
 apply), so when a turn goes quiet for 10 s after a subagent starts, a notice
@@ -659,7 +668,8 @@ defaults. Codex has no edits-only mode, so
 `accept-edits` is its closest analogue: in-workspace edits already proceed under
 workspace-write, and the model asks only to escalate.
 
-`ask`, `accept-edits` and `auto` switch live. Claude applies the change
+`ask`, `accept-edits` and `auto` switch live, except from `auto` back to `ask` or
+`accept-edits` on opencode 2.x, which reconnects (see above). Claude applies the change
 immediately, even mid-turn, and so does Antigravity, once it confirms the
 switch; Codex and opencode apply it from the next turn
 (opencode sets the session's agent at once but runs each prompt under the
@@ -1260,8 +1270,9 @@ with a write of its own, so the text before it is not held for its sync), and
 `--rpc` writes the lines of everything ready at once with one write.
 
 Tool activity is journaled as `tool` records, `{id, name, target, phase,
-detail}`, with `phase` one of `running`, `done` or `failed` (a declined call is `failed`
-too), so a call's start and end share an `id`; a vendor frame that changes nothing a call shows (Antigravity
+detail}`, with `phase` one of `running`, `done` or `failed` (a declined call keeps
+the phase its vendor reported: usually `failed`, but opencode 2.7.0 reports it
+completed, so `done`), so a call's start and end share an `id`; a vendor frame that changes nothing a call shows (Antigravity
 repeats a call's running state up to three times) is neither shown nor journaled
 again. An `approval` record carries `id`, `detail` and a
 `summary`, `{action, command, files, cwd, scope}`, the same facts the dialog

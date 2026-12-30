@@ -1,18 +1,15 @@
 //! Which opencode Octet starts: 1.x and 2.x take other arguments, ask for
 //! permission by other rules, and run commands and plugins differently, so
 //! Octet asks the CLI for its version before it starts one.
-use super::commands::unnamed_output;
 use crate::live::Config;
-use std::{
-    io::{Read as _, Seek as _},
-    path::Path,
-    process::Stdio,
-    time::Duration,
-};
+use std::{path::Path, process::Stdio, time::Duration};
+use tokio::io::AsyncReadExt as _;
 
 /// How long `opencode --version` may run before it is killed (2.7.0 takes
 /// under 0.1 s; macOS can spend seconds scanning a CLI just updated).
 const VERSION_LIMIT: Duration = Duration::from_secs(10);
+/// How long its output may take to end once it has exited.
+const PIPE_LIMIT: Duration = Duration::from_secs(1);
 /// The most bytes of its output Octet reads.
 const MAX_OUTPUT: u64 = 4096;
 
@@ -67,7 +64,7 @@ pub(super) fn of(config: &Config) -> Generation {
 ///
 /// # Errors
 ///
-/// When the CLI does not start, or Octet cannot make a file for its output.
+/// When the CLI does not start.
 pub(super) async fn read(config: &Config) -> std::io::Result<Generation> {
     let printed = printed(&config.binary, &config.cwd).await?;
     Ok(generation(printed.as_deref().unwrap_or_default()))
@@ -75,30 +72,35 @@ pub(super) async fn read(config: &Config) -> std::io::Result<Generation> {
 
 /// What `binary --version` prints when run in `cwd`; `None` when it fails or
 /// takes too long. It gets a process group of its own, killed with whatever
-/// it started (see [`octet_proc::GroupLeader`]).
+/// it started (see [`octet_proc::GroupLeader`]). It writes to a pipe, which
+/// takes far more than a version, so this needs no file.
 async fn printed(binary: &Path, cwd: &Path) -> std::io::Result<Option<String>> {
-    let mut file = unnamed_output("version")?;
     let mut version = octet_proc::GroupLeader::new(
         tokio::process::Command::new(binary)
             .arg("--version")
             .current_dir(cwd)
             .stdin(Stdio::null())
-            .stdout(Stdio::from(file.try_clone()?))
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true)
             .process_group(0)
             .spawn()?,
     );
+    let stdout = version.child().stdout.take();
     let exited = version.exited_within(VERSION_LIMIT).await;
     version.kill_group();
     if !exited || !version.child().wait().await?.success() {
         return Ok(None);
     }
-    let mut text = String::new();
-    file.seek(std::io::SeekFrom::Start(0))?;
-    // Output that is not text is no version.
-    let read = file.take(MAX_OUTPUT).read_to_string(&mut text);
-    Ok(read.is_ok().then_some(text))
+    let Some(stdout) = stdout else {
+        return Ok(None);
+    };
+    let (mut stdout, mut text) = (stdout.take(MAX_OUTPUT), Vec::new());
+    // What it printed is in the pipe already. Only something it started that
+    // left its group could still hold the pipe open: that is not waited for.
+    let whole = async { while stdout.read_buf(&mut text).await.is_ok_and(|read| read > 0) {} };
+    let _ = tokio::time::timeout(PIPE_LIMIT, whole).await;
+    Ok(String::from_utf8(text).ok())
 }
 
 #[cfg(test)]

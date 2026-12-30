@@ -498,6 +498,9 @@ impl Vendor for Stopped {
     fn tools_ran(&self) -> u64 {
         0
     }
+    fn mode_needs_reconnect(&self, _: octet_core::Mode) -> bool {
+        false
+    }
 }
 
 /// Keeps the screen and keys alive while an ended session's CLI exits, until

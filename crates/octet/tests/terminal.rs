@@ -955,6 +955,44 @@ fn a_reconnect_and_a_fork_check_an_opencode_2_session_again() {
 }
 
 #[test]
+fn shift_tab_comes_back_from_auto_on_opencode_2_by_a_reconnect() {
+    let work = octet_testkit::TempDir::new("octet-pty-opencode-2-tab");
+    fs::create_dir_all(work.path()).unwrap();
+    fs::write(work.path().join("fixture-version"), "2.7.0").unwrap();
+    let child = octet_testkit::protocol_child();
+    let mut p = Pty::spawn_with(&[
+        "--engine",
+        "opencode",
+        "--binary",
+        child.to_str().unwrap(),
+        "--cwd",
+        work.path().to_str().unwrap(),
+    ]);
+    let last = |p: &Pty, mode: &str| {
+        let records = p.records();
+        records
+            .iter()
+            .rfind(|r| r["type"] == "mode")
+            .is_some_and(|r| r["data"] == mode)
+    };
+    p.wait(|p| p.screen_shows("● ready") && last(p, "ask"));
+    for mode in ["accept-edits", "auto"] {
+        p.send(b"\x1b[Z");
+        p.wait(|p| last(p, mode));
+        p.settle();
+    }
+    assert!(!work.path().join("api-calls").exists());
+    p.send(b"\x1b[Z");
+    p.wait(|p| p.count("ready") == 2 && p.screen_shows("Mode → ask"));
+    p.wait(|p| p.screen_shows("● ready"));
+    // The same session, checked again as it started.
+    let read = fs::read_to_string(work.path().join("api-calls")).unwrap();
+    assert_eq!(read, "fixture-ses\n");
+    p.quit();
+    p.finish();
+}
+
+#[test]
 fn keys_typed_with_a_reconnect_reach_the_next_session() {
     for command in ["/reconnect", "/new"] {
         let mut p = Pty::spawn();

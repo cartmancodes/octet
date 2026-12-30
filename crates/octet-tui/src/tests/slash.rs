@@ -1040,6 +1040,35 @@ async fn full_access_requires_idle_ready_session() {
     ));
 }
 #[tokio::test]
+async fn a_switch_opencode_2_cannot_make_live_reconnects_to_the_same_session() {
+    use octet_core::Mode;
+    let vendor = RecordingVendor::default();
+    vendor.asks_anew.set(true);
+    let mut app = app();
+    crate::test_support::idle(&mut app);
+    app.conn.mode = Mode::Auto;
+    // Shift+Tab as /mode.
+    assert!(matches!(
+        cycle_mode(&mut app, &vendor),
+        Action::Exit(Exit::Mode(Mode::Ask))
+    ));
+    for target in [Mode::Ask, Mode::AcceptEdits] {
+        let action = crate::commands::mode_command(&mut app, &vendor, target.label());
+        assert!(matches!(action, Action::Exit(Exit::Mode(to)) if to == target));
+    }
+    // A running turn is not cut short, and nothing is sent live.
+    app.conn.start_turn();
+    assert!(matches!(cycle_mode(&mut app, &vendor), Action::Continue));
+    assert!(app.status_line.contains("turn"), "{}", app.status_line);
+    assert!(vendor.sent.borrow().is_empty());
+    // Refused as it starts in ask, the session can go back to auto.
+    app.conn.mode = Mode::Ask;
+    app.event(octet_core::Event::Stopped);
+    vendor.asks_anew.set(false);
+    let action = crate::commands::mode_command(&mut app, &vendor, "auto");
+    assert!(matches!(action, Action::Exit(Exit::Mode(Mode::Auto))));
+}
+#[tokio::test]
 async fn a_live_mode_switch_is_remembered_as_the_users_choice() {
     let mut app = app();
     crate::test_support::idle(&mut app);

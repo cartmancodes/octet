@@ -4678,6 +4678,53 @@ async fn an_opencode_subagent_started_while_the_mode_asks_stops_the_turn() {
     );
     assert_eq!(outcome, Outcome::Failed);
 }
+/// How a turn on `prompt` ends in `mode` on a fake opencode 2.7.0 (its error,
+/// outcome and text), and how long it took.
+async fn opencode_2_turn(mode: Mode, prompt: &str) -> (Option<String>, Outcome, String, Duration) {
+    let dir = opencode_version_workspace("octet-opencode-2-subagent", "2.7.0");
+    let (handle, mut events, task) = opencode_session_in(&dir, mode, Limits::default()).await;
+    let sent = std::time::Instant::now();
+    let (error, outcome, text) =
+        turn_end(&handle, &mut events, Command::Prompt(prompt.into())).await;
+    let took = sent.elapsed();
+    stop(&handle, task).await;
+    (error, outcome, text, took)
+}
+#[tokio::test]
+async fn an_opencode_2_turn_goes_on_after_opencode_refused_a_subagent() {
+    // The three frames recorded from 2.7.0, whose asking agents deny it.
+    let prompt = format!("{}subagent", scenario::OPENCODE_UNAVAILABLE);
+    for mode in [Mode::Ask, Mode::AcceptEdits] {
+        let (error, outcome, text, _) = opencode_2_turn(mode, &prompt).await;
+        assert_eq!(error, None);
+        assert_eq!(outcome, Outcome::Completed);
+        assert_eq!(text, scenario::OPENCODE_REPLY);
+    }
+}
+#[tokio::test]
+async fn an_opencode_2_subagent_that_is_not_refused_stops_the_turn() {
+    let prompt = |ending: &str| format!("{}{ending}", scenario::OPENCODE_SUBAGENT);
+    for mode in [Mode::Ask, Mode::AcceptEdits] {
+        let refusal = format!(
+            "opencode did not refuse a subagent, although subagents are off in {}; what one does may \
+             never be put to you, so Octet stopped the turn. In auto, opencode's own permission \
+             settings decide",
+            mode.label()
+        );
+        // At once when it shows that it ran, after 2 s when nothing follows.
+        for (ending, from, to) in [
+            ("completes", 0, 1500),
+            ("reports", 0, 1500),
+            ("silent", 2000, 4000),
+        ] {
+            let (error, outcome, _, took) = opencode_2_turn(mode, &prompt(ending)).await;
+            assert_eq!(error.as_deref(), Some(refusal.as_str()), "{ending}");
+            assert_eq!(outcome, Outcome::Failed, "{ending}");
+            let took = took.as_millis();
+            assert!((from..to).contains(&took), "{ending}: {took} ms");
+        }
+    }
+}
 #[tokio::test]
 async fn an_opencode_subagent_in_auto_runs_until_cancelled() {
     let mut c = opencode();
@@ -8844,7 +8891,12 @@ async fn an_opencode_2_session_that_left_the_asking_modes_does_not_switch_back()
     wait_for(&mut events, |e| matches!(e, Event::ModeChanged(_))).await;
     switch_to(&handle, &mut events, Mode::AcceptEdits).await;
     switch_to(&handle, &mut events, Mode::Ask).await;
+    assert!(!handle.mode_needs_reconnect(Mode::Ask));
     switch_to(&handle, &mut events, Mode::Auto).await;
+    // The interface asks this first, and reconnects.
+    assert!(handle.mode_needs_reconnect(Mode::Ask));
+    assert!(handle.mode_needs_reconnect(Mode::AcceptEdits));
+    assert!(!handle.mode_needs_reconnect(Mode::Auto));
     for target in [Mode::Ask, Mode::AcceptEdits] {
         handle.send(Command::SetMode(target)).unwrap();
         let notice = wait_for(&mut events, |e| {
@@ -8895,6 +8947,7 @@ async fn an_opencode_2_session_that_left_the_asking_modes_does_not_switch_back()
     let (handle, mut events, task) = opencode_session_in(&dir, Mode::Ask, Limits::default()).await;
     wait_for(&mut events, |e| matches!(e, Event::ModeChanged(_))).await;
     switch_to(&handle, &mut events, Mode::Auto).await;
+    assert!(!handle.mode_needs_reconnect(Mode::Ask));
     switch_to(&handle, &mut events, Mode::Ask).await;
     stop(&handle, task).await;
 }
@@ -8911,6 +8964,28 @@ async fn a_rejected_approval_is_a_denial_on_every_opencode() {
             assert!(shown > 0, "{version} {prompt}");
             assert_eq!(outcome, Outcome::Completed, "{version} {prompt}");
         }
+        // One nobody answers in time is denied too.
+        let dir = opencode_version_workspace("octet-opencode-expired", version);
+        let mut c = opencode();
+        c.cwd = dir.path().to_path_buf();
+        c.approval_timeout = Duration::from_millis(100);
+        let (handle, mut events, task) = spawn(c);
+        wait_for(&mut events, |e| matches!(e, Event::ModeChanged(_))).await;
+        let prompt = Command::Prompt(scenario::APPROVAL.into());
+        let (_, outcome, _) = turn_end(&handle, &mut events, prompt).await;
+        assert_eq!(outcome, Outcome::Completed, "{version}, timed out");
+        stop(&handle, task).await;
+    }
+}
+#[tokio::test]
+async fn a_call_opencode_refuses_as_unavailable_does_not_count_as_run() {
+    for tool in ["execute", "opencode_session_create"] {
+        let dir = opencode_version_workspace("octet-opencode-unavailable", "2.7.0");
+        let mut c = opencode();
+        c.cwd = dir.path().to_path_buf();
+        let prompt = format!("{}{tool}", scenario::OPENCODE_UNAVAILABLE);
+        let ended = calls_answered(c, &prompt, true).await;
+        assert_eq!(ended, (vec![ToolPhase::Failed], 0), "{tool}");
     }
 }
 #[tokio::test]
@@ -9210,6 +9285,25 @@ async fn stopping_an_opencode_session_does_not_wait_for_its_checks() {
             .unwrap()
             .unwrap();
         assert!(asked.elapsed() < Duration::from_secs(3), "{hangs}");
+    }
+}
+#[tokio::test]
+async fn cancelling_an_opencode_session_does_not_wait_for_its_checks() {
+    for hangs in ["version-hangs", "debug-hangs", "api-hangs"] {
+        let dir = opencode_version_workspace("octet-opencode-2-esc", "2.7.0");
+        std::fs::write(dir.path().join(hangs), "").unwrap();
+        let mut c = opencode();
+        c.cwd = dir.path().to_path_buf();
+        c.resume = Some("ses-1".into());
+        let (handle, mut events, task) = spawn(c);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        handle.interrupt();
+        let ended = timeout(Duration::from_secs(3), events.recv()).await;
+        let Ok(Some(Event::Error(error))) = ended else {
+            panic!("{hangs}: {ended:?}");
+        };
+        assert_eq!(error, "Connection cancelled", "{hangs}");
+        self::ended(task).await;
     }
 }
 #[tokio::test]

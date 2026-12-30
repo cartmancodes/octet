@@ -202,6 +202,28 @@ fn an_opencode_that_is_not_installed_is_said_to_be_so_in_every_mode() {
 }
 
 #[test]
+fn opencode_starts_without_a_temporary_folder() {
+    let temp = octet_testkit::TempDir::new("octet-headless-no-temp");
+    std::fs::create_dir_all(temp.path()).unwrap();
+    let bin = stand_ins();
+    let done = Command::new(env!("CARGO_BIN_EXE_octet"))
+        .env("PATH", octet_testkit::path_with(bin.path()))
+        .env("TMPDIR", temp.path().join("missing"))
+        .args(["--engine", "opencode", "--mode", "auto", "--binary"])
+        .arg(octet_testkit::protocol_child())
+        .arg("--journal-dir")
+        .arg(temp.path())
+        .arg("--cwd")
+        .arg(temp.path())
+        .args(["--print", "hello"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&done.stderr);
+    assert!(done.status.success(), "{stderr}");
+}
+
+#[test]
 fn an_opencode_2_session_with_permissions_of_its_own_resumes_in_auto_alone() {
     let work = octet_testkit::TempDir::new("octet-headless-opencode-2");
     std::fs::create_dir_all(work.path()).unwrap();

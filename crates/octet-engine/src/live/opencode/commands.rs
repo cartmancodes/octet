@@ -36,14 +36,13 @@ use tokio::{sync::oneshot, task::JoinHandle};
 /// `command-expansion`, `lockdown` and `subagent` scenarios against it
 /// (`docs/rust/protocol-gate.md`), which must all pass; then add it here.
 ///
-/// On a 2.x Octet sends no command in any mode and reads no definition
-/// (`Commands::reported`), so nothing here is emulated for it and its
-/// `command-expansion` and `subagent` runs show nothing. What a 2.x must pass
-/// instead is every scenario on its asking agents: approvals, denials and
-/// `lockdown`, with the tools they deny gone from what the model is offered,
-/// every other action asking under its own name, a saved approval ignored,
-/// and a command refused. While a 2.x is not listed here it runs the same
-/// way: being unlisted turns off nothing that its version does not.
+/// On a 2.x, listed here or not, Octet sends no command in any mode and
+/// reads no definition (`Commands::reported`), so nothing here is emulated
+/// for it and its `command-expansion` run shows nothing. A 2.x must pass
+/// every other scenario instead, `lockdown`, `subagent` and `code-mode` above
+/// all: they show that its asking agents ask before each action, and that
+/// neither a subagent nor a script gets round them. Listing one records that
+/// evidence and changes nothing that Octet does.
 pub const VERIFIED_VERSIONS: &[&str] = &["1.18.25"];
 
 /// The most characters of a reported version Octet shows.
@@ -672,7 +671,7 @@ impl Drop for Commands {
 impl Commands {
     /// opencode's `initialize` reply reported `version` (`None`: none), one
     /// of `generation`. The notice to show when it is not one Octet's check
-    /// is verified against, or when it is 2.x: that replies to a command's
+    /// is verified against, or when it is 2.x, verified or not: that replies to a command's
     /// `session/prompt` at once and runs the command's turn afterwards, with
     /// nothing in the protocol to mark where it ends.
     pub(super) fn reported(
@@ -680,10 +679,6 @@ impl Commands {
         version: Option<&str>,
         generation: Generation,
     ) -> Option<String> {
-        if version.is_some_and(|version| VERIFIED_VERSIONS.contains(&version)) {
-            self.unverified = None;
-            return None;
-        }
         let shown = version.map_or_else(
             || "(version not reported)".to_owned(),
             |version| {
@@ -700,6 +695,10 @@ impl Commands {
                  and skills, /compact included, are off in every mode; plain prompts work"
             ));
             return self.unfollowed.clone();
+        }
+        if version.is_some_and(|version| VERIFIED_VERSIONS.contains(&version)) {
+            self.unverified = None;
+            return None;
         }
         self.unverified = Some(format!(
             "opencode {shown} is not verified for Octet's command check; commands are off in ask and \
@@ -938,6 +937,28 @@ mod tests {
             env: Vec::new(),
         };
         (dir, launch)
+    }
+
+    #[test]
+    fn a_verified_2_x_is_still_sent_no_command_in_any_mode() {
+        // What listing 2.7.0 as verified would do: any listed version,
+        // reported by a 2.x.
+        for version in VERIFIED_VERSIONS {
+            let mut commands = Commands::default();
+            let notice = commands.reported(Some(version), Generation::Two);
+            assert!(notice.is_some_and(|notice| notice.contains("are off in every mode")));
+            for mode in [Mode::Ask, Mode::AcceptEdits, Mode::Auto, Mode::FullAccess] {
+                for name in ["compact", "review"] {
+                    let launch = Launch {
+                        binary: "/nonexistent".into(),
+                        cwd: "/".into(),
+                        env: Vec::new(),
+                    };
+                    let verdict = commands.verdict(launch, Duration::ZERO, name, "", mode);
+                    assert!(matches!(verdict, Verdict::Refuse(_)), "{mode:?} {name}");
+                }
+            }
+        }
     }
 
     #[tokio::test]
