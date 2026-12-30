@@ -6170,13 +6170,18 @@ async fn antigravity_an_unverified_version_is_noticed_once() {
     assert_eq!(
         notices,
         [concat!(
-            "Octet has not been checked against Antigravity 9.9.9 (checked: 1.5.5, 1.5.21). ",
+            "Octet has not been checked against Antigravity 9.9.9 (checked: 1.5.5, 1.5.21, 1.6.6). ",
             "If a command or an edit runs without asking in ask or accept-edits, ",
             "Octet cancels the turn and stops sending prompts"
         )]
     );
-    let (_dir, c) = antigravity(serde_json::Value::Null);
-    assert!(unverified(&agy_two_turns(c).await).is_empty());
+    for checked in [
+        serde_json::Value::Null,
+        serde_json::json!({"version": "1.6.6"}),
+    ] {
+        let (_dir, c) = antigravity(checked);
+        assert!(unverified(&agy_two_turns(c).await).is_empty());
+    }
 }
 #[tokio::test]
 async fn antigravity_an_unverified_version_is_noticed_once_per_process() {
