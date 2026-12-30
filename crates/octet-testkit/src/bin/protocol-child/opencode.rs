@@ -325,6 +325,15 @@ fn end_turn(id: &Value) {
     ));
 }
 
+/// The end of a turn that was cancelled, or, on opencode 2.7.0, one in which
+/// an approval was rejected.
+fn end_cancelled(id: &Value) {
+    emit(&acp_result(
+        id,
+        &json!({"stopReason":"cancelled","usage":{"inputTokens":0,"outputTokens":0,"totalTokens":0},"_meta":{}}),
+    ));
+}
+
 impl OpencodeFixture {
     /// The `model`, `mode` and (for a model with levels) `effort`
     /// selectors, with their current values.
@@ -526,6 +535,22 @@ impl OpencodeFixture {
         );
     }
 
+    /// `OPENCODE_TOOL_ASKS`, for the prompt `id`: `tool`'s call and its
+    /// permission request, as opencode 2.7.0 sends them.
+    fn tool_asks(&mut self, id: &Value, tool: &str) {
+        self.held = Some(id.clone());
+        self.awaiting = 1;
+        self.approvals_9 = false;
+        let sid = &self.session;
+        emit(&acp_update(
+            sid,
+            &json!({"sessionUpdate":"tool_call","toolCallId":"tool-0","name":tool,"title":tool,"kind":"other","status":"pending","locations":[],"rawInput":{}}),
+        ));
+        emit(
+            &json!({"jsonrpc":"2.0","id":0,"method":"session/request_permission","params":{"sessionId":sid,"toolCall":{"toolCallId":"tool-0","name":tool,"title":tool,"kind":"other","status":"pending","locations":[],"rawInput":{"name":"x"}},"options":[{"optionId":"once","kind":"allow_once","name":"Allow once"},{"optionId":"always","kind":"allow_always","name":"Always allow"},{"optionId":"reject","kind":"reject_once","name":"Reject"}]}}),
+        );
+    }
+
     /// `OPENCODE_EDIT`, for the prompt `id`: asks to edit `fixture.txt`.
     fn edit(&mut self, id: &Value) {
         self.held = Some(id.clone());
@@ -566,12 +591,17 @@ impl OpencodeFixture {
             self.start_subtask(id);
             return;
         }
+        if let Some(tool) = text.strip_prefix(scenario::OPENCODE_TOOL_ASKS) {
+            self.tool_asks(id, tool);
+            return;
+        }
         if text.starts_with('/') {
             echo_command(&sid, id, blocks);
             return;
         }
         match text {
             scenario::HOLD => self.held = Some(id.clone()),
+            scenario::OPENCODE_ENDS_CANCELLED => end_cancelled(id),
             scenario::OPENCODE_OTHER_PERMISSION => {
                 self.held = Some(id.clone());
                 self.awaiting = 1;
@@ -686,7 +716,8 @@ impl OpencodeFixture {
         .to_string()
     }
 
-    /// Ends a held prompt, as opencode 1.18.25 does: with `end_turn`; or,
+    /// Ends a held prompt, as opencode 1.18.25 does: with `end_turn` (2.7.0
+    /// says `cancelled`); or,
     /// for `OPENCODE_PERMISSION_ON_CANCEL`, asks for a permission first and
     /// ends it once that is answered.
     fn cancel(&mut self) {
@@ -698,7 +729,11 @@ impl OpencodeFixture {
         }
         self.awaiting = 0;
         if let Some(id) = self.held.take() {
-            end_turn(&id);
+            if two() {
+                end_cancelled(&id);
+            } else {
+                end_turn(&id);
+            }
         }
     }
 
@@ -724,6 +759,14 @@ impl OpencodeFixture {
             .as_str()
             .or_else(|| outcome["outcome"].as_str())
             .unwrap_or("bad response");
+        if two() && choice == "reject" {
+            // The prompt ends at once, with whatever else it asked for.
+            self.awaiting = 0;
+            if let Some(id) = self.held.take() {
+                end_cancelled(&id);
+            }
+            return;
+        }
         let reply = if self.approvals_9 {
             format!("answered {}:{choice}", v["id"])
         } else {

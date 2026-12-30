@@ -602,6 +602,7 @@ impl<P: Protocol> Driver<P> {
         }
         self.core.phase = Phase::InTurn;
         self.core.compacting = false;
+        self.core.rejected = false;
         self.protocol.turn_started();
         self.core.deadline = deadline_after(self.core.limits.turn_idle);
         self.core.emit(Event::User(display))?;
@@ -660,8 +661,10 @@ impl<P: Protocol> Driver<P> {
         let Some(pending) = core.pending.remove(&id) else {
             return core.emit(Event::Notice("That approval is no longer active".into()));
         };
+        let withheld = allow && P::allow_withheld(&pending.wire);
+        core.rejected |= !allow || withheld;
         core.send(core.answer(&pending.wire, allow)).await?;
-        if allow && P::allow_withheld(&pending.wire) {
+        if withheld {
             core.emit(Event::Notice(format!(
                 "{} offered no way to allow this request once; Octet refused it instead",
                 core.config.engine.title()

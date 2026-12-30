@@ -1101,6 +1101,11 @@ impl OpencodeProtocol {
         if let Some(refusal) = self.subtask_stopped.take() {
             return core.finish_turn(Outcome::Failed, Some(refusal));
         }
+        if v["result"]["stopReason"] == "cancelled" && core.rejected && !self.cancel_sent {
+            // opencode 2.x ends a prompt so once an approval is rejected;
+            // 1.x ends it `end_turn`. Nobody cancelled it.
+            return core.finish_turn(Outcome::Completed, None);
+        }
         acp::end_prompt(core, v, self.cancel_sent, None)
     }
 

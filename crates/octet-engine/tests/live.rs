@@ -8624,3 +8624,89 @@ async fn an_opencode_whose_version_cannot_be_read_starts_without_the_cwd_flag() 
     let echo = opencode_params_in(&dir, Mode::Ask).await;
     assert_eq!(echo["argv"], serde_json::json!(["acp"]));
 }
+/// How a turn in the fake opencode `version`, in `mode`, went: the approvals
+/// shown (each answered with `allow`), the notices, the outcome and the text.
+async fn opencode_asked(
+    version: &str,
+    mode: Mode,
+    prompt: &str,
+    allow: bool,
+) -> (usize, Vec<String>, Outcome, String) {
+    let dir = opencode_version_workspace("octet-opencode-asked", version);
+    let (handle, mut events, task) = opencode_session_in(&dir, mode, Limits::default()).await;
+    handle.send(Command::Prompt(prompt.into())).unwrap();
+    let (mut shown, mut notices, mut text) = (0, Vec::new(), String::new());
+    let mut started = false;
+    let outcome = loop {
+        match next(&mut events).await {
+            Event::Started => started = true,
+            Event::Approval { id, .. } => {
+                shown += 1;
+                handle.send(Command::Answer { id, allow }).unwrap();
+            }
+            Event::Notice(notice) if started => notices.push(notice),
+            Event::Text(t) => text.push_str(&t),
+            Event::Error(error) => panic!("{error}"),
+            Event::Finished { outcome } => break outcome,
+            _ => {}
+        }
+    };
+    stop(&handle, task).await;
+    (shown, notices, outcome, text)
+}
+#[tokio::test]
+async fn a_rejected_approval_is_a_denial_on_every_opencode() {
+    // 1.18.25 ends such a prompt `end_turn`, 2.7.0 `cancelled`.
+    for version in ["1.18.25", "2.7.0"] {
+        for prompt in [
+            scenario::APPROVAL.to_owned(),
+            scenario::APPROVALS_9.to_owned(),
+            scenario::OPENCODE_EDIT.to_owned(),
+        ] {
+            let (shown, _, outcome, _) = opencode_asked(version, Mode::Ask, &prompt, false).await;
+            assert!(shown > 0, "{version} {prompt}");
+            assert_eq!(outcome, Outcome::Completed, "{version} {prompt}");
+        }
+    }
+}
+#[tokio::test]
+async fn a_cancelled_opencode_turn_without_a_rejection_is_interrupted() {
+    let (_, _, outcome, _) =
+        opencode_asked("2.7.0", Mode::Ask, scenario::OPENCODE_ENDS_CANCELLED, false).await;
+    assert_eq!(outcome, Outcome::Interrupted);
+    // A rejection counts for its own turn only, and Octet's cancel wins.
+    let dir = opencode_version_workspace("octet-opencode-2-cancel", "2.7.0");
+    let (handle, mut events, task) = opencode_session_in(&dir, Mode::Ask, Limits::default()).await;
+    handle
+        .send(Command::Prompt(scenario::APPROVAL.into()))
+        .unwrap();
+    let approval = wait_for(&mut events, |e| matches!(e, Event::Approval { .. })).await;
+    let Event::Approval { id, .. } = approval else {
+        unreachable!()
+    };
+    handle.send(Command::Answer { id, allow: false }).unwrap();
+    wait_for(&mut events, |e| matches!(e, Event::Finished { .. })).await;
+    let (_, outcome, _) = turn_end(
+        &handle,
+        &mut events,
+        Command::Prompt(scenario::OPENCODE_ENDS_CANCELLED.into()),
+    )
+    .await;
+    assert_eq!(outcome, Outcome::Interrupted);
+    handle
+        .send(Command::Prompt(scenario::APPROVAL.into()))
+        .unwrap();
+    wait_for(&mut events, |e| matches!(e, Event::Approval { .. })).await;
+    handle.interrupt();
+    let ended = wait_for(&mut events, |e| matches!(e, Event::Finished { .. })).await;
+    assert!(
+        matches!(
+            ended,
+            Event::Finished {
+                outcome: Outcome::Interrupted
+            }
+        ),
+        "{ended:?}"
+    );
+    stop(&handle, task).await;
+}

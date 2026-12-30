@@ -136,6 +136,8 @@ pub(crate) struct Core {
     /// The running turn is a compaction: its completion is announced, as
     /// vendors compact without a word.
     pub(super) compacting: bool,
+    /// An approval of this turn was rejected, by the user or by Octet.
+    pub(super) rejected: bool,
     /// The protocol's approval reply, for approvals denied here. `Core`
     /// keeps the protocol's functions as pointers rather than being generic
     /// over it, so the driver, `Core` and every protocol share one
@@ -166,6 +168,7 @@ impl Core {
             deadline: deadline_after(limits.connect),
             pending: HashMap::new(),
             compacting: false,
+            rejected: false,
             answer: P::answer,
             deny: P::deny,
             key_mode: None,
@@ -259,6 +262,7 @@ impl Core {
             None
         };
         if let Some((notice, reason)) = refusal {
+            self.rejected = true;
             self.send(self.deny(&wire, reason)).await?;
             return self.emit(Event::Notice(notice));
         }
@@ -297,6 +301,7 @@ impl Core {
     pub(super) fn begin_vendor_turn(&mut self, notice: &str) -> Result<(), DriverError> {
         self.phase = Phase::InTurn;
         self.compacting = false;
+        self.rejected = false;
         self.deadline = deadline_after(self.limits.turn_idle);
         self.emit(Event::Notice(notice.into()))?;
         self.emit(Event::Started)

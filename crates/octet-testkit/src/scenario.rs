@@ -231,6 +231,13 @@ pub const OPENCODE_EDIT: &str = "opencode-edit";
 /// call names the file, the permission request that follows names none.
 /// The answer is echoed and ends the turn.
 pub const OPENCODE_READ_ENV: &str = "opencode-read-env";
+/// opencode 2.x: followed by a tool's name, ask to use that tool, as
+/// opencode 2.7.0 does (the request names the tool in `name`); the answer is
+/// echoed and ends the turn, except that a rejection ends it `cancelled`,
+/// with no text.
+pub const OPENCODE_TOOL_ASKS: &str = "opencode-tool-asks ";
+/// opencode: end the turn `cancelled` although nobody cancelled it.
+pub const OPENCODE_ENDS_CANCELLED: &str = "opencode-ends-cancelled";
 /// opencode: run `ls` in `sub`, asking first as opencode 1.18.25 does: the
 /// tool call's update names the folder (`workdir`), the permission request
 /// that follows names none. The answer is echoed and ends the turn.
