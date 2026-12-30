@@ -277,9 +277,10 @@ Claude Code and Codex CLIs.
 - opencode 2.x starts and runs under Octet (built against 2.7.0; see
   "Changed" for what differs from 1.x). Octet asks the CLI for its version
   before each connection and starts a 2.x without the `--cwd` it no longer
-  takes. 2.7.0 is not yet on the list of checked versions: its free models
-  were out of quota while this was built, so the protocol gate ran against
-  the real 2.7.0 with a scripted model only.
+  takes. 2.7.0 is on the list of checked versions: every protocol gate
+  scenario that applies to 2.x passed on the real 2.7.0 with a real model,
+  which did not try the refused call in `code-mode` and `subagent`; with a
+  scripted model that made both calls, opencode refused them.
 - The phone's New session screen lists the models of every provider the Mac
   has a list for in its Model chip as soon as the phone is connected, with
   no conversation opened and after a relaunch. The hub sends the lists in a
@@ -742,7 +743,7 @@ Claude Code and Codex CLIs.
   read them again after a turn that could have edited them unasked
   (accept-edits, auto, full access), so a command rewritten on disk cannot
   pass the check while opencode runs the old copy.
-- The command check runs only on verified opencode versions (1.18.25). On
+- The command check runs only on verified opencode 1.x versions (1.18.25). On
   any other 1.x, Octet says so at connect and sends no command or skill in
   ask and accept-edits (plain prompts work; `/mode auto` runs them under
   opencode's settings; `/compact`, opencode's own summary, still goes). On

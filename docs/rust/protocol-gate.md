@@ -335,7 +335,7 @@ account is recorded: not `authMethods`, not the tier, and any word with an
 
 ### Verifying a new opencode version
 
-Octet's command check holds only for the opencode versions in
+Octet's command check holds only for the opencode 1.x versions in
 `VERIFIED_VERSIONS` (`opencode/commands.rs`); on any other 1.x, Octet runs
 no command or skill in `ask` and `accept-edits`. On 2.x it runs none in any
 mode, whether the version is listed or not. When opencode updates:

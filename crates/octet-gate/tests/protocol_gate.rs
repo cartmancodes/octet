@@ -1443,7 +1443,9 @@ fn the_evidence_names_opencodes_version_bare_and_whether_octet_lists_it() {
     for (printed, version, verified) in [
         ("1.18.25", "1.18.25", true),
         ("opencode v1.18.25", "1.18.25", true),
-        ("opencode v2.0.1", "2.0.1", false),
+        ("2.7.0", "2.7.0", true),
+        ("opencode v2.7.0", "2.7.0", true),
+        ("opencode v2.8.0", "2.8.0", false),
         ("garbage", "garbage", false),
         ("error 1.18.25", "error 1.18.25", false),
         ("1.18.25\nopencode v2.7.0", "1.18.25 opencode v2.7.0", false),

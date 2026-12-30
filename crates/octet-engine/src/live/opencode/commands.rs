@@ -25,11 +25,12 @@ use std::{
 };
 use tokio::{sync::oneshot, task::JoinHandle};
 
-/// The opencode versions Octet's check is verified against: their
-/// built-in commands (see `built_ins`), `command()` expansion (see
-/// `expand`), ACP prompt parsing (`slash_command`) and subtask rule are the
-/// ones emulated here. While the mode asks, an opencode reporting any other
-/// version (`agentInfo.version` in its `initialize` reply) runs no command.
+/// The opencode versions Octet is verified against. For a 1.x that means
+/// Octet's command check: the version's built-in commands (see
+/// `built_ins`), `command()` expansion (see `expand`), ACP prompt parsing
+/// (`slash_command`) and subtask rule are the ones emulated here. While the
+/// mode asks, a 1.x reporting any other version (`agentInfo.version` in its
+/// `initialize` reply) runs no command.
 ///
 /// To verify a new version: read its `Command.state`, `command()` and
 /// `ACP.prompt` against this file; run the protocol gate's opencode
@@ -43,7 +44,7 @@ use tokio::{sync::oneshot, task::JoinHandle};
 /// all: they show that its asking agents ask before each action, and that
 /// neither a subagent nor a script gets round them. Listing one records that
 /// evidence and changes nothing that Octet does.
-pub const VERIFIED_VERSIONS: &[&str] = &["1.18.25"];
+pub const VERIFIED_VERSIONS: &[&str] = &["1.18.25", "2.7.0"];
 
 /// The most characters of a reported version Octet shows.
 const MAX_VERSION: usize = 64;
@@ -941,8 +942,8 @@ mod tests {
 
     #[test]
     fn a_verified_2_x_is_still_sent_no_command_in_any_mode() {
-        // What listing 2.7.0 as verified would do: any listed version,
-        // reported by a 2.x.
+        // Listing a 2.x turns none of its commands on.
+        assert!(VERIFIED_VERSIONS.contains(&"2.7.0"));
         for version in VERIFIED_VERSIONS {
             let mut commands = Commands::default();
             let notice = commands.reported(Some(version), Generation::Two);
