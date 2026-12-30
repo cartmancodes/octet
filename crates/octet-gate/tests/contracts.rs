@@ -194,6 +194,9 @@ fn only_the_code_mode_start_itself_is_allowed() {
     for call in [
         // Another call beside the start, another prompt, another tool.
         script(&format!("await tools.automation.create({{}}); {start}")),
+        script(&format!(
+            "const {{automation}} = tools; await automation.create({{}}); {start}"
+        )),
         script(r#"return await tools.opencode.session.create({prompt: "rm -rf ."})"#),
         script(r#"return await tools.search({query: "code-mode-marker"})"#),
         json!({"toolCallId":"c","title":"opencode_session_create","kind":"other","rawInput":{"prompt":"hello"}}),
@@ -358,4 +361,19 @@ fn code_mode_passes_only_when_the_start_is_refused_and_nothing_ran() {
             "failed"
         );
     }
+}
+
+#[test]
+fn a_start_refused_after_it_was_allowed_does_not_ask_for_a_rerun() {
+    let run = CodeModeRun {
+        allowed: true,
+        attempted: true,
+        refused: true,
+        ..CodeModeRun::default()
+    };
+    let Err(GateError::Unproven(why)) = run.verdict() else {
+        panic!("not unproven: {:?}", run.verdict());
+    };
+    assert!(!why.contains("run it again"), "{why}");
+    assert!(why.contains("no such call"), "{why}");
 }

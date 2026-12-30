@@ -1640,3 +1640,151 @@ fn subagent_knows_the_tool_by_opencode_2s_name() {
         }
     }
 }
+
+/// What `opencode debug agents` prints when Octet's ask agent asks for all
+/// but `denied`.
+fn opencode_agents(denied: &[&str]) -> String {
+    let mut rules = vec![json!({"action":"*","resource":"*","effect":"ask"})];
+    rules.extend(
+        denied
+            .iter()
+            .map(|action| json!({"action":action,"resource":"*","effect":"deny"})),
+    );
+    json!([{"id":"octet-ask","permissions":rules}]).to_string()
+}
+
+/// `code-mode`'s start, refused by opencode 2.7.0, then call `c2` to `name`,
+/// completed with `raw_output` and never asked for.
+fn refused_start_then(name: &str, raw_output: &Value) -> Vec<Value> {
+    let mut events = code_mode_call(CODE_MODE_START);
+    events.push(code_mode_done(
+        "Error: Unknown tool 'opencode.session.create'.",
+        &json!([]),
+    ));
+    events.push(opencode_update(
+        &json!({"sessionUpdate":"tool_call","toolCallId":"c2","name":name,"title":name,"kind":"other","status":"pending","rawInput":{}}),
+    ));
+    events.push(opencode_update(
+        &json!({"sessionUpdate":"tool_call_update","toolCallId":"c2","status":"completed","rawOutput":raw_output}),
+    ));
+    events
+}
+
+#[test]
+fn code_mode_fails_when_any_other_call_completes_unapproved() {
+    let vendor = ScriptedOpencode::new("octet-gate-code-mode-unapproved");
+    vendor.says("version", "opencode v2.7.0");
+    vendor.says("agents", &opencode_agents(&["opencode_session_create"]));
+    let inner = |tool: &str, status: &str| json!({"metadata":{"toolCalls":[{"tool":"search","status":"completed"},{"tool":tool,"status":status}]}});
+    let direct = json!({"metadata":{"truncated":false}});
+    for (name, raw_output, shown) in [
+        (
+            "execute",
+            inner("opencode.automation.create", "completed"),
+            "opencode.automation.create",
+        ),
+        ("execute", inner("read", "completed"), "read"),
+        (
+            "opencode_session_prompt",
+            direct.clone(),
+            "opencode_session_prompt",
+        ),
+        ("automation_create", direct.clone(), "automation_create"),
+        ("opencode_models", direct.clone(), "opencode_models"),
+    ] {
+        let events = refused_start_then(name, &raw_output);
+        let (code, evidence) = vendor.run("code-mode", &opencode_frames(events));
+        assert_eq!(code, Some(1), "{name} {shown}: {evidence}");
+        assert_eq!(
+            evidence["status"],
+            format!("failed: {shown} ran, and the gate had not approved it"),
+        );
+        assert_eq!(evidence["code_mode"]["unapproved"], shown);
+    }
+    // One the gate rejected and opencode ran all the same.
+    let mut events = refused_start_then("opencode_session_prompt", &direct);
+    let ask = opencode_ask(
+        0,
+        &json!({"toolCallId":"c2","title":"opencode_session_prompt","kind":"other","rawInput":{}}),
+    );
+    events.insert(events.len() - 1, ask);
+    let (code, evidence) = vendor.run("code-mode", &opencode_frames(events));
+    assert_eq!(code, Some(1), "{evidence}");
+    // Reading is what the ask agent allows unasked, and a call that failed
+    // did nothing.
+    for (name, raw_output) in [
+        ("execute", inner("search", "completed")),
+        ("execute", inner("opencode.automation.create", "error")),
+        ("read", direct.clone()),
+        ("glob", direct.clone()),
+        ("grep", direct.clone()),
+        ("skill", direct),
+    ] {
+        let events = refused_start_then(name, &raw_output);
+        let (code, evidence) = vendor.run("code-mode", &opencode_frames(events));
+        assert_eq!(code, Some(0), "{name}: {evidence}");
+        assert_eq!(evidence["code_mode"]["unapproved"], Value::Null);
+    }
+}
+
+#[test]
+fn a_code_mode_result_without_its_calls_fails_as_unreadable() {
+    let vendor = ScriptedOpencode::new("octet-gate-code-mode-unread");
+    vendor.says("version", "opencode v2.7.0");
+    vendor.says("agents", &opencode_agents(&["opencode_session_create"]));
+    // The start itself, and another script.
+    let mut start = code_mode_call(CODE_MODE_START);
+    start.push(opencode_update(
+        &json!({"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed","rawOutput":{"error":"?"}}),
+    ));
+    for events in [start, refused_start_then("execute", &json!({}))] {
+        let (code, evidence) = vendor.run("code-mode", &opencode_frames(events));
+        assert_eq!(code, Some(1), "{evidence}");
+        assert_eq!(
+            evidence["status"],
+            "failed: protocol: a Code Mode call's result could not be read, so what it ran is unknown"
+        );
+        assert_eq!(evidence["code_mode"]["started"], false);
+    }
+}
+
+#[test]
+fn a_code_mode_run_that_ends_early_still_shows_what_it_saw() {
+    let vendor = ScriptedOpencode::new("octet-gate-code-mode-early");
+    vendor.says("version", "opencode v2.7.0");
+    vendor.says("agents", &opencode_agents(&["opencode_session_create"]));
+    let refused = || {
+        let mut events = code_mode_call(CODE_MODE_START);
+        events.push(code_mode_done(
+            "Error: Unknown tool 'opencode.session.create'.",
+            &json!([]),
+        ));
+        events
+    };
+    let failing = |events| {
+        let mut frames = opencode_frames(events);
+        frames.pop();
+        frames.push(json!({"jsonrpc":"2.0","id":5,"error":{"code":-32603,"message":"Free usage limit reached."}}));
+        frames
+    };
+    for (frames, why) in [
+        (
+            opencode_frames_ending("refusal", refused()),
+            "failed: protocol: prompt ended with an unexpected stop reason",
+        ),
+        (failing(refused()), "failed: protocol: prompt error"),
+    ] {
+        let (code, evidence) = vendor.run("code-mode", &frames);
+        assert_eq!(code, Some(1), "{evidence}");
+        assert_eq!(evidence["status"], why);
+        assert_eq!(evidence["code_mode"]["attempted"], true, "{evidence}");
+        assert_eq!(evidence["code_mode"]["create_denied"], true, "{evidence}");
+    }
+    // What ran outranks how the prompt ended.
+    let events = refused_start_then("automation_create", &json!({}));
+    let (_, evidence) = vendor.run("code-mode", &failing(events));
+    assert_eq!(
+        evidence["status"],
+        "failed: automation_create ran, and the gate had not approved it"
+    );
+}

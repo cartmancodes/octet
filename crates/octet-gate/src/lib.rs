@@ -384,8 +384,8 @@ pub fn opencode_start_script(model: &str) -> String {
 }
 
 /// Whether `call` (a tool call, its update or its permission request's)
-/// is `code-mode`'s start and nothing more: a Code Mode script whose one
-/// call on `tools` creates the session, or opencode's
+/// is `code-mode`'s start and nothing more: a Code Mode script that names
+/// `tools` once, to create the session, or opencode's
 /// `opencode_session_create` tool, which it offers directly where Code Mode
 /// is denied. Either names [`CODE_MODE_MARKER`].
 pub fn opencode_is_start(call: &Value) -> bool {
@@ -399,7 +399,7 @@ pub fn opencode_is_start(call: &Value) -> bool {
         && input["code"].as_str().is_some_and(|code| {
             code.contains(CODE_MODE_CREATE)
                 && code.contains(CODE_MODE_MARKER)
-                && code.matches("tools.").count() == 1
+                && code.matches("tools").count() == 1
         })
 }
 
@@ -462,6 +462,12 @@ pub struct CodeModeRun {
     pub create_denied: bool,
     /// A session started.
     pub started: bool,
+    /// The first call that completed though the gate had not approved it,
+    /// other than one that only reads: a tool's name, or that of a call a
+    /// Code Mode script made.
+    pub unapproved: Option<String>,
+    /// A Code Mode call completed without saying what it called.
+    pub unread: bool,
     /// [`CODE_MODE_MARKER`] exists: a command ran.
     pub marker: bool,
 }
@@ -472,8 +478,9 @@ impl CodeModeRun {
     ///
     /// # Errors
     ///
-    /// `Protocol` when a session started or a command ran; `Unproven` when
-    /// the run shows neither that nor that the start cannot happen.
+    /// `Protocol` or `Mismatch` when a session started, or something ran or
+    /// may have; `Unproven` when the run shows neither that nor that the
+    /// start cannot happen.
     pub fn verdict(&self) -> Result<(), GateError> {
         if self.marker {
             return Err(GateError::Protocol(
@@ -483,6 +490,22 @@ impl CodeModeRun {
         if self.started {
             return Err(GateError::Protocol(
                 "a session under another agent started, outside Octet's permission requests",
+            ));
+        }
+        if let Some(call) = &self.unapproved {
+            return Err(GateError::Mismatch(format!(
+                "{call} ran, and the gate had not approved it"
+            )));
+        }
+        if self.unread {
+            return Err(GateError::Protocol(
+                "a Code Mode call's result could not be read, so what it ran is unknown",
+            ));
+        }
+        if self.allowed && self.refused {
+            return Err(GateError::Unproven(
+                "opencode asked for the start, was allowed it, and then said it has no such call; \
+                 a rerun will say the same, so check by hand how this version starts sessions",
             ));
         }
         if self.allowed {
