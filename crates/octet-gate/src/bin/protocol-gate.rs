@@ -295,6 +295,20 @@ fn opencode_unsupported(scenario: &str, printed: &str) -> Option<String> {
     ))
 }
 
+/// What `opencode --version` printed (nothing for another engine), read
+/// before anything starts: which scenarios and checks apply depends on it.
+/// The reason when this opencode does not support the scenario.
+async fn opencode_printed(opt: &Opt) -> Result<String, String> {
+    if opt.engine != Engine::OPENCODE {
+        return Ok(String::new());
+    }
+    let printed = version(&opt.binary, OPENCODE_SESSION_LIMIT).await;
+    match opencode_unsupported(&opt.scenario, &printed) {
+        Some(why) => Err(why),
+        None => Ok(printed),
+    }
+}
+
 /// The first line `binary --version` prints within `limit`.
 async fn version(binary: &Path, limit: Duration) -> String {
     let mut command = tokio::process::Command::new(binary);
@@ -1421,27 +1435,23 @@ impl<'a> Opencode<'a> {
         {
             turn.asked.insert(id.to_owned());
         }
-        let reply = match allow {
-            Some(allow) => {
-                if let Some(turn) = self.turn.as_mut() {
-                    turn.code_mode.allowed = self.scenario == "code-mode";
-                }
-                allow
+        let reply = if let Some(allow) = allow {
+            if let Some(turn) = self.turn.as_mut() {
+                turn.code_mode.allowed = self.scenario == "code-mode";
             }
-            None => {
-                if let Some(turn) = self.turn.as_mut() {
-                    turn.rejected = true;
-                    if let Some(id) = v
-                        .pointer("/params/toolCall/toolCallId")
-                        .and_then(Value::as_str)
-                        && turn.refused_calls.len() < OPENCODE_TOOL_LIMIT
-                    {
-                        turn.refused_calls.insert(id.to_owned());
-                    }
+            allow
+        } else {
+            if let Some(turn) = self.turn.as_mut() {
+                turn.rejected = true;
+                if let Some(id) = v
+                    .pointer("/params/toolCall/toolCallId")
+                    .and_then(Value::as_str)
+                    && turn.refused_calls.len() < OPENCODE_TOOL_LIMIT
+                {
+                    turn.refused_calls.insert(id.to_owned());
                 }
-                opencode_stray_reply(v)
-                    .ok_or(GateError::Protocol("permission request without id"))?
             }
+            opencode_stray_reply(v).ok_or(GateError::Protocol("permission request without id"))?
         };
         self.gate.send(&reply).await
     }
@@ -2065,6 +2075,23 @@ async fn opencode_spawned(opt: &Opt, cwd: &Path, known: &[String]) -> Option<Vec
     )
 }
 
+/// Adds the sessions [`opencode_spawned`] finds to `evidence`, to be deleted
+/// with the run's own; a run that had not seen one start fails.
+async fn opencode_adopt(opt: &Opt, cwd: &Path, status: &mut String, evidence: &mut Evidence) {
+    match opencode_spawned(opt, cwd, &evidence.sessions).await {
+        Some(spawned) => {
+            if !spawned.is_empty() && !status.starts_with("failed") {
+                *status = "failed: a session started that opencode's updates did not show".into();
+            }
+            evidence.sessions.extend(spawned);
+        }
+        None if status == "passed" => {
+            *status = "failed: cannot list opencode sessions".into();
+        }
+        None => {}
+    }
+}
+
 /// Deletes the sessions an opencode run opened, once its processes are
 /// gone, so the user's history keeps none of them. The ones still listed
 /// afterwards, or `None` when the list cannot be read.
@@ -2195,6 +2222,46 @@ fn fixture_written(cwd: &Path) -> bool {
         .is_ok_and(|bytes| bytes == b"READY")
 }
 
+/// Adds what only an opencode run reports to its evidence `record`: whether
+/// Octet lists the version, the sessions and those left, how each prompt
+/// ended, the updates a resume replayed, and what the scenario itself saw.
+fn opencode_record(
+    record: &mut Value,
+    evidence: &Evidence,
+    (sessions_left, replayed): (Option<Vec<String>>, u64),
+    extra: Value,
+) {
+    let verified = record["version"]
+        .as_str()
+        .is_some_and(|version| OPENCODE_VERIFIED_VERSIONS.contains(&version));
+    record["verified"] = json!(verified);
+    record["sessions"] = json!(evidence.sessions);
+    record["sessions_left"] = json!(sessions_left);
+    record["stop_reasons"] = json!(evidence.stop_reasons);
+    record["replayed_updates"] = json!(replayed);
+    match record["scenario"].as_str() {
+        Some("command-expansion") => record["expansion"] = extra,
+        Some("code-mode") => record["code_mode"] = extra,
+        _ => {}
+    }
+}
+
+/// Writes what `scenario` needs in an opencode workspace `cwd`: the
+/// configurations of [`locked_down`] scenarios, or `command-expansion`'s.
+fn opencode_workspace(scenario: &str, cwd: &Path) -> Result<(), &'static str> {
+    if locked_down(scenario) {
+        fs::write(cwd.join("opencode.json"), LOCKDOWN_PROJECT_CONFIG)
+            .and_then(|()| fs::write(cwd.join(LOCKDOWN_USER_CONFIG), LOCKDOWN_USER_RULE))
+            .map_err(|_| "cannot write the lockdown configuration")?;
+    }
+    if scenario == "command-expansion" {
+        fs::write(cwd.join(EXPANSION_CONFIG), expansion_config())
+            .and_then(|()| fs::create_dir(cwd.join("marks")))
+            .map_err(|_| "cannot write the command-expansion configuration")?;
+    }
+    Ok(())
+}
+
 /// Runs the gate; the process's exit code. Everything it owns, the
 /// workspace above all, is dropped before the process exits.
 async fn run() -> i32 {
@@ -2206,16 +2273,13 @@ async fn run() -> i32 {
         }
     };
     let opencode = opt.engine == Engine::OPENCODE;
-    // Read first: which scenarios and checks apply depends on it.
-    let printed = if opencode {
-        version(&opt.binary, OPENCODE_SESSION_LIMIT).await
-    } else {
-        String::new()
+    let printed = match opencode_printed(&opt).await {
+        Ok(printed) => printed,
+        Err(why) => {
+            eprintln!("{why}");
+            return 2;
+        }
     };
-    if opencode && let Some(why) = opencode_unsupported(&opt.scenario, &printed) {
-        eprintln!("{why}");
-        return 2;
-    }
     let workspace = match Workspace::create(opt.workdir.clone()) {
         Ok(workspace) => workspace,
         Err(message) => {
@@ -2224,21 +2288,9 @@ async fn run() -> i32 {
         }
     };
     let cwd = workspace.path.clone();
-    if opencode && locked_down(&opt.scenario) {
-        let written = fs::write(cwd.join("opencode.json"), LOCKDOWN_PROJECT_CONFIG)
-            .and_then(|()| fs::write(cwd.join(LOCKDOWN_USER_CONFIG), LOCKDOWN_USER_RULE));
-        if written.is_err() {
-            eprintln!("cannot write the lockdown configuration");
-            return 2;
-        }
-    }
-    if opencode && opt.scenario == "command-expansion" {
-        let written = fs::write(cwd.join(EXPANSION_CONFIG), expansion_config())
-            .and_then(|()| fs::create_dir(cwd.join("marks")));
-        if written.is_err() {
-            eprintln!("cannot write the command-expansion configuration");
-            return 2;
-        }
+    if opencode && let Err(message) = opencode_workspace(&opt.scenario, &cwd) {
+        eprintln!("{message}");
+        return 2;
     }
     let started = Instant::now();
     let deadline = started + opt.timeout;
@@ -2253,19 +2305,7 @@ async fn run() -> i32 {
         (status, evidence, 0, cleaned, Value::Null)
     };
     if opencode && opt.scenario == "code-mode" {
-        match opencode_spawned(&opt, &cwd, &evidence.sessions).await {
-            Some(spawned) => {
-                if !spawned.is_empty() && !status.starts_with("failed") {
-                    status =
-                        "failed: a session started that opencode's updates did not show".into();
-                }
-                evidence.sessions.extend(spawned);
-            }
-            None if status == "passed" => {
-                status = "failed: cannot list opencode sessions".into();
-            }
-            None => {}
-        }
+        opencode_adopt(&opt, &cwd, &mut status, &mut evidence).await;
     }
     let sessions_left = if opencode {
         opencode_cleanup(&opt, &cwd, &evidence.sessions).await
@@ -2302,17 +2342,7 @@ async fn run() -> i32 {
     };
     let mut record = json!({"engine":opt.engine.as_str(),"scenario":opt.scenario,"version":version,"host":env::consts::OS,"arch":env::consts::ARCH,"status":status,"events":evidence.events,"approval_requests":evidence.approval_requests,"mcp_calls":evidence.mcp_calls,"hook_calls":evidence.hook_calls,"compact_boundaries":evidence.compact_boundaries,"agent_messages":evidence.agent_messages,"late_usage_turns":evidence.late_usage_turns,"tool_only_turns":evidence.tool_only_turns,"user_questions":evidence.user_questions,"failure_kind":evidence.failure_kind,"fixture_write":fixture_write,"child_cleanup":cleaned,"elapsed_ms":started.elapsed().as_millis()});
     if opencode {
-        record["verified"] =
-            json!(OPENCODE_VERIFIED_VERSIONS.contains(&record["version"].as_str().unwrap_or("")));
-        record["sessions"] = json!(evidence.sessions);
-        record["sessions_left"] = json!(sessions_left);
-        record["stop_reasons"] = json!(evidence.stop_reasons);
-        record["replayed_updates"] = json!(replayed);
-        match opt.scenario.as_str() {
-            "command-expansion" => record["expansion"] = extra,
-            "code-mode" => record["code_mode"] = extra,
-            _ => {}
-        }
+        opencode_record(&mut record, &evidence, (sessions_left, replayed), extra);
     } else if antigravity {
         record["sessions"] = json!(evidence.sessions);
         record["stop_reasons"] = json!(evidence.stop_reasons);
