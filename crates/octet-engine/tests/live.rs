@@ -8941,3 +8941,62 @@ async fn opencode_2s_default_effort_is_the_models_default_not_a_level() {
     assert_eq!(echo["efforts"], serde_json::json!(["high", "default"]));
     stop(&handle, task).await;
 }
+#[tokio::test]
+async fn an_opencode_2_probe_deletes_its_session_over_the_protocol() {
+    // The CLI's `session delete` reaches into opencode 2's background
+    // service; it is for a 2.x that cannot delete over the protocol.
+    for (cannot, deleted, kept) in [
+        (false, "acp-deleted-fixture-ses", "deleted-fixture-ses"),
+        (true, "deleted-fixture-ses", "acp-deleted-fixture-ses"),
+    ] {
+        let dir = opencode_version_workspace("octet-opencode-2-probe", "2.7.0");
+        if cannot {
+            std::fs::write(dir.path().join("no-session-delete"), "").unwrap();
+        }
+        let mut c = opencode();
+        c.cwd = dir.path().to_path_buf();
+        probe(c, PROBE_LIMIT).await.unwrap();
+        timeout(Duration::from_secs(5), async {
+            while !dir.path().join(deleted).exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no {deleted}"));
+        assert!(!dir.path().join(kept).exists(), "{kept}");
+    }
+}
+#[tokio::test]
+async fn an_opencode_2_probe_that_gives_up_deletes_its_session_over_the_protocol() {
+    use serde_json::json;
+    // It opens the session and lists no commands; the probe gives up first.
+    let frames = [
+        json!({"jsonrpc": "2.0", "id": 1, "result": {"agentInfo": {"version": "2.7.0"},
+            "agentCapabilities": {"sessionCapabilities": {"delete": {}}}}}),
+        json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "s1", "configOptions": []}}),
+    ];
+    let mut body = String::from(
+        "if [ \"$1\" = --version ]; then echo opencode v2.7.0; exit 0; fi\n\
+         if [ \"$1\" = session ]; then touch cli-delete; exit 0; fi\n",
+    );
+    for frame in &frames {
+        let _ = write!(body, "read line\necho '{frame}'\n");
+    }
+    body.push_str("read line\necho \"$line\" > last\necho '{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{}}'\nexec sleep 30\n");
+    let dir = octet_testkit::TempDir::new("octet-opencode-2-gives-up");
+    let vendor = octet_testkit::write_script(dir.path(), "vendor", &body);
+    // Its first start can take seconds while macOS scans it.
+    std::process::Command::new(&vendor)
+        .arg("--version")
+        .status()
+        .unwrap();
+    let config = Config::new(Engine::OPENCODE, vendor, dir.path());
+    probe(config, Duration::from_millis(1500))
+        .await
+        .unwrap_err();
+    let last = std::fs::read_to_string(dir.path().join("last")).unwrap();
+    let last: serde_json::Value = serde_json::from_str(&last).unwrap();
+    assert_eq!(last["method"], "session/delete");
+    assert_eq!(last["params"], json!({"sessionId": "s1"}));
+    assert!(!dir.path().join("cli-delete").exists());
+}

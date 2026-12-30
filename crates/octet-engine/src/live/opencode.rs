@@ -98,6 +98,8 @@ const MAX_TOOLS: usize = 256;
 /// How long a probe waits, after the session opens, for opencode to list its
 /// commands before it settles for the models alone.
 const PROBE_COMMANDS_WAIT: Duration = Duration::from_secs(2);
+/// How long a stopping probe waits for opencode's reply to `session/delete`.
+const SESSION_DELETE_WAIT: Duration = Duration::from_secs(2);
 /// How long `opencode session delete` may run before it is killed.
 const SESSION_DELETE_LIMIT: Duration = Duration::from_secs(10);
 
@@ -120,6 +122,8 @@ enum Outstanding {
     SetEffort(EffortRequest),
     /// `session/prompt`: its reply ends the turn.
     Prompt,
+    /// `session/delete`, sent as a probe stops.
+    DeleteSession,
 }
 
 /// An effort level set in the session.
@@ -190,6 +194,10 @@ pub(super) struct OpencodeProtocol {
     probe_wait: Option<Instant>,
     /// The probe's session has been deleted (or its deletion started).
     probe_deleted: bool,
+    /// opencode is a 2.x that can delete a session over the protocol. Its
+    /// CLI's `session delete` goes through its background service, which
+    /// Octet leaves alone.
+    deletes_sessions: bool,
     /// The handshake's effort step has run: a level asked for before the
     /// session is ready no longer reaches it.
     effort_stepped: bool,
@@ -343,9 +351,16 @@ impl Protocol for OpencodeProtocol {
     }
 
     /// A probe that ends before it has its catalog (an error, or the
-    /// caller giving up) still deletes the session it opened.
-    fn stopping(&mut self, core: &Core) {
-        if core.config.catalog_only {
+    /// caller giving up) still deletes the session it opened. One that
+    /// deletes over the protocol does so here in any case: the reply must
+    /// come before the process is stopped.
+    async fn stopping(&mut self, core: &mut Core) {
+        if !core.config.catalog_only {
+            return;
+        }
+        if self.deletes_sessions {
+            self.delete_over_protocol(core).await;
+        } else {
             self.delete_probe_session(core);
         }
     }
@@ -851,6 +866,7 @@ impl OpencodeProtocol {
             Outstanding::Switch(switch) => self.switched(core, v, switch),
             Outstanding::SetEffort(request) => self.effort_set(core, v, request).await,
             Outstanding::Prompt => self.prompt_ended(core, v),
+            Outstanding::DeleteSession => Ok(()),
         }
     }
 
@@ -881,6 +897,9 @@ impl OpencodeProtocol {
         {
             core.emit(Event::Notice(notice))?;
         }
+        let can_delete = "/result/agentCapabilities/sessionCapabilities/delete";
+        self.deletes_sessions = generation == Generation::Two
+            && v.pointer(can_delete).is_some_and(|can| !can.is_null());
         let config = &core.config;
         let mut params = json!({"cwd": config.cwd, "mcpServers": []});
         let (method, resumed) = match &config.resume {
@@ -1101,12 +1120,39 @@ impl OpencodeProtocol {
 
     /// The probe has what it came for: it says so, and its session, which
     /// only read the catalog, is deleted so the user's history keeps no
-    /// empty session.
+    /// empty session (as the probe stops, when that goes over the protocol).
     fn finish_probe(&mut self, core: &Core) -> Result<(), DriverError> {
-        self.delete_probe_session(core);
+        if !self.deletes_sessions {
+            self.delete_probe_session(core);
+        }
         core.emit(Event::Ready {
             session: String::new(),
         })
+    }
+
+    /// Asks opencode to delete the probe's session, once, when it has one,
+    /// and waits for its reply, for at most [`SESSION_DELETE_WAIT`].
+    async fn delete_over_protocol(&mut self, core: &mut Core) {
+        if self.probe_deleted || core.session.is_empty() {
+            return;
+        }
+        self.probe_deleted = true;
+        let params = json!({"sessionId": core.session});
+        let sent = self
+            .request(core, Outstanding::DeleteSession, "session/delete", params)
+            .await;
+        if sent.is_err() {
+            return;
+        }
+        let id = self.requests.last_id();
+        let _ = tokio::time::timeout(SESSION_DELETE_WAIT, async {
+            while let Ok(Some(frame)) = core.process.next_frame().await {
+                if frame["id"] == id && frame.get("method").is_none() {
+                    break;
+                }
+            }
+        })
+        .await;
     }
 
     /// Deletes the probe's session once, when it has one.
@@ -1133,6 +1179,7 @@ impl OpencodeProtocol {
             self.agent = Some(agent.to_owned());
         }
         self.effort.note(list, "effort", changed);
+        self.effort = name_the_default(std::mem::take(&mut self.effort));
     }
 
     /// The prompt's reply ends the turn, with its token count when it has one.
@@ -1179,7 +1226,6 @@ impl OpencodeProtocol {
                 .filter(|title| !title.is_empty())
                 .unwrap_or_else(|| "tool".to_owned());
             let target = target.unwrap_or_default();
-        self.effort = name_the_default(std::mem::take(&mut self.effort));
             if !id.is_empty() && self.tools.len() < MAX_TOOLS {
                 self.tools
                     .insert(id.clone(), (name.clone(), target.clone()));
@@ -1197,6 +1243,28 @@ impl OpencodeProtocol {
             core.emit(Event::Tool(call))?;
         }
         Ok(())
+    }
+}
+
+/// The value opencode 2.x lists among a model's effort levels for the
+/// model's own default.
+const DEFAULT_EFFORT: &str = "default";
+
+/// `levels` with opencode 2.x's [`DEFAULT_EFFORT`] taken as what it is: the
+/// value that goes back to the model's default, not a level on offer. A
+/// model that lists nothing else has no levels.
+fn name_the_default(levels: Efforts) -> Efforts {
+    match levels {
+        Efforts::Listed(mut option) if option.values.iter().any(|v| v == DEFAULT_EFFORT) => {
+            option.values.retain(|value| value != DEFAULT_EFFORT);
+            option.default = Some(DEFAULT_EFFORT.to_owned());
+            if option.values.is_empty() {
+                Efforts::Absent
+            } else {
+                Efforts::Listed(option)
+            }
+        }
+        other => other,
     }
 }
 
@@ -1246,28 +1314,6 @@ fn slash_command(prompt: &[Value]) -> Option<(String, String)> {
     if rest.starts_with(commands::js_space) {
         return None;
     }
-/// The value opencode 2.x lists among a model's effort levels for the
-/// model's own default.
-const DEFAULT_EFFORT: &str = "default";
-
-/// `levels` with opencode 2.x's [`DEFAULT_EFFORT`] taken as what it is: the
-/// value that goes back to the model's default, not a level on offer. A
-/// model that lists nothing else has no levels.
-fn name_the_default(levels: Efforts) -> Efforts {
-    match levels {
-        Efforts::Listed(mut option) if option.values.iter().any(|v| v == DEFAULT_EFFORT) => {
-            option.values.retain(|value| value != DEFAULT_EFFORT);
-            option.default = Some(DEFAULT_EFFORT.to_owned());
-            if option.values.is_empty() {
-                Efforts::Absent
-            } else {
-                Efforts::Listed(option)
-            }
-        }
-        other => other,
-    }
-}
-
     let mut words = rest
         .split(commands::js_space)
         .filter(|word| !word.is_empty());

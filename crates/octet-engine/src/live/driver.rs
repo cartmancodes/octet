@@ -120,7 +120,7 @@ pub(super) async fn run<P: Protocol>(
         Ok(()) => driver.run(&mut commands, &mut cancel, &mut stopping).await,
         Err(error) => Err(error),
     };
-    driver.protocol.stopping(&driver.core);
+    driver.protocol.stopping(&mut driver.core).await;
     driver
         .core
         .end_key_mode(matches!(result, Err(DriverError::Vendor(_))))
