@@ -192,6 +192,10 @@ pub(super) struct OpencodeProtocol {
     subagent_quiet: Option<Instant>,
     /// That silence has been reported this turn.
     subagent_noted: bool,
+    /// opencode 2.x was started without the policy that has it ignore the
+    /// approvals it saved (see [`ignore_saved_approvals`]), so its asking
+    /// agents may act unasked, and Octet does not switch to one.
+    saved_approvals_apply: bool,
 }
 
 /// Why opencode's command `name` (`None`: one it did not name) cannot run
@@ -338,6 +342,8 @@ impl Protocol for OpencodeProtocol {
         if let Some(notice) = user_objects(user.as_deref()).2 {
             core.emit(Event::Notice(notice))?;
         }
+        self.saved_approvals_apply =
+            version::of(&core.config) == Generation::Two && !asks(core.config.mode);
         let params = json!({"protocolVersion": 1, "clientCapabilities": {}});
         self.request(core, Outstanding::Initialize, "initialize", params)
             .await
@@ -398,6 +404,17 @@ impl Protocol for OpencodeProtocol {
     async fn set_mode(&mut self, core: &mut Core, target: Mode) -> Result<(), DriverError> {
         if self.switches.refuse_when_full(core, PROVIDER.title)? {
             return Ok(());
+        }
+        if self.saved_approvals_apply && asks(target) {
+            let mode = target.label();
+            core.emit(Event::Notice(format!(
+                "opencode did not switch to {mode}: this session started in {}, so opencode 2 would act \
+                 unasked on approvals it once saved. To continue it in {mode}, start Octet with \
+                 --engine opencode --mode {mode} --resume {}",
+                core.config.mode.label(),
+                core.session
+            )))?;
+            return core.emit(Event::ModeChanged(core.mode));
         }
         let switch = Switch {
             target,
@@ -1410,7 +1427,8 @@ pub(super) fn launch_env(config: &Config) -> Vec<(OsString, OsString)> {
 /// a top-level `permission`, which `build` uses.
 ///
 /// On 2.x, `octet-accept-edits` asks for an edit outside the workspace (see
-/// [`edits_in`]).
+/// [`edits_in`]), and a session started in a mode that asks is told to
+/// ignore the approvals opencode saved (see [`ignore_saved_approvals`]).
 fn launch_env_for(
     generation: Generation,
     config: &Config,
@@ -1429,6 +1447,9 @@ fn launch_env_for(
         agents.set((*name).to_owned(), raw(definition));
     }
     content.set("agent".to_owned(), agents.into_raw());
+    if generation == Generation::Two && asks(config.mode) {
+        ignore_saved_approvals(&mut content);
+    }
     let content = content.to_json();
     let mut env: Vec<(OsString, OsString)> = vec![
         ("OPENCODE_CONFIG_CONTENT".into(), content.into()),
@@ -1559,6 +1580,30 @@ fn edits_in(cwd: &Path) -> String {
     }
     rules.push('}');
     rules
+}
+
+/// Has opencode 2.x ignore, for this process, the approvals it saved when
+/// the user answered "always" in opencode itself. It would apply them to
+/// Octet's asking agents too, and one is broad: `touch *` for a `touch`, `*`
+/// for an edit. No agent can turn them off, so the policy is the process's,
+/// added after the user's own, since the last that matches decides.
+fn ignore_saved_approvals(content: &mut Ordered) {
+    let object = |value: Option<&RawValue>| value.and_then(|value| Ordered::parse(value.get()));
+    let mut experimental =
+        object(content.get("experimental")).unwrap_or_else(|| Ordered(Vec::new()));
+    let mut policies: Vec<Box<RawValue>> = experimental
+        .get("policies")
+        .and_then(|policies| serde_json::from_str(policies.get()).ok())
+        .unwrap_or_default();
+    policies.push(raw(
+        r#"{"action":"experimental.permission.save","resource":"*","effect":"deny"}"#.to_owned(),
+    ));
+    let policies: Vec<&str> = policies.iter().map(|policy| policy.get()).collect();
+    experimental.set(
+        "policies".to_owned(),
+        raw(format!("[{}]", policies.join(","))),
+    );
+    content.set("experimental".to_owned(), experimental.into_raw());
 }
 
 /// opencode 2.x's tools that go on to act without asking Octet again once
@@ -2111,6 +2156,52 @@ mod tests {
                 text.contains(r#""edit":{"*":"allow","/*":"ask"}"#),
                 "{text}"
             );
+        }
+    }
+
+    /// The `experimental` part of the content opencode is started with, for
+    /// `generation`, in `mode`, given the user's `user`.
+    fn experimental(generation: Generation, mode: Mode, user: Option<&str>) -> Value {
+        let mut config = config();
+        config.mode = mode;
+        let (env, _) = launch_env_for(generation, &config, user);
+        let content: Value =
+            serde_json::from_str(&var(&env, "OPENCODE_CONFIG_CONTENT").unwrap()).unwrap();
+        content["experimental"].clone()
+    }
+
+    #[test]
+    fn a_mode_that_asks_ignores_the_approvals_opencode_2_saved() {
+        // An approval once given for "always" in opencode itself would let
+        // its asking agents act unasked.
+        let ours =
+            json!({"action": "experimental.permission.save", "resource": "*", "effect": "deny"});
+        let users = json!({"action": "provider.use", "resource": "x", "effect": "deny"});
+        let user = json!({"experimental": {"other": 1, "policies": [users]}}).to_string();
+        for mode in [Mode::Ask, Mode::AcceptEdits] {
+            assert_eq!(
+                experimental(Generation::Two, mode, None),
+                json!({"policies": [ours]})
+            );
+            // The last policy that matches decides.
+            assert_eq!(
+                experimental(Generation::Two, mode, Some(&user)),
+                json!({"other": 1, "policies": [users, ours]})
+            );
+            for odd in [
+                r#"{"experimental":5}"#,
+                r#"{"experimental":{"policies":"x"}}"#,
+            ] {
+                assert_eq!(
+                    experimental(Generation::Two, mode, Some(odd)),
+                    json!({"policies": [ours]}),
+                    "{odd}"
+                );
+            }
+            assert_eq!(experimental(Generation::One, mode, None), Value::Null);
+        }
+        for mode in [Mode::Auto, Mode::FullAccess] {
+            assert_eq!(experimental(Generation::Two, mode, None), Value::Null);
         }
     }
 

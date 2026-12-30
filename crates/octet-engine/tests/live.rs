@@ -8685,6 +8685,51 @@ async fn octet_refuses_what_would_go_on_without_asking_again() {
     }
 }
 #[tokio::test]
+async fn an_opencode_session_started_in_auto_does_not_switch_to_a_mode_that_asks_on_2() {
+    // Only a session started in a mode that asks was told to ignore the
+    // approvals opencode saved.
+    for target in [Mode::Ask, Mode::AcceptEdits] {
+        let dir = opencode_version_workspace("octet-opencode-2-switch", "2.7.0");
+        let (handle, mut events, task) =
+            opencode_session_in(&dir, Mode::Auto, Limits::default()).await;
+        wait_for(&mut events, |e| matches!(e, Event::ModeChanged(_))).await;
+        handle.send(Command::SetMode(target)).unwrap();
+        let notice = wait_for(&mut events, |e| {
+            matches!(e, Event::Notice(_) | Event::ModeChanged(_))
+        })
+        .await;
+        let Event::Notice(notice) = notice else {
+            panic!("{notice:?}");
+        };
+        assert!(
+            notice.contains(&format!("--mode {}", target.label())),
+            "{notice}"
+        );
+        assert!(notice.contains("--resume fixture-ses"), "{notice}");
+        assert!(matches!(
+            next(&mut events).await,
+            Event::ModeChanged(Mode::Auto)
+        ));
+        let (_, outcome, text) = turn_end(
+            &handle,
+            &mut events,
+            Command::Prompt(scenario::PARAMS.into()),
+        )
+        .await;
+        assert_eq!(outcome, Outcome::Completed);
+        let echo: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(echo["modes"], serde_json::json!(["build"]));
+        stop(&handle, task).await;
+    }
+    // One started in a mode that asks switches both ways.
+    let dir = opencode_version_workspace("octet-opencode-2-switch", "2.7.0");
+    let (handle, mut events, task) = opencode_session_in(&dir, Mode::Ask, Limits::default()).await;
+    wait_for(&mut events, |e| matches!(e, Event::ModeChanged(_))).await;
+    switch_to(&handle, &mut events, Mode::Auto).await;
+    switch_to(&handle, &mut events, Mode::Ask).await;
+    stop(&handle, task).await;
+}
+#[tokio::test]
 async fn a_rejected_approval_is_a_denial_on_every_opencode() {
     // 1.18.25 ends such a prompt `end_turn`, 2.7.0 `cancelled`.
     for version in ["1.18.25", "2.7.0"] {

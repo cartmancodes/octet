@@ -525,6 +525,14 @@ and `full-access` keep all of these. Without asking, both agents may still read
 files, load a skill, list models, MCP resources, worktrees and automations, and
 have a text classified by a model.
 
+opencode 2.x keeps the approvals you answer "always" in opencode itself, per
+project, and applies them to every agent: `touch *` after one `touch`, any
+file after one edit. A session Octet starts in `ask` or `accept-edits` ignores
+them, for as long as it runs (so also after a switch to `auto`, where opencode
+then asks for whatever your own settings ask for). One started in `auto` keeps
+them, so on 2.x it cannot switch to `ask` or `accept-edits`: Octet says so and
+names the options that resume it in that mode.
+
 opencode's slash commands and skills run in ways those agents cannot see,
 so in `ask` and `accept-edits` Octet checks each one before it sends it,
 against the definition opencode would run. opencode 1.18.25 loads its
