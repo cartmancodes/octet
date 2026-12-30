@@ -499,7 +499,8 @@ Claude Code and Codex CLIs.
     denial, as on 1.x.
   - A subagent is not available there. When the model tries one and opencode
     refuses it, the turn goes on; Octet cancels the turn only if the call
-    produces output, completes, or is still open after 2 seconds.
+    produces output, completes, or has not been refused 2 seconds after it
+    was made.
 - On opencode 2.x Octet sends no opencode command or skill, `/compact`
   included, and says so once at connect: 2.x runs a command's turn after it
   has answered, which Octet cannot yet follow. `--no-plugins` and
