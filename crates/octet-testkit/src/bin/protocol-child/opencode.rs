@@ -434,6 +434,25 @@ fn end_turn(id: &Value) {
     ));
 }
 
+/// The kind opencode 2.7.0 gives a call of `tool`.
+fn kind_of(tool: &str) -> &'static str {
+    if tool == "subagent" { "think" } else { "other" }
+}
+
+/// The two frames with which opencode 2.7.0 announces a call of `tool` in
+/// session `sid`, whether it then runs or not: the call, then its input.
+fn starts_unasked(sid: &str, tool: &str) {
+    let kind = kind_of(tool);
+    emit(&acp_update(
+        sid,
+        &json!({"sessionUpdate":"tool_call","toolCallId":"call_1","name":tool,"title":tool,"kind":kind,"status":"pending","locations":[],"rawInput":{}}),
+    ));
+    emit(&acp_update(
+        sid,
+        &json!({"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"in_progress","kind":kind,"title":tool,"locations":[],"rawInput":{"description":"t"}}),
+    ));
+}
+
 /// The end of a turn that was cancelled, or, on opencode 2.7.0, one in which
 /// an approval was rejected.
 fn end_cancelled(id: &Value) {
@@ -657,12 +676,29 @@ impl OpencodeFixture {
     fn two_turn(&mut self, id: &Value, text: &str) -> bool {
         if let Some(tool) = text.strip_prefix(scenario::OPENCODE_TOOL_ASKS) {
             self.tool_asks(id, tool);
+        } else if let Some(tool) = text.strip_prefix(scenario::OPENCODE_UNAVAILABLE) {
+            self.unavailable(id, tool);
         } else if text == scenario::OPENCODE_ENDS_CANCELLED {
             end_cancelled(id);
         } else {
             return false;
         }
         true
+    }
+
+    /// `OPENCODE_UNAVAILABLE`, for the prompt `id`.
+    fn unavailable(&self, id: &Value, tool: &str) {
+        let sid = &self.session;
+        starts_unasked(sid, tool);
+        let why = format!(
+            "No tool named \"{tool}\" is currently available. Please use a tool from the available tool list."
+        );
+        emit(&acp_update(
+            sid,
+            &json!({"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"failed","kind":kind_of(tool),"title":tool,"locations":[],"rawInput":{"description":"t"},"content":[{"type":"content","content":{"type":"text","text":why}}],"rawOutput":{"metadata":{},"error":why}}),
+        ));
+        emit(&acp_text(sid, scenario::OPENCODE_REPLY));
+        end_turn(id);
     }
 
     /// `OPENCODE_TOOL_ASKS`, for the prompt `id`: `tool`'s call and its

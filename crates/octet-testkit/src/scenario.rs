@@ -247,6 +247,10 @@ pub const OPENCODE_READ_ENV: &str = "opencode-read-env";
 /// echoed and ends the turn, except that a rejection ends it `cancelled`,
 /// with no text.
 pub const OPENCODE_TOOL_ASKS: &str = "opencode-tool-asks ";
+/// opencode 2.x: followed by a tool's name, the model calls that tool
+/// although opencode does not offer it: the three frames opencode 2.7.0 sends,
+/// the last a failure saying so; then the turn ends with a reply.
+pub const OPENCODE_UNAVAILABLE: &str = "opencode-unavailable ";
 /// opencode: end the turn `cancelled` although nobody cancelled it.
 pub const OPENCODE_ENDS_CANCELLED: &str = "opencode-ends-cancelled";
 /// opencode: run `ls` in `sub`, asking first as opencode 1.18.25 does: the

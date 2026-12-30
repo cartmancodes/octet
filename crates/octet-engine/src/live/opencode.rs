@@ -4,7 +4,7 @@
 //! model catalog, turns, skills and the probe.
 use super::{
     BoxFuture, Channels, Command, Config, DriverError, Event, ImageAttachment, Limits, Mode,
-    Outcome, Provider, ToolCall, acp,
+    Outcome, Provider, ToolCall, ToolPhase, acp,
     activity::one_line,
     deadline_after, no_prepare,
     protocol::{Core, Phase, Protocol},
@@ -1320,11 +1320,23 @@ impl OpencodeProtocol {
             phase: acp::tool_phase(&update["status"]),
             detail: acp::content_text(&update["content"]),
         };
+        if refused_as_unavailable(&call) {
+            // Nothing ran.
+            core.note_declined_call(&call.id);
+        }
         if self.shown.changed(&call) {
             core.emit(Event::Tool(call))?;
         }
         Ok(())
     }
+}
+
+/// Whether opencode refused `call` because it does not offer the tool: 2.7.0
+/// announces a call the model makes all the same, and then fails it with this
+/// text. That is how the asking agents' denials of whole tools show.
+fn refused_as_unavailable(call: &ToolCall) -> bool {
+    let refusal = format!("No tool named \"{}\" is currently available", call.name);
+    call.phase == ToolPhase::Failed && call.detail.starts_with(&refusal)
 }
 
 /// The value opencode 2.x lists among a model's effort levels for the

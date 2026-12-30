@@ -8925,6 +8925,17 @@ async fn a_rejected_approval_is_a_denial_on_every_opencode() {
     }
 }
 #[tokio::test]
+async fn a_call_opencode_refuses_as_unavailable_does_not_count_as_run() {
+    for tool in ["execute", "opencode_session_create"] {
+        let dir = opencode_version_workspace("octet-opencode-unavailable", "2.7.0");
+        let mut c = opencode();
+        c.cwd = dir.path().to_path_buf();
+        let prompt = format!("{}{tool}", scenario::OPENCODE_UNAVAILABLE);
+        let ended = calls_answered(c, &prompt, true).await;
+        assert_eq!(ended, (vec![ToolPhase::Failed], 0), "{tool}");
+    }
+}
+#[tokio::test]
 async fn a_cancelled_opencode_turn_without_a_rejection_is_interrupted() {
     let (_, _, outcome, _) =
         opencode_asked("2.7.0", Mode::Ask, scenario::OPENCODE_ENDS_CANCELLED, false).await;
