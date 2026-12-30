@@ -472,6 +472,7 @@ impl<P: Protocol> Driver<P> {
             let Some(pending) = core.pending.remove(&id) else {
                 continue;
             };
+            core.rejected = true;
             core.send(core.deny(&pending.wire, "No answer in time; denied"))
                 .await?;
             core.emit(Event::ApprovalClosed(id))?;

@@ -8911,6 +8911,17 @@ async fn a_rejected_approval_is_a_denial_on_every_opencode() {
             assert!(shown > 0, "{version} {prompt}");
             assert_eq!(outcome, Outcome::Completed, "{version} {prompt}");
         }
+        // One nobody answers in time is denied too.
+        let dir = opencode_version_workspace("octet-opencode-expired", version);
+        let mut c = opencode();
+        c.cwd = dir.path().to_path_buf();
+        c.approval_timeout = Duration::from_millis(100);
+        let (handle, mut events, task) = spawn(c);
+        wait_for(&mut events, |e| matches!(e, Event::ModeChanged(_))).await;
+        let prompt = Command::Prompt(scenario::APPROVAL.into());
+        let (_, outcome, _) = turn_end(&handle, &mut events, prompt).await;
+        assert_eq!(outcome, Outcome::Completed, "{version}, timed out");
+        stop(&handle, task).await;
     }
 }
 #[tokio::test]
