@@ -1733,8 +1733,8 @@ const GOES_ON_UNASKED: &[&str] = &[
 /// builds a subagent's permissions from the parent session's deny rules, not
 /// from the agent's `"*":"ask"`, so a subagent would act without asking.
 /// They deny opencode 2.x's tools whose one approval sets more running than
-/// Octet is asked about ([`GOES_ON_UNASKED`]), and those that act and never
-/// ask (`automation_pause` and `automation_delete`, `machine_copy` and
+/// Octet is asked about ([`GOES_ON_UNASKED`]), the one that stops another
+/// session, and those that act and never ask (`automation_pause` and `automation_delete`, `machine_copy` and
 /// `machine_move` between machines, `console_watch_watch`, which wakes the
 /// session later). With `execute` (a script that calls the other tools)
 /// denied, 2.7.0 offers those tools by themselves, each asking under its own
@@ -1750,7 +1750,7 @@ const OCTET_AGENTS: &[(&str, &str)] = &[
         "todowrite":"allow","skill":"allow","task":"deny",
         "question":"deny","plan_enter":"deny","plan_exit":"deny",
         "execute":"deny","opencode_session_create":"deny","opencode_session_prompt":"deny",
-        "opencode_session_move":"deny","opencode_api":"deny","machine_forward":"deny",
+        "opencode_session_move":"deny","opencode_session_interrupt":"deny","opencode_api":"deny","machine_forward":"deny",
         "machine_copy":"deny","machine_move":"deny","automation_create":"deny",
         "automation_update":"deny","automation_resume":"deny","automation_pause":"deny",
         "automation_delete":"deny","console_watch_watch":"deny"}}"#,
@@ -1764,7 +1764,7 @@ const OCTET_AGENTS: &[(&str, &str)] = &[
         "todowrite":"allow","skill":"allow","task":"deny",
         "question":"deny","plan_enter":"deny","plan_exit":"deny",
         "execute":"deny","opencode_session_create":"deny","opencode_session_prompt":"deny",
-        "opencode_session_move":"deny","opencode_api":"deny","machine_forward":"deny",
+        "opencode_session_move":"deny","opencode_session_interrupt":"deny","opencode_api":"deny","machine_forward":"deny",
         "machine_copy":"deny","machine_move":"deny","automation_create":"deny",
         "automation_update":"deny","automation_resume":"deny","automation_pause":"deny",
         "automation_delete":"deny","console_watch_watch":"deny"}}"#,
@@ -2209,6 +2209,7 @@ mod tests {
                     "opencode_session_create",
                     "opencode_session_prompt",
                     "opencode_session_move",
+                    "opencode_session_interrupt",
                     "opencode_api",
                     "machine_forward",
                     "automation_create",

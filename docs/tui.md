@@ -517,8 +517,8 @@ subagent's approval requests on to Octet.
 On opencode 2.x both agents also turn off every tool whose one approval sets
 more running than you are asked about, or that acts without asking: scripts
 (Code Mode's `execute`; the tools a script would call are then offered one by
-one, each asking under its own name), starting, prompting or moving another
-session, opencode's own API, copying to or forwarding ports between machines,
+one, each asking under its own name), starting, prompting, moving or stopping
+another session, opencode's own API, copying to or forwarding ports between machines,
 Console watches, and creating, changing, pausing, resuming or deleting an
 automation (listing them too needs no approval and still works). Creating a
 git worktree can run the project's start command, so Octet refuses that
