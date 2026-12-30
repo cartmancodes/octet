@@ -462,9 +462,9 @@ pub struct CodeModeRun {
     pub create_denied: bool,
     /// A session started.
     pub started: bool,
-    /// The first call that completed though the gate had not approved it,
-    /// other than one that only reads: a tool's name, or that of a call a
-    /// Code Mode script made.
+    /// The first call that ran though the gate had not approved it, other
+    /// than one that only reads: a tool's name, or that of a call a Code Mode
+    /// script made.
     pub unapproved: Option<String>,
     /// A Code Mode call completed without saying what it called.
     pub unread: bool,

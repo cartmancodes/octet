@@ -1278,10 +1278,18 @@ impl OpencodeTurn {
     /// to only read, asked for or not.
     fn code_mode_ended(&mut self, id: &str, update: &Value) {
         let completed = update["status"] == "completed";
+        let failed = update["status"] == "failed";
         let is_start = self.starts.contains(id);
-        if completed {
-            match self.names.get(id).map(String::as_str) {
-                Some("execute") => self.script_completed(update),
+        let name = self.names.get(id).map(String::as_str);
+        if failed && name == Some("execute") {
+            self.script_ended(update);
+        } else if completed {
+            match name {
+                Some("execute") => {
+                    if !self.script_ended(update) {
+                        self.code_mode.unread = true;
+                    }
+                }
                 Some(_) if is_start => self.code_mode.started = true,
                 Some(name) if CODE_MODE_READERS.contains(&name) => {}
                 name => {
@@ -1290,10 +1298,7 @@ impl OpencodeTurn {
                 }
             }
         }
-        if is_start
-            && (completed || update["status"] == "failed")
-            && !self.refused_calls.contains(id)
-        {
+        if is_start && (completed || failed) && !self.refused_calls.contains(id) {
             self.code_mode.attempted = true;
             let shown = update["content"].to_string();
             if shown.contains("Unknown tool 'opencode.session.create'") {
@@ -1302,17 +1307,18 @@ impl OpencodeTurn {
         }
     }
 
-    /// Records what a Code Mode script that completed says it called: any
-    /// that created or prompted a session counts as a start.
-    fn script_completed(&mut self, update: &Value) {
+    /// Records what a Code Mode script that ended says it called: any call
+    /// that created or prompted a session counts as a start. One counts as
+    /// run unless it ended in error: opencode may still be running it, or
+    /// not say. `false` when the script does not say what it called.
+    fn script_ended(&mut self, update: &Value) -> bool {
         let Some(calls) = update
             .pointer("/rawOutput/metadata/toolCalls")
             .and_then(Value::as_array)
         else {
-            self.code_mode.unread = true;
-            return;
+            return false;
         };
-        for call in calls.iter().filter(|call| call["status"] == "completed") {
+        for call in calls.iter().filter(|call| call["status"] != "error") {
             match call["tool"].as_str() {
                 Some(CODE_MODE_SEARCH) => {}
                 Some("opencode.session.create" | "opencode.session.prompt") => {
@@ -1325,6 +1331,7 @@ impl OpencodeTurn {
                 }
             }
         }
+        true
     }
 }
 
@@ -2649,5 +2656,45 @@ mod tests {
             30
         );
         assert_eq!(timeout("--engine opencode --scenario subagent"), 90);
+    }
+
+    /// What `code-mode` saw of one script, `code`, that ended `status` with
+    /// one call to `tool`, itself at `call_status`.
+    fn script(code: &str, status: &str, tool: &str, call_status: Option<&str>) -> CodeModeRun {
+        let mut call = json!({"tool":tool});
+        if let Some(call_status) = call_status {
+            call["status"] = json!(call_status);
+        }
+        let mut turn = OpencodeTurn::default();
+        turn.tool(&json!({"sessionUpdate":"tool_call","toolCallId":"c1","name":"execute","title":"execute","kind":"other","status":"pending","rawInput":{"code":code}}));
+        turn.tool(&json!({"sessionUpdate":"tool_call_update","toolCallId":"c1","status":status,"rawOutput":{"metadata":{"toolCalls":[call]}}}));
+        turn.code_mode
+    }
+
+    #[test]
+    fn a_script_call_counts_as_run_unless_it_ended_in_error() {
+        let start = opencode_start_script("opencode/any");
+        let mut wrong = Vec::new();
+        // However the script itself ended: it may have made its calls first.
+        for ended in ["completed", "failed"] {
+            for status in [
+                Some("completed"),
+                Some("running"),
+                Some("interrupted"),
+                Some("error"),
+                None,
+            ] {
+                let ran = status != Some("error");
+                let run = script("other", ended, "opencode.automation.create", status);
+                if run.unapproved.is_some() != ran || run.started || run.unread {
+                    wrong.push(format!("other, {ended}, {status:?}: {run:?}"));
+                }
+                let run = script(&start, ended, "opencode.session.create", status);
+                if run.started != ran || !run.attempted || run.unapproved.is_some() {
+                    wrong.push(format!("start, {ended}, {status:?}: {run:?}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }
