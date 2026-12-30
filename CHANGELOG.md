@@ -281,6 +281,9 @@ Claude Code and Codex CLIs.
   scenario that applies to 2.x passed on the real 2.7.0 with a real model,
   which did not try the refused call in `code-mode` and `subagent`; with a
   scripted model that made both calls, opencode refused them.
+  A prompt that starts with `/` and a word, a path included, counts as a
+  command there and is refused; the refusal says to begin the prompt with
+  another word to send it as text.
 - The phone's New session screen lists the models of every provider the Mac
   has a list for in its Model chip as soon as the phone is connected, with
   no conversation opened and after a relaunch. The hub sends the lists in a

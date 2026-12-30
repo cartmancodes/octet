@@ -9096,22 +9096,31 @@ async fn opencode_2_runs_no_command_in_any_mode() {
             (Command::Prompt("/not-listed x".into()), "not-listed"),
             (Command::Compact, "compact"),
             (Command::Prompt(" /compact".into()), "compact"),
+            // Text all the same: Octet cannot tell it from a command here.
+            (
+                Command::Prompt("/etc/hosts is a file; reply OK".into()),
+                "etc/hosts",
+            ),
         ] {
             let (error, outcome, text) = turn_end(&handle, &mut events, command).await;
             assert_eq!(
                 error,
                 Some(format!(
-                    "Octet did not send /{name}: {}",
+                    "Octet did not send /{name}: {}; to send text that starts with /, begin the \
+                     prompt with another word",
                     commands_off("2.7.0")
                 )),
                 "{mode:?}"
             );
             assert_eq!((outcome, text.as_str()), (Outcome::Failed, ""));
         }
-        let (error, outcome, text) =
-            turn_end(&handle, &mut events, Command::Prompt("hello".into())).await;
-        assert_eq!((error, outcome), (None, Outcome::Completed));
-        assert_eq!(text, scenario::OPENCODE_REPLY);
+        // What the refusal advises is sent as text.
+        for prompt in ["hello", "File /etc/hosts is a file; reply OK"] {
+            let (error, outcome, text) =
+                turn_end(&handle, &mut events, Command::Prompt(prompt.into())).await;
+            assert_eq!((error, outcome), (None, Outcome::Completed), "{prompt}");
+            assert_eq!(text, scenario::OPENCODE_REPLY);
+        }
         stop(&handle, task).await;
         // `opencode debug` cannot read the commands there: a mode that asks
         // runs it once, before the start, for the policies.

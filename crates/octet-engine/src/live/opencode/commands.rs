@@ -790,7 +790,11 @@ impl Commands {
         mode: Mode,
     ) -> Verdict {
         if let Some(unfollowed) = &self.unfollowed {
-            return Verdict::Refuse(format!("Octet did not send /{}: {unfollowed}", short(name)));
+            return Verdict::Refuse(format!(
+                "Octet did not send /{}: {unfollowed}; to send text that starts with /, begin the \
+                 prompt with another word",
+                short(name)
+            ));
         }
         if !matches!(mode, Mode::Ask | Mode::AcceptEdits) {
             return Verdict::Send;

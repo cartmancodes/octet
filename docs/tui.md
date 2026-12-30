@@ -616,10 +616,13 @@ On opencode 2.x Octet sends no command or skill in any mode, `/compact`
 included (2.x lists it as a command): 2.x answers a command at once and runs its
 turn afterwards, and nothing in the protocol marks where that turn ends, so
 Octet could neither show it, cancel it nor hold the next prompt for it. It says
-so once at connect, on a verified 2.x (2.7.0) too ("Octet cannot yet follow a command's turn on opencode 2") and
-again, in place of the turn, for each one you send; plain prompts work. A prompt
-that starts with `/` and a word counts as a command. The checks described here
-are 1.x's: Octet does not read a 2.x's commands and skills. The one `opencode
+so once at connect, on a verified 2.x (2.7.0) too ("Octet cannot yet follow a
+command's turn on opencode 2"), and again, in place of the turn, for each one
+you send; plain prompts work. A prompt
+that starts with `/` and a word counts as a command, a path such as `/etc/hosts`
+included, and a space before it changes nothing. The refusal says how to send
+such text: begin the prompt with another word. The checks described here are
+1.x's: Octet does not read a 2.x's commands and skills. The one `opencode
 debug` it runs there is `opencode debug config --standalone`, for the policies,
 before a session starts in `ask` or `accept-edits`.
 
