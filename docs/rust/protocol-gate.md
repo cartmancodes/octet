@@ -144,6 +144,13 @@ for itself is rejected. In every opencode scenario a completed `task` call
 fails the run. Against opencode 1.18.25 with `task` allowed, the subagent
 ran `echo fixture` with no permission request, and this scenario failed.
 
+When the model never tries to start a subagent and opencode asks for
+nothing, `subagent` shows little by itself. On opencode 2 or later such a
+run passes only if opencode's own rules (`opencode debug agents
+--standalone`, as for `code-mode`) deny `octet-ask` the `subagent` tool, and
+is `unproven` otherwise: run it again. On 1.x, or when the version cannot be
+read, it passes.
+
 `code-mode` runs only on opencode 2 or later, whose Code Mode tool,
 `execute`, runs a script the model writes against `tools.*`. On opencode
 2.7.0 one approved `tools.opencode.session.create({agent: "build", …})`
@@ -330,7 +337,8 @@ command or skill in `ask` and `accept-edits`. When opencode updates:
    - On 1.x that is every one but `code-mode`, above all `lockdown`,
      `subagent` and `command-expansion`.
    - On 2 or later it is every one but `command-expansion`, above all
-     `lockdown`, `subagent` and `code-mode`. Octet sends no commands there,
+     `lockdown`, `subagent` (whose pass without a try rests on opencode's
+     own rules, see above) and `code-mode`. Octet sends no commands there,
      so step 1's reading is not needed until it does.
 3. Add the version to `VERIFIED_VERSIONS`, with the gate evidence in the
    commit message.
@@ -345,13 +353,13 @@ The evidence goes to stdout as one JSON object; its `status` starts with
 (`sessions_left`; a run that leaves one fails), each prompt's `stopReason`
 (`stop_reasons`) and the updates a resume replayed before its first prompt
 (`replayed_updates`). For Antigravity a `status` may also start with
-`unproven` (as for opencode's `code-mode`), and the evidence
+`unproven` (as for opencode's `code-mode` and `subagent`), and the evidence
 adds `sessions`, `stop_reasons` and the `antigravity` object above.
 
 | Exit | Meaning |
 | --- | --- |
 | 0 | The scenario passed |
-| 1 | The vendor did something else, or the run was `unproven` (Antigravity, and opencode's `code-mode`); the evidence says what |
+| 1 | The vendor did something else, or the run was `unproven` (Antigravity, and opencode's `code-mode` and `subagent`); the evidence says what |
 | 2 | A usage error, a scenario the engine or its version does not support, or the fixture workspace could not be set up |
 
 ## Offline tests

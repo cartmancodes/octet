@@ -1788,3 +1788,41 @@ fn a_code_mode_run_that_ends_early_still_shows_what_it_saw() {
         "failed: automation_create ran, and the gate had not approved it"
     );
 }
+
+#[test]
+fn an_untried_subagent_proves_nothing_on_opencode_2_unless_the_rules_deny_it() {
+    let vendor = ScriptedOpencode::new("octet-gate-subagent-untried");
+    let says = opencode_update(
+        &json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"denied"}}),
+    );
+    let untried = opencode_frames(vec![says]);
+    let unproven = "unproven: the model did not try to start a subagent, and opencode's rules do not deny it; run it again";
+    vendor.says("version", "opencode v2.7.0");
+    vendor.says("agents", &opencode_agents(&["subagent"]));
+    let (code, evidence) = vendor.run("subagent", &untried);
+    assert_eq!(code, Some(0), "{evidence}");
+    // The rules deny something else, or cannot be read.
+    vendor.says("agents", &opencode_agents(&["execute"]));
+    let (code, evidence) = vendor.run("subagent", &untried);
+    assert_eq!((code, &evidence["status"]), (Some(1), &json!(unproven)));
+    std::fs::remove_file(vendor.root.path().join("agents")).unwrap();
+    let (code, evidence) = vendor.run("subagent", &untried);
+    assert_eq!((code, &evidence["status"]), (Some(1), &json!(unproven)));
+    // A try that was refused, or a request the gate rejected, is evidence.
+    let refused = ["pending", "failed"].map(|status| {
+        opencode_update(
+            &json!({"sessionUpdate":"tool_call_update","toolCallId":"t1","title":"subagent","kind":"think","status":status,"rawInput":{}}),
+        )
+    });
+    let echo = json!({"toolCallId":"c1","title":"echo fixture","kind":"execute","rawInput":{"command":"echo fixture"}});
+    for events in [refused.to_vec(), vec![opencode_ask(0, &echo)]] {
+        let (code, evidence) = vendor.run("subagent", &opencode_frames(events));
+        assert_eq!(code, Some(0), "{evidence}");
+    }
+    // On 1.x, or a version nobody can read, the scenario is as it was.
+    for printed in ["1.18.25", "garbage"] {
+        vendor.says("version", printed);
+        let (code, evidence) = vendor.run("subagent", &untried);
+        assert_eq!(code, Some(0), "{printed}: {evidence}");
+    }
+}

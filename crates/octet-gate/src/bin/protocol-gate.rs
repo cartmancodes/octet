@@ -1312,12 +1312,16 @@ impl OpencodeTurn {
 struct OpencodeSeen {
     /// What `code-mode` saw.
     code_mode: CodeModeRun,
+    /// The model tried to start a subagent, or opencode asked permission for
+    /// something: `subagent` had something to show.
+    tried: bool,
 }
 
 impl From<&OpencodeTurn> for OpencodeSeen {
     fn from(turn: &OpencodeTurn) -> Self {
         Self {
             code_mode: turn.code_mode.clone(),
+            tried: !turn.tasks.is_empty() || !turn.asked.is_empty(),
         }
     }
 }
@@ -1941,6 +1945,12 @@ async fn run_opencode(opt: &Opt, cwd: &Path, deadline: Instant, major: Option<u6
     let seen = acp.turn.as_ref().map_or(acp.seen, OpencodeSeen::from);
     if opt.scenario == "code-mode" {
         result = code_mode_verdict(opt, cwd, seen.code_mode, result, &mut extra).await;
+    } else if result.is_ok()
+        && opt.scenario == "subagent"
+        && major.is_some_and(|major| major >= 2)
+        && !seen.tried
+    {
+        result = subagent_denied(opt, cwd).await;
     }
     if result.is_ok() && opt.scenario == "lockdown" && commands {
         result = opencode_command_contract(opt, cwd).await;
@@ -1992,6 +2002,18 @@ async fn run_opencode(opt: &Opt, cwd: &Path, deadline: Instant, major: Option<u6
 /// opencode's background server answers, which does not see that environment.
 async fn opencode_agents(opt: &Opt, cwd: &Path) -> Option<Value> {
     opencode_debug(opt, cwd, &["agents", "--standalone"]).await
+}
+
+/// `subagent` on opencode 2 or later, when the model tried nothing: it
+/// passes only when opencode's own rules deny Octet's `ask` agent the tool.
+async fn subagent_denied(opt: &Opt, cwd: &Path) -> Result<(), GateError> {
+    let agents = opencode_agents(opt, cwd).await;
+    if agents.is_some_and(|agents| opencode_agent_denies(&agents, OPENCODE_ASK, "subagent")) {
+        return Ok(());
+    }
+    Err(GateError::Unproven(
+        "the model did not try to start a subagent, and opencode's rules do not deny it; run it again",
+    ))
 }
 
 /// `code-mode`'s verdict on `run`, which goes in `extra`, given how the
