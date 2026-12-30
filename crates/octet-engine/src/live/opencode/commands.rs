@@ -37,7 +37,7 @@ use tokio::{sync::oneshot, task::JoinHandle};
 /// (`docs/rust/protocol-gate.md`), which must all pass; then add it here.
 ///
 /// On a 2.x Octet sends no command in any mode and reads no definition
-/// ([`Commands::reported`]), so nothing here is emulated for it and its
+/// (`Commands::reported`), so nothing here is emulated for it and its
 /// `command-expansion` and `subagent` runs show nothing. What a 2.x must pass
 /// instead is every scenario on its asking agents: approvals, denials and
 /// `lockdown`, with the tools they deny gone from what the model is offered,
