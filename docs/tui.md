@@ -667,12 +667,13 @@ comes to Octet as an approval whose action starts "Subagent:" ("Subagent: Run
 a shell command"), as on 1.5.21 and 1.6.6, or waits unseen and does not run,
 as on 1.5.5. Octet says so once per turn when Antigravity starts a subagent.
 On 1.5.21 (2026-12-19) and 1.6.6 (2026-12-31) this was checked for a
-subagent's command in `ask` and `accept-edits` and for its edit in `ask`; in `accept-edits` its edit ran without asking, as
-the mode allows, and Antigravity reported no tool call for it, so Octet shows
-none. Octet answers a subagent's request only while the turn runs. One that
-arrives after the turn has ended is rejected, with a notice that Antigravity
-asked for a permission outside the running turn; in every run checked, the
-turn waited for its subagent.
+subagent's command in `ask` and `accept-edits` and for its edit in `ask`; in
+`accept-edits` its edit ran without asking, as the mode allows, and
+Antigravity reported no tool call for it, so Octet shows none. Octet answers a
+subagent's request only while the turn runs. One that arrives after the turn
+has ended is rejected, with a notice that Antigravity asked for a permission
+outside the running turn; in every run checked, the turn waited for its
+subagent.
 
 Octet checks that Antigravity asks, and the check comes after the fact: once
 a call has run without asking, Octet cancels the turn. This applies to a
@@ -684,8 +685,8 @@ ran cannot be undone. A call is judged by the loosest mode in force while it
 ran, and a turn with more tool calls than Octet can track (1024) is stopped in
 those modes. The check was made against `agy` 1.5.5, 1.5.21 and 1.6.6 (1.6.6 on
 2026-12-30 and 2026-12-31); for another version Octet shows one notice the
-first time it connects to that version, saying so and that it will still cancel the turn if a command or an edit runs
-unasked. A
+first time it connects to that version, saying so and that it will still
+cancel the turn if a command or an edit runs unasked. A
 reconnect, `/new`, `/model`, `/trust` or `/resume` in the same Octet process
 does not repeat it, so only the journal of the session that first connected
 records the notice.

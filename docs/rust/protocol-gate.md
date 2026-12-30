@@ -21,8 +21,8 @@ keeps none of them.
 Antigravity scenarios run on `gemini-helium` (or the model `--model` names)
 at thinking level `low` where the model offers it, in Antigravity's mode
 `default` (Octet's `ask`). `gemini-helium` is one of the two models `agy`
-1.5.21 and 1.6.6 offer, its default, and the quicker of the two at a turn that
-asks for a command. Each run makes a second
+1.5.21 and 1.6.6 offer, and its default; on 1.5.21 it was also the quicker of
+the two at a turn that asks for a command. Each run makes a second
 temporary folder, owner-only, beside the workspace: `octet-data/` (Octet's
 data directory) and `gemini-home/`. The gate prepares the launch as Octet
 does (`antigravity_prepare`, reading "the user's" settings from

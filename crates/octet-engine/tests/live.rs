@@ -8534,8 +8534,8 @@ async fn codex_a_resumed_threads_model_its_catalog_does_not_list_is_noted_as_the
 
 #[tokio::test]
 async fn codex_a_hidden_model_counts_as_listed_but_stays_out_of_the_picker() {
-    // Codex's picker leaves out models that work (`gpt-5.6-terra`); its
-    // list names them when asked for hidden ones too.
+    // Codex's picker can leave out a model Codex still accepts; its list
+    // names such models when asked for hidden ones too.
     let mut c = config();
     c.model = Some(scenario::CODEX_HIDDEN_MODEL.into());
     let (handle, mut events, task) = spawn(c);
