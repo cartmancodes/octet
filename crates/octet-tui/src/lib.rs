@@ -441,10 +441,8 @@ impl Signals {
 }
 /// Applies a vendor event, then advances a goal whose turn just ended.
 async fn session_event(app: &mut App, vendor: &dyn Vendor, event: octet_core::Event) {
-    match &event {
-        octet_core::Event::Text(text) => app.goals.observe_text(text),
-        octet_core::Event::Tool(call) => app.goals.observe_tool(call.phase),
-        _ => {}
+    if let octet_core::Event::Text(text) = &event {
+        app.goals.observe_text(text);
     }
     let outcome = match &event {
         octet_core::Event::Finished { outcome } => Some(outcome.clone()),
@@ -492,7 +490,7 @@ async fn session_event(app: &mut App, vendor: &dyn Vendor, event: octet_core::Ev
         return;
     };
     let not_sent = std::mem::take(&mut app.turn_not_sent);
-    match app.goals.turn_finished(&outcome).await {
+    match app.goals.turn_finished(&outcome, vendor.tools_ran()).await {
         Ok(Next::Idle) => after_turn(app, vendor, not_sent),
         Ok(Next::Stopped(summary)) => {
             app.note(summary);

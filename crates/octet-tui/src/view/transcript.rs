@@ -261,14 +261,14 @@ fn tool_rows(
     turn_over: bool,
     width: u16,
 ) -> Vec<Line<'static>> {
-    use octet_core::ToolPhase::{Declined, Done, Failed, Running};
+    use octet_core::ToolPhase::{Done, Failed, Running};
     let width = usize::from(width.max(1));
     let mut rows = Vec::new();
     if expanded {
         for call in calls {
             let (mark, color) = match call.phase {
                 Done => ("✓", MUTED),
-                Failed | Declined => ("✗", AMBER),
+                Failed => ("✗", AMBER),
                 Running => ("…", MUTED),
             };
             push(
@@ -295,10 +295,7 @@ fn tool_rows(
             width,
         );
     }
-    for call in calls
-        .iter()
-        .filter(|c| matches!(c.phase, Failed | Declined))
-    {
+    for call in calls.iter().filter(|c| c.phase == Failed) {
         push(
             &mut rows,
             &head(call, "✗", turn_over),

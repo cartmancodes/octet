@@ -266,8 +266,13 @@ pub const GOAL_STALL: &str = "fixture-stall";
 /// turn runs a command.
 pub const GOAL_STALL_TOOL: &str = "fixture-stall-tool";
 /// Goal objective: Codex answers as for [`GOAL_STALL`], and every turn tries
-/// an MCP tool whose elicitation Octet declines.
+/// two MCP calls whose elicitations Octet declines and a command that Codex's
+/// own review declines.
 pub const GOAL_STALL_DECLINED: &str = "fixture-stall-declined";
+/// Goal objective: opencode never writes the completion marker, and every turn
+/// asks for a call it ends as completed even when it was rejected, as opencode
+/// 2.7.0 does for its `execute` tool.
+pub const GOAL_STALL_REJECTED: &str = "fixture-stall-rejected";
 /// How every goal prompt starts; `octet_core::goal::PROMPT_PREFIX` must
 /// match (a test in octet-core pins it).
 pub const GOAL_PROMPT_PREFIX: &str = "Octet active goal: ";

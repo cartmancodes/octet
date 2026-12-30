@@ -37,7 +37,7 @@ struct CodexFixture {
     /// A settings update is not answered yet: a compaction sent before its
     /// reply is refused, so a test sees the order Octet sends them in.
     settings_pending: Arc<AtomicBool>,
-    /// `GOAL_STALL_TOOL`: the goal's turns so far.
+    /// The goal's turns so far, for the `GOAL_STALL_*` scripts.
     stall_turns: u32,
 }
 
@@ -300,18 +300,16 @@ impl CodexFixture {
                 &json!({"method":method,"params":{"threadId":"fixture-thread","turnId":active,"item":item}}),
             );
         };
-        if scenario::is_goal_prompt(text, scenario::GOAL_STALL_TOOL) {
-            // The goal's turns are counted from its first prompt.
-            if text.contains("Begin the objective.") {
-                self.stall_turns = 0;
-            }
-            self.stall_turns += 1;
-            if self.stall_turns == 2 {
-                frame(
-                    "item/completed",
-                    json!({"id":"cmd-s","type":"commandExecution","command":"false","status":"failed","exitCode":1}),
-                );
-            }
+        // A goal's turns are counted from its first prompt.
+        if text.contains("Begin the objective.") {
+            self.stall_turns = 0;
+        }
+        self.stall_turns += 1;
+        if scenario::is_goal_prompt(text, scenario::GOAL_STALL_TOOL) && self.stall_turns == 2 {
+            frame(
+                "item/completed",
+                json!({"id":"cmd-s","type":"commandExecution","command":"false","status":"failed","exitCode":1}),
+            );
         }
         if scenario::is_goal_prompt(text, scenario::GOAL_STALL_DECLINED) {
             // Two calls at once, as Codex 0.180.0 sends each: it fails the call
@@ -329,6 +327,11 @@ impl CodexFixture {
                 let error = json!({"message":"user rejected MCP tool call"});
                 frame("item/completed", call(n, "failed", error));
             }
+            // And a command that Codex's own review declined.
+            frame(
+                "item/completed",
+                json!({"id":"cmd-d","type":"commandExecution","command":"rm x","status":"declined"}),
+            );
         }
     }
 

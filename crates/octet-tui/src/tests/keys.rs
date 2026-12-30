@@ -277,7 +277,7 @@ async fn ctrl_c_in_approval_dialog_pauses_the_active_goal() {
     app.goals.set_goal(Some(
         octet_core::goal::Goal::new("Ship the project").unwrap(),
     ));
-    app.goals.goal_prompt_sent();
+    app.goals.goal_prompt_sent(0);
     app.conn.start_turn();
     app.overlay
         .approvals
@@ -565,6 +565,9 @@ async fn cancel_interrupts_before_saving_the_goal() {
         seen: std::cell::RefCell<String>,
     }
     impl crate::vendor::Vendor for Watching {
+        fn tools_ran(&self) -> u64 {
+            0
+        }
         fn send(&self, _: Command) -> Result<(), octet_core::SendError> {
             Ok(())
         }
@@ -577,7 +580,7 @@ async fn cancel_interrupts_before_saving_the_goal() {
     let store = octet_core::goal::GoalStore::new(temp.path(), std::path::Path::new("/w"));
     app.goals.attach(store).await.unwrap();
     app.goals.start("Ship it").await.unwrap();
-    app.goals.goal_prompt_sent();
+    app.goals.goal_prompt_sent(0);
     let file = std::fs::read_dir(temp.path())
         .unwrap()
         .map(|entry| entry.unwrap().path())

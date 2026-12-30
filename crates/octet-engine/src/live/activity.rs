@@ -10,11 +10,8 @@ pub enum ToolPhase {
     Running,
     /// Finished and the vendor reported no error.
     Done,
-    /// Ran, or tried to, and finished with an error or a non-zero exit.
+    /// Finished with an error, a non-zero exit, or a decline.
     Failed,
-    /// Never ran: Octet, the user or the vendor's own review declined it.
-    /// Journals, `--rpc` and the hub call it `failed`, as they always have.
-    Declined,
 }
 impl ToolPhase {
     /// The journal's name for it.
@@ -23,7 +20,7 @@ impl ToolPhase {
         match self {
             Self::Running => "running",
             Self::Done => "done",
-            Self::Failed | Self::Declined => "failed",
+            Self::Failed => "failed",
         }
     }
 }

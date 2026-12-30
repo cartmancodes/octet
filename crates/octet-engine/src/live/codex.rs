@@ -799,18 +799,19 @@ impl CodexProtocol {
             self.file_changes.insert(id, change_paths(item));
         }
         self.last_text_item = None;
-        let mut call = codex_tool_call(item, started);
-        if call.phase == ToolPhase::Failed
-            && item["type"] == "mcpToolCall"
-            && let Some(at) = self
-                .declined_servers
-                .iter()
-                .position(|server| item["server"] == server.as_str())
-        {
-            self.declined_servers.remove(at);
-            call.phase = ToolPhase::Declined;
+        let call = codex_tool_call(item, started);
+        if call.phase == ToolPhase::Failed && (item["status"] == "declined" || self.asked(item)) {
+            core.note_declined_call(&call.id);
         }
         core.emit(Event::Tool(call))
+    }
+
+    /// Whether `item`, a call that ended, is an MCP call to a server whose
+    /// elicitation Octet declined; each decline is charged to one call.
+    fn asked(&mut self, item: &Value) -> bool {
+        let mut servers = self.declined_servers.iter();
+        let at = servers.position(|server| item["server"] == server.as_str());
+        at.map(|at| self.declined_servers.remove(at)).is_some()
     }
 
     /// A request from Codex: an approval for the running turn is shown to the
@@ -1006,16 +1007,16 @@ pub(super) fn codex_tool_detail(item: &Value, phase: &str) -> String {
     }
     limited(&text)
 }
-/// A Codex tool item as a call: running when `started`, else done, failed or declined by its
-/// status and exit code.
+/// A Codex tool item as a call: running when `started`, else done or failed by its status
+/// and exit code.
 pub(super) fn codex_tool_call(item: &Value, started: bool) -> ToolCall {
     let kind = item["type"].as_str().unwrap_or("tool");
-    let phase = match item["status"].as_str() {
-        _ if started => ToolPhase::Running,
-        Some("declined") => ToolPhase::Declined,
-        Some("failed") => ToolPhase::Failed,
-        _ if item["exitCode"].as_i64().is_some_and(|code| code != 0) => ToolPhase::Failed,
-        _ => ToolPhase::Done,
+    let failed = matches!(item["status"].as_str(), Some("failed" | "declined"))
+        || item["exitCode"].as_i64().is_some_and(|code| code != 0);
+    let phase = match (started, failed) {
+        (true, _) => ToolPhase::Running,
+        (false, true) => ToolPhase::Failed,
+        (false, false) => ToolPhase::Done,
     };
     let target = match kind {
         "commandExecution" => item["command"].as_str(),
@@ -1328,20 +1329,13 @@ mod tests {
         for failed in [
             json!({"id":"c","type":"commandExecution","status":"completed","exitCode":101}),
             json!({"id":"c","type":"commandExecution","status":"failed"}),
+            json!({"id":"c","type":"fileChange","status":"declined","changes":[]}),
             json!({"id":"c","type":"mcpToolCall","status":"failed","tool":"echo"}),
         ] {
             assert_eq!(
                 codex_tool_call(&failed, false).phase,
                 ToolPhase::Failed,
                 "{failed}"
-            );
-        }
-        for kind in ["fileChange", "commandExecution"] {
-            let declined = json!({"id":"c","type":kind,"status":"declined","changes":[]});
-            assert_eq!(
-                codex_tool_call(&declined, false).phase,
-                ToolPhase::Declined,
-                "{kind}"
             );
         }
         let change = json!({"path":"a.rs","kind":"update","diff":""});

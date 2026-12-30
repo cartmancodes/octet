@@ -1,6 +1,6 @@
 //! Durable, provider-neutral goal state. A vendor turn is never resumed merely
 //! because a goal file exists; the user explicitly resumes after restart.
-use crate::{GoalError, Outcome, ToolPhase};
+use crate::{GoalError, Outcome};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -368,8 +368,8 @@ pub struct GoalRunner {
     /// The goal turn running, with its streamed text so far; `None` when no
     /// turn works on the goal.
     turn: Option<String>,
-    /// A tool ran in that turn.
-    ran_tool: bool,
+    /// The session's count of tool calls that ran, as that turn was sent.
+    tools_before: u64,
 }
 
 impl GoalRunner {
@@ -444,20 +444,17 @@ impl GoalRunner {
             output.drain(..start);
         }
     }
-    /// Where a tool call of a goal turn now is. One that finished ran, well or
-    /// badly; one that was declined did not.
-    pub fn observe_tool(&mut self, phase: ToolPhase) {
-        self.ran_tool |= matches!(phase, ToolPhase::Done | ToolPhase::Failed);
-    }
     /// The user sent an ordinary prompt; it works on the goal only while active.
-    pub fn user_prompt_sent(&mut self) {
+    /// `tools_ran` is the session's count of tool calls that ran, before it.
+    pub fn user_prompt_sent(&mut self, tools_ran: u64) {
         self.turn = self.is_active().then(String::new);
-        self.ran_tool = false;
+        self.tools_before = tools_ran;
     }
-    /// A goal prompt was sent; its turn works on the goal.
-    pub fn goal_prompt_sent(&mut self) {
+    /// A goal prompt was sent; its turn works on the goal. `tools_ran` is as for
+    /// [`GoalRunner::user_prompt_sent`].
+    pub fn goal_prompt_sent(&mut self, tools_ran: u64) {
         self.turn = Some(String::new());
-        self.ran_tool = false;
+        self.tools_before = tools_ran;
     }
     /// A new connection: no turn is running.
     pub fn reset_turn(&mut self) {
@@ -481,15 +478,21 @@ impl GoalRunner {
             return Ok(());
         };
         if let Some(goal) = &mut self.goal {
-            goal.finish_turn(&Outcome::Failed, &output, self.ran_tool);
+            goal.finish_turn(&Outcome::Failed, &output, false);
         }
         self.save_or_pause().await
     }
-    /// A turn ended: counts it, and says whether to continue.
+    /// A turn ended: counts it, and says whether to continue. `tools_ran` is
+    /// the session's count of tool calls that ran by now: more than when the
+    /// turn was sent means one ran in it.
     /// # Errors
     ///
     /// Fails if saving fails; the goal is then paused.
-    pub async fn turn_finished(&mut self, outcome: &Outcome) -> Result<Next, GoalError> {
+    pub async fn turn_finished(
+        &mut self,
+        outcome: &Outcome,
+        tools_ran: u64,
+    ) -> Result<Next, GoalError> {
         let Some(output) = self.turn.take() else {
             return Ok(Next::Idle);
         };
@@ -497,7 +500,7 @@ impl GoalRunner {
             return Ok(Next::Idle);
         };
         let was_active = goal.status == Status::Active;
-        let more = goal.finish_turn(outcome, &output, self.ran_tool);
+        let more = goal.finish_turn(outcome, &output, tools_ran > self.tools_before);
         self.save_or_pause().await?;
         let Some(goal) = &self.goal else {
             return Ok(Next::Idle);
@@ -634,10 +637,10 @@ mod tests {
     #[tokio::test]
     async fn failed_turn_counts_once_and_the_late_finish_is_ignored() {
         let mut runner = runner_with_goal();
-        runner.goal_prompt_sent();
+        runner.goal_prompt_sent(0);
         runner.turn_failed().await.unwrap();
         assert_eq!(
-            runner.turn_finished(&Outcome::Failed).await.unwrap(),
+            runner.turn_finished(&Outcome::Failed, 0).await.unwrap(),
             Next::Idle
         );
         let goal = runner.goal.as_ref().unwrap();
@@ -646,37 +649,35 @@ mod tests {
     #[tokio::test]
     async fn completed_turn_continues_until_the_marker() {
         let mut runner = runner_with_goal();
-        runner.goal_prompt_sent();
+        runner.goal_prompt_sent(0);
         runner.observe_text("Still working");
         let Next::Continue { prompt, display } =
-            runner.turn_finished(&Outcome::Completed).await.unwrap()
+            runner.turn_finished(&Outcome::Completed, 0).await.unwrap()
         else {
             panic!("expected a continuation");
         };
         assert!(prompt.contains("Continue the objective"));
         assert_eq!(display, "Goal continuation · turn 2");
-        runner.goal_prompt_sent();
+        runner.goal_prompt_sent(0);
         runner.observe_text("Verified tests.\n[[OCTET_GOAL_COMPLETE]]");
         assert!(matches!(
-            runner.turn_finished(&Outcome::Completed).await.unwrap(),
+            runner.turn_finished(&Outcome::Completed, 0).await.unwrap(),
             Next::Stopped(summary) if summary.contains("Status: Complete")
         ));
     }
-    /// Runs one completed goal turn that answers `text` after calls that ended in `tools`.
-    async fn turn(runner: &mut GoalRunner, text: &str, tools: &[ToolPhase]) -> Next {
-        runner.goal_prompt_sent();
-        for phase in tools {
-            runner.observe_tool(ToolPhase::Running);
-            runner.observe_tool(*phase);
-        }
+    /// Runs one completed goal turn that answers `text`, in which `ran` tools ran.
+    async fn turn(runner: &mut GoalRunner, text: &str, ran: u64) -> Next {
+        // The count is the session's: it does not start at zero.
+        runner.goal_prompt_sent(7);
         runner.observe_text(text);
-        runner.turn_finished(&Outcome::Completed).await.unwrap()
+        let end = runner.turn_finished(&Outcome::Completed, 7 + ran).await;
+        end.unwrap()
     }
-    /// The goal turn, counted from 1, after which a goal whose turns end in `tools` pauses.
-    async fn pauses_at(tools: &[&[ToolPhase]]) -> Option<usize> {
+    /// The goal turn, counted from 1, after which a goal pauses whose turns run `tools` tools.
+    async fn pauses_at(tools: &[u64]) -> Option<usize> {
         let mut runner = runner_with_goal();
-        for (at, tools) in tools.iter().enumerate() {
-            if let Next::Stopped(_) = turn(&mut runner, "DONE", tools).await {
+        for (at, ran) in tools.iter().enumerate() {
+            if let Next::Stopped(_) = turn(&mut runner, "DONE", *ran).await {
                 assert_eq!(runner.goal().unwrap().status(), Status::Paused);
                 return Some(at + 1);
             }
@@ -688,12 +689,12 @@ mod tests {
         let mut runner = runner_with_goal();
         for _ in 0..2 {
             assert!(matches!(
-                turn(&mut runner, "DONE", &[]).await,
+                turn(&mut runner, "DONE", 0).await,
                 Next::Continue { .. }
             ));
         }
         // Different words are no progress either.
-        let Next::Stopped(notice) = turn(&mut runner, "Nothing left to do.", &[]).await else {
+        let Next::Stopped(notice) = turn(&mut runner, "Nothing left to do.", 0).await else {
             panic!("a goal that makes no progress went on");
         };
         assert!(!runner.is_active());
@@ -707,39 +708,27 @@ mod tests {
     }
     #[tokio::test]
     async fn only_a_tool_that_ran_restarts_the_count() {
-        use ToolPhase::{Declined, Done, Failed, Running};
-        let none: &[ToolPhase] = &[];
-        // It ran in the second turn, well or badly.
-        for ran in [&[Done][..], &[Failed], &[Declined, Done], &[Done, Declined]] {
-            assert_eq!(
-                pauses_at(&[none, ran, none, none, none, none]).await,
-                Some(5),
-                "{ran:?}"
-            );
-        }
-        // It never ran, or nothing says it did.
-        for not in [&[Declined][..], &[Declined, Declined], &[Running]] {
-            assert_eq!(pauses_at(&[not, not, not, not]).await, Some(3), "{not:?}");
-        }
-        assert_eq!(pauses_at(&[&[Done][..]; 20]).await, None);
+        assert_eq!(pauses_at(&[0, 1, 0, 0, 0, 0]).await, Some(5));
+        assert_eq!(pauses_at(&[0, 0, 3, 0, 0, 0]).await, Some(6));
+        assert_eq!(pauses_at(&[1; 20]).await, None);
     }
     #[tokio::test]
     async fn a_resumed_goal_counts_its_idle_turns_from_zero() {
         for step in [GoalStep::Continue, GoalStep::Audit] {
             let mut runner = runner_with_goal();
             for _ in 0..3 {
-                turn(&mut runner, "DONE", &[]).await;
+                turn(&mut runner, "DONE", 0).await;
             }
             assert!(!runner.is_active());
             runner.resume(step).await.unwrap();
             for _ in 0..2 {
                 assert!(matches!(
-                    turn(&mut runner, "DONE", &[]).await,
+                    turn(&mut runner, "DONE", 0).await,
                     Next::Continue { .. }
                 ));
             }
             assert!(matches!(
-                turn(&mut runner, "DONE", &[]).await,
+                turn(&mut runner, "DONE", 0).await,
                 Next::Stopped(_)
             ));
             assert_eq!(runner.goal().unwrap().turns(), 6);
@@ -749,9 +738,9 @@ mod tests {
     async fn a_third_idle_turn_with_the_marker_completes_the_goal() {
         let mut runner = runner_with_goal();
         for _ in 0..2 {
-            turn(&mut runner, "DONE", &[]).await;
+            turn(&mut runner, "DONE", 0).await;
         }
-        let end = turn(&mut runner, "Checked.\n[[OCTET_GOAL_COMPLETE]]", &[]).await;
+        let end = turn(&mut runner, "Checked.\n[[OCTET_GOAL_COMPLETE]]", 0).await;
         assert!(
             matches!(&end, Next::Stopped(summary) if summary.contains("Status: Complete")
                 && !summary.contains("no progress")),
@@ -762,11 +751,11 @@ mod tests {
     async fn a_goal_the_user_paused_is_not_said_to_have_stalled() {
         let mut runner = runner_with_goal();
         for _ in 0..2 {
-            turn(&mut runner, "DONE", &[]).await;
+            turn(&mut runner, "DONE", 0).await;
         }
-        runner.goal_prompt_sent();
+        runner.goal_prompt_sent(0);
         runner.pause().await.unwrap();
-        let end = runner.turn_finished(&Outcome::Completed).await.unwrap();
+        let end = runner.turn_finished(&Outcome::Completed, 0).await.unwrap();
         assert!(
             matches!(&end, Next::Stopped(summary) if !summary.contains("no progress")),
             "{end:?}"
@@ -789,7 +778,7 @@ mod tests {
     #[test]
     fn goal_output_keeps_the_last_64_kib_on_a_char_boundary() {
         let mut runner = runner_with_goal();
-        runner.goal_prompt_sent();
+        runner.goal_prompt_sent(0);
         // 150 KB: past the 128 KiB that triggers a trim back to 64 KiB.
         runner.observe_text(&"界".repeat(50_000));
         let output = runner.turn.as_deref().unwrap();
@@ -815,7 +804,7 @@ mod tests {
         let mut runner = runner_with_goal();
         runner.pause_running_turn().await.unwrap();
         assert!(runner.is_active());
-        runner.goal_prompt_sent();
+        runner.goal_prompt_sent(0);
         runner.pause_running_turn().await.unwrap();
         assert!(!runner.is_active());
     }
@@ -1047,7 +1036,7 @@ mod tests {
     #[test]
     fn observe_text_trims_amortized() {
         let mut runner = runner_with_goal();
-        runner.goal_prompt_sent();
+        runner.goal_prompt_sent(0);
         let chunk = "x".repeat(1024);
         for _ in 0..65 {
             runner.observe_text(&chunk);
