@@ -440,16 +440,23 @@ fn kind_of(tool: &str) -> &'static str {
 }
 
 /// The two frames with which opencode 2.7.0 announces a call of `tool` in
-/// session `sid`, whether it then runs or not: the call, then its input.
-fn starts_unasked(sid: &str, tool: &str) {
+/// session `sid`, whether it then runs or not: the call as the model starts
+/// to write it, then, `writing` later, its input as the call is made.
+fn starts_unasked(sid: &str, tool: &str, writing: Duration) {
     let kind = kind_of(tool);
-    emit(&acp_update(
-        sid,
-        &json!({"sessionUpdate":"tool_call","toolCallId":"call_1","name":tool,"title":tool,"kind":kind,"status":"pending","locations":[],"rawInput":{}}),
-    ));
+    begins_writing(sid, tool);
+    thread::sleep(writing);
     emit(&acp_update(
         sid,
         &json!({"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"in_progress","kind":kind,"title":tool,"locations":[],"rawInput":{"description":"t"}}),
+    ));
+}
+
+/// The frame opencode 2.7.0 sends as the model starts to write a call.
+fn begins_writing(sid: &str, tool: &str) {
+    emit(&acp_update(
+        sid,
+        &json!({"sessionUpdate":"tool_call","toolCallId":"call_1","name":tool,"title":tool,"kind":kind_of(tool),"status":"pending","locations":[],"rawInput":{}}),
     ));
 }
 
@@ -677,7 +684,7 @@ impl OpencodeFixture {
         if let Some(tool) = text.strip_prefix(scenario::OPENCODE_TOOL_ASKS) {
             self.tool_asks(id, tool);
         } else if let Some(tool) = text.strip_prefix(scenario::OPENCODE_UNAVAILABLE) {
-            self.unavailable(id, tool);
+            self.unavailable(id, tool, Duration::ZERO);
         } else if let Some(ending) = text.strip_prefix(scenario::OPENCODE_SUBAGENT) {
             self.subagent(id, ending);
         } else if text == scenario::OPENCODE_ENDS_CANCELLED {
@@ -689,9 +696,9 @@ impl OpencodeFixture {
     }
 
     /// `OPENCODE_UNAVAILABLE`, for the prompt `id`.
-    fn unavailable(&self, id: &Value, tool: &str) {
+    fn unavailable(&self, id: &Value, tool: &str, writing: Duration) {
         let sid = &self.session;
-        starts_unasked(sid, tool);
+        starts_unasked(sid, tool, writing);
         let why = format!(
             "No tool named \"{tool}\" is currently available. Please use a tool from the available tool list."
         );
@@ -705,8 +712,17 @@ impl OpencodeFixture {
 
     /// `OPENCODE_SUBAGENT`, for the prompt `id`.
     fn subagent(&mut self, id: &Value, ending: &str) {
+        // Longer than Octet gives opencode to refuse the call.
+        let writing = Duration::from_millis(2500);
+        if ending == "refused-late" {
+            return self.unavailable(id, "subagent", writing);
+        }
         self.held = Some(id.clone());
-        starts_unasked(&self.session, "subagent");
+        match ending {
+            "unwritten" => return begins_writing(&self.session, "subagent"),
+            "silent-late" => starts_unasked(&self.session, "subagent", writing),
+            _ => starts_unasked(&self.session, "subagent", Duration::ZERO),
+        }
         let status = match ending {
             "completes" => "completed",
             "reports" => "in_progress",

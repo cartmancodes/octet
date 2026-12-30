@@ -180,8 +180,8 @@ const MAX_TOOLS: usize = 256;
 /// How long a probe waits, after the session opens, for opencode to list its
 /// commands before it settles for the models alone.
 const PROBE_COMMANDS_WAIT: Duration = Duration::from_secs(2);
-/// How long opencode 2.x has to refuse a subagent call it announced (2.7.0
-/// takes a few milliseconds).
+/// How long opencode 2.x has to refuse a subagent call once the model has
+/// made it (2.7.0 takes a few milliseconds).
 const SUBAGENT_REFUSAL: Duration = Duration::from_secs(2);
 /// How long a stopping probe waits for opencode's reply to `session/delete`.
 const SESSION_DELETE_WAIT: Duration = Duration::from_secs(2);
@@ -296,7 +296,7 @@ pub(super) struct OpencodeProtocol {
     /// Why Octet cancelled the running turn: it started a subagent that
     /// cannot ask for approval (see `stop_subtask`).
     subtask_stopped: Option<String>,
-    /// The subagent calls opencode 2.x announced while the turn's mode asks,
+    /// The subagent calls made on opencode 2.x while the turn's mode asks,
     /// each with when it must have refused it (see `stop_subtask`).
     subagents: HashMap<String, Instant>,
     /// The commands opencode lists, and their definitions as Octet read
@@ -747,10 +747,13 @@ impl OpencodeProtocol {
     /// failed, saying why (see `prompt_ended`).
     ///
     /// opencode 2.x, which Octet sends no command, announces the model's call
-    /// too, with its input as `in_progress`, and only then fails it, as its
-    /// agent denies it. So there a call that fails changes nothing; one that
-    /// ends otherwise or shows output, or that has not failed after
-    /// [`SUBAGENT_REFUSAL`], stops the turn.
+    /// too: as `pending` when the model starts to write it, as `in_progress`
+    /// when the call is made, and only then fails it, as its agent denies it.
+    /// So there a call that fails changes nothing; one that ends otherwise or
+    /// shows output, or that has not failed [`SUBAGENT_REFUSAL`] after it was
+    /// made, stops the turn. One still being written has started nothing,
+    /// however long that takes: if it never ends, `Limits::turn_idle` ends
+    /// the silent turn.
     async fn stop_subtask(&mut self, core: &mut Core, update: &Value) -> Result<(), DriverError> {
         if update["kind"] != "think"
             || core.phase != Phase::InTurn
@@ -773,7 +776,8 @@ impl OpencodeProtocol {
                 Some("failed") => {
                     self.subagents.remove(id);
                 }
-                Some("pending" | "in_progress")
+                Some("pending") if !shows("content") && !shows("rawOutput") => {}
+                Some("in_progress")
                     if !shows("content")
                         && !shows("rawOutput")
                         && (self.subagents.len() < MAX_TOOLS
@@ -801,7 +805,7 @@ impl OpencodeProtocol {
     }
 
     /// Cancels the running turn because opencode 2.x did not refuse a
-    /// subagent it announced (see `stop_subtask`).
+    /// subagent the model called (see `stop_subtask`).
     async fn stop_subagent(&mut self, core: &mut Core) -> Result<(), DriverError> {
         self.subagents.clear();
         if core.phase != Phase::InTurn {

@@ -254,7 +254,10 @@ pub const OPENCODE_UNAVAILABLE: &str = "opencode-unavailable ";
 /// opencode 2.x: followed by an ending, a subagent starts although the agent
 /// denies it, announced as opencode 2.7.0 announces one it then refuses; then
 /// it completes (`completes`), shows some output (`reports`), or nothing more
-/// comes (`silent`). The turn is held until it is cancelled.
+/// comes (`silent`; `silent-late` when the model takes 2.5 s to write the
+/// call; `unwritten` when it never finishes writing it). The turn is held
+/// until it is cancelled. With `refused-late` the model takes 2.5 s to write
+/// the call, and opencode then refuses it as in [`OPENCODE_UNAVAILABLE`].
 pub const OPENCODE_SUBAGENT: &str = "opencode-subagent ";
 /// opencode: end the turn `cancelled` although nobody cancelled it.
 pub const OPENCODE_ENDS_CANCELLED: &str = "opencode-ends-cancelled";
