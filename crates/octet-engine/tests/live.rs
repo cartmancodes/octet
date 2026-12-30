@@ -8859,3 +8859,42 @@ async fn an_opencode_that_turns_out_to_be_2_after_a_1_x_start_is_stopped() {
     );
     ended(task).await;
 }
+#[tokio::test]
+async fn opencode_2_does_not_start_plugin_free() {
+    // `OPENCODE_PURE` is gone, and nothing else keeps a plugin's code from
+    // running.
+    for (load, hooks, flags) in [
+        (false, true, "--no-plugins"),
+        (true, false, "--no-plugin-hooks"),
+        (false, false, "--no-plugins and --no-plugin-hooks"),
+    ] {
+        let dir = opencode_version_workspace("octet-opencode-2-plugins", "2.7.0");
+        let mut c = opencode();
+        c.cwd = dir.path().to_path_buf();
+        c.plugins = octet_engine::live::Plugins { load, hooks };
+        let (_handle, mut events, task) = spawn(c.clone());
+        assert_eq!(
+            expect_error(&mut events).await,
+            format!(
+                "opencode 2 has no way to start without its plugins' code, and this opencode is a 2.x \
+                 or does not tell its version; start without {flags}"
+            )
+        );
+        ended(task).await;
+        // The model list is still read: it sends no prompt.
+        probe(c.clone(), PROBE_LIMIT).await.unwrap();
+        // 1.x starts plugin-free.
+        std::fs::write(dir.path().join("fixture-version"), "1.18.25").unwrap();
+        let (handle, mut events, task) = spawn(c);
+        wait_for(&mut events, |e| matches!(e, Event::Ready { .. })).await;
+        let (_, _, text) = turn_end(
+            &handle,
+            &mut events,
+            Command::Prompt(scenario::PARAMS.into()),
+        )
+        .await;
+        let echo: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(echo["env"]["OPENCODE_PURE"], "1");
+        stop(&handle, task).await;
+    }
+}

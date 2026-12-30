@@ -69,10 +69,28 @@ fn start(config: Config, limits: Limits, channels: Channels) -> BoxFuture<Result
 
 /// What runs before `opencode` starts, at every connection: Octet asks it
 /// for its version, which decides how it is started (see [`version::of`]).
-#[expect(clippy::unnecessary_wraps, reason = "the provider table's signature")]
+///
+/// # Errors
+///
+/// When the session is to be plugin-free and opencode is a 2.x: 2.7.0 ignores
+/// `OPENCODE_PURE`, and its configuration (`"plugins": ["-*"]`) keeps a
+/// plugin from being set up while its module's code still runs. A probe,
+/// which sends no prompt, starts all the same.
 fn prepare(config: &Config) -> Result<Prepared, String> {
-    version::read(config);
-    Ok(Prepared::default())
+    let generation = version::read(config);
+    let flags = match (config.plugins.load, config.plugins.hooks) {
+        (true, true) => None,
+        (false, true) => Some("--no-plugins"),
+        (true, false) => Some("--no-plugin-hooks"),
+        (false, false) => Some("--no-plugins and --no-plugin-hooks"),
+    };
+    match flags {
+        Some(flags) if generation == Generation::Two && !config.catalog_only => Err(format!(
+            "opencode 2 has no way to start without its plugins' code, and this opencode is a 2.x or \
+             does not tell its version; start without {flags}"
+        )),
+        _ => Ok(Prepared::default()),
+    }
 }
 
 /// The most tool calls one turn remembers the names of.

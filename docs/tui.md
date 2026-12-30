@@ -1086,6 +1086,12 @@ bring, and runs them.
   notice at connect names those plugins and says to enable them in your own
   settings file. Only that map is read. A file that cannot be read is skipped
   with a one-line notice at connect.
+- **opencode:** its plugins load by default. On 1.x both switches start it
+  with none (`OPENCODE_PURE=1`). opencode 2.x has no such start (its
+  `"plugins": ["-*"]` setting still runs each plugin's module), so with either
+  switch Octet does not start a 2.x session, nor one whose version it cannot
+  read, and the error names the switch. The model list Octet reads by itself,
+  which sends no prompt, is plugin-free on 1.x and loads your plugins on 2.x.
 - **What stays off on Claude:** the rest of your Claude settings (permission
   rules, settings hooks, default mode) and your MCP servers. Octet still
   answers the approvals a vendor asks for: in `ask` and `accept-edits` its

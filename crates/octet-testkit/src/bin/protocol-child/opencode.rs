@@ -20,6 +20,21 @@ const MODE_BUILD: &str = "build";
 /// variants; the first is its default. Other models offer none.
 const FREE_EFFORTS: [&str; 3] = ["low", "high", "max"];
 
+/// The effort levels the fake lists for a model that has some: 2.7.0 adds
+/// `default`, last, and a session starts at it.
+fn free_efforts() -> Vec<&'static str> {
+    let mut efforts = FREE_EFFORTS.to_vec();
+    if two() {
+        efforts.push("default");
+    }
+    efforts
+}
+
+/// The level a model that has some starts at.
+fn first_effort() -> String {
+    if two() { "default" } else { FREE_EFFORTS[0] }.to_owned()
+}
+
 /// One opencode session's state; the fake serves one session per process.
 struct OpencodeFixture {
     /// The session ID every notification names.
@@ -100,7 +115,7 @@ pub(crate) fn run() {
         mode: MODE_BUILD.to_owned(),
         modes: Vec::new(),
         agents: Vec::new(),
-        effort: Some(FREE_EFFORTS[0].to_owned()),
+        effort: Some(first_effort()),
         efforts: Vec::new(),
         rejects_modes: false,
         free_mode_switch: false,
@@ -121,6 +136,11 @@ pub(crate) fn run() {
             Some("session/set_config_option") => fixture.set_config_option(&v),
             Some("session/prompt") => fixture.prompt(&v),
             Some("session/cancel") => fixture.cancel(),
+            Some("session/delete") if two() => {
+                let id = v["params"]["sessionId"].as_str().unwrap();
+                fs::write(format!("acp-deleted-{id}"), "").unwrap();
+                emit(&acp_result(&v["id"], &json!({})));
+            }
             Some("session/close") => emit(&acp_result(&v["id"], &json!({}))),
             Some(_) if v.get("id").is_some() => {
                 emit(&acp_error(&v["id"], -32601, "Method not found"));
@@ -133,10 +153,14 @@ pub(crate) fn run() {
 
 /// The reply to `initialize`, as opencode 1.18.25 gives it, naming that
 /// version, or the one `fixture-version` in the working directory holds
-/// (`none`: no `agentInfo` at all).
+/// (`none`: no `agentInfo` at all). A 2.x can delete a session over the
+/// protocol, unless `no-session-delete` is there.
 fn initialized() -> Value {
     let version = version();
     let mut reply = json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true},"sessionCapabilities":{"resume":{},"fork":{},"close":{}}}});
+    if two() && !fs::exists("no-session-delete").unwrap_or(false) {
+        reply["agentCapabilities"]["sessionCapabilities"]["delete"] = json!({});
+    }
     if version != "none" {
         reply["agentInfo"] = json!({"name":"OpenCode","version":version});
     }
@@ -361,7 +385,7 @@ impl OpencodeFixture {
                 mode("octet-full-access", "Allow every tool")]}
         ]);
         if let (Some(current), Some(list)) = (&self.effort, options.as_array_mut()) {
-            let levels: Vec<Value> = FREE_EFFORTS
+            let levels: Vec<Value> = free_efforts()
                 .iter()
                 .map(|level| json!({"value":level,"name":level}))
                 .collect();
@@ -459,8 +483,8 @@ impl OpencodeFixture {
             Some("model") => {
                 value.clone_into(&mut self.model);
                 // A model's effort starts at its default, as in opencode.
-                self.effort = (value == MODEL_FREE || value == scenario::OPENCODE_GATED)
-                    .then(|| FREE_EFFORTS[0].to_owned());
+                self.effort =
+                    (value == MODEL_FREE || value == scenario::OPENCODE_GATED).then(first_effort);
                 if value == scenario::OPENCODE_REJECT_MODE && !self.rejects_modes {
                     self.rejects_modes = true;
                     self.free_mode_switch = true;
@@ -468,7 +492,7 @@ impl OpencodeFixture {
             }
             Some("effort") => {
                 self.efforts.push(value.to_owned());
-                if self.effort.is_none() || !FREE_EFFORTS.contains(&value) {
+                if self.effort.is_none() || !free_efforts().contains(&value) {
                     emit(&acp_error(
                         &v["id"],
                         -32602,
