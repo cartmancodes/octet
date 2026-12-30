@@ -20,7 +20,7 @@ mod commands;
 mod policy;
 mod version;
 
-use version::Generation;
+pub use version::Generation;
 
 pub use commands::{
     VERIFIED_VERSIONS as OPENCODE_VERIFIED_VERSIONS,
@@ -69,7 +69,8 @@ fn start(config: Config, limits: Limits, channels: Channels) -> BoxFuture<Result
 }
 
 /// What runs before `opencode` starts, at every connection: Octet asks it
-/// for its version, which decides how it is started (see [`version::of`]).
+/// for its version, which decides how it is started, and which the
+/// connection keeps (see [`version::of`]).
 ///
 /// # Errors
 ///
@@ -82,7 +83,9 @@ fn start(config: Config, limits: Limits, channels: Channels) -> BoxFuture<Result
 /// on approvals it saved all the same, or does not say (see
 /// [`policy::check`]).
 fn prepare(config: &Config) -> Result<Prepared, String> {
-    let generation = version::read(config);
+    let mut config = config.clone();
+    let generation = version::read(&config);
+    config.opencode = Some(generation);
     let flags = match (config.plugins.load, config.plugins.hooks) {
         (true, true) => None,
         (false, true) => Some("--no-plugins"),
@@ -96,9 +99,12 @@ fn prepare(config: &Config) -> Result<Prepared, String> {
         )),
         _ => {
             if generation == Generation::Two && asks(config.mode) && !config.catalog_only {
-                policy::check(config)?;
+                policy::check(&config)?;
             }
-            Ok(Prepared::default())
+            Ok(Prepared {
+                opencode: Some(generation),
+                ..Prepared::default()
+            })
         }
     }
 }

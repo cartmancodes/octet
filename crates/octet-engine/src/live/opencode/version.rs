@@ -4,11 +4,9 @@
 use super::commands::unnamed_output;
 use crate::live::Config;
 use std::{
-    collections::HashMap,
     io::{Read as _, Seek as _},
-    path::{Path, PathBuf},
+    path::Path,
     process::Stdio,
-    sync::{LazyLock, Mutex, PoisonError},
     time::Duration,
 };
 
@@ -20,7 +18,7 @@ const MAX_OUTPUT: u64 = 4096;
 
 /// The two kinds of opencode Octet starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Generation {
+pub enum Generation {
     /// 1.x, and the versions before it.
     One,
     /// 2.0 and later; and any version Octet cannot read, since Octet then
@@ -50,40 +48,20 @@ fn is_number(part: &str) -> bool {
     !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-/// What each opencode last started from here was: its binary, and the
-/// folder it runs in, which may choose the version (a version manager's
-/// shim).
-static KNOWN: LazyLock<Mutex<HashMap<(PathBuf, PathBuf), Generation>>> =
-    LazyLock::new(Mutex::default);
-
-/// The generation of `config`'s opencode, as last read; read now when it
-/// has not been.
+/// The generation of `config`'s opencode: the one its connection read as it
+/// was prepared, so every step of one launch goes by the same; read now for
+/// a caller without a connection (the protocol gate).
 pub(super) fn of(config: &Config) -> Generation {
-    let key = (config.binary.clone(), config.cwd.clone());
-    let known = KNOWN
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(&key)
-        .copied();
-    known.unwrap_or_else(|| read(config))
+    config.opencode.unwrap_or_else(|| read(config))
 }
 
-/// Runs `opencode --version` for `config`, and remembers what it says for
-/// [`of`]: once per connection, since the CLI may have been updated since
-/// the last. It blocks, for at most [`VERSION_LIMIT`].
+/// Runs `opencode --version` for `config`: once per connection, since the
+/// CLI may have been updated since the last. It blocks, for at most
+/// [`VERSION_LIMIT`].
 pub(super) fn read(config: &Config) -> Generation {
     let (binary, cwd) = (config.binary.clone(), config.cwd.clone());
-    let printed = super::blocking({
-        let (binary, cwd) = (binary.clone(), cwd.clone());
-        async move { printed(&binary, &cwd).await }
-    })
-    .flatten();
-    let generation = generation(printed.as_deref().unwrap_or_default());
-    KNOWN
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert((binary, cwd), generation);
-    generation
+    let printed = super::blocking(async move { printed(&binary, &cwd).await }).flatten();
+    generation(printed.as_deref().unwrap_or_default())
 }
 
 /// What `binary --version` prints when run in `cwd`; `None` when it does not

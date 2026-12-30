@@ -8934,6 +8934,43 @@ async fn an_opencode_that_turns_out_to_be_2_after_a_1_x_start_is_stopped() {
     ended(task).await;
 }
 #[tokio::test]
+async fn an_opencode_started_as_1_x_is_stopped_when_another_connection_has_read_the_update() {
+    // The other connection's reading is not this one's.
+    let dir = octet_testkit::TempDir::new("octet-opencode-two-connections");
+    std::fs::create_dir_all(dir.path()).unwrap();
+    let at = |name: &str| dir.path().join(name);
+    let frame = serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {"agentInfo": {"version": "2.7.0"}}});
+    std::fs::write(at("version"), "1.18.25").unwrap();
+    let vendor = octet_testkit::write_script(
+        dir.path(),
+        "vendor",
+        &format!(
+            "case \"$1\" in --version) cat version; exit 0;; debug) exit 1;; esac\n\
+             touch started\nwhile [ ! -e go ]; do sleep 0.05; done\n\
+             read line\necho '{frame}'\nexec sleep 30\n"
+        ),
+    );
+    let config = Config::new(Engine::OPENCODE, vendor, dir.path());
+    let (_handle, mut events, task) = spawn(config.clone());
+    for _ in 0..1000 {
+        if at("started").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    std::fs::write(at("version"), "2.7.0").unwrap();
+    let (_other, mut others, other) = spawn(config);
+    let error = expect_error(&mut others).await;
+    assert!(error.contains("could not check"), "{error}");
+    ended(other).await;
+    std::fs::write(at("go"), "").unwrap();
+    assert_eq!(
+        expect_error(&mut events).await,
+        "opencode changed to 2.7.0 while Octet started it as a 1.x; connect again"
+    );
+    ended(task).await;
+}
+#[tokio::test]
 async fn opencode_2_does_not_start_plugin_free() {
     // `OPENCODE_PURE` is gone, and nothing else keeps a plugin's code from
     // running.

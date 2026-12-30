@@ -46,8 +46,8 @@ pub use image::{
 };
 pub use mode::Mode;
 pub use opencode::{
-    OPENCODE_VERIFIED_VERSIONS, opencode_built_in_commands, opencode_command_expansion,
-    opencode_stray_reply,
+    Generation as OpencodeGeneration, OPENCODE_VERIFIED_VERSIONS, opencode_built_in_commands,
+    opencode_command_expansion, opencode_stray_reply,
 };
 
 /// The longest prompt, in bytes, a user may type (or a command may send as
@@ -265,6 +265,8 @@ pub struct Prepared {
     /// behind `env`; in subscription mode a key-shaped credential inherited
     /// from Octet's environment. It prints redacted.
     pub secret: Option<Secret>,
+    /// Which opencode the launch is for, for [`Config::opencode`].
+    pub opencode: Option<OpencodeGeneration>,
 }
 
 /// Prints the names in `env` but never their values, which may be a key.
@@ -278,6 +280,7 @@ impl std::fmt::Debug for Prepared {
             .field("env", &names)
             .field("env_remove", &self.env_remove)
             .field("secret", &self.secret)
+            .field("opencode", &self.opencode)
             .finish()
     }
 }
@@ -482,6 +485,9 @@ pub struct Config {
     /// Notices the session shows first, before its own: what the caller
     /// decided while setting it up (the sign-in a resume fell back to).
     pub start_notices: Vec<String>,
+    /// Which opencode this connection starts (opencode only), as the
+    /// session's `prepare` step read it; a caller leaves it `None`.
+    pub opencode: Option<OpencodeGeneration>,
 }
 /// Whether the vendor's plugins load, and whether their hooks run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -518,6 +524,7 @@ impl Config {
             trust_workspace: None,
             auth: Auth::Subscription,
             start_notices: Vec::new(),
+            opencode: None,
         }
     }
 }
