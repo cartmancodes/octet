@@ -3,7 +3,7 @@
 use octet_gate::{
     claude_fixture_allow, claude_fixture_hook_response, claude_fixture_mcp_response,
     claude_fixture_mcp_tool_allow, codex_fixture_allow, codex_fixture_user_input,
-    opencode_fixture_allow, opencode_is_fixture_request,
+    opencode_fixture_allow, opencode_is_fixture_request, opencode_major, opencode_version,
 };
 use serde_json::json;
 use std::path::Path;
@@ -145,4 +145,22 @@ fn opencode_allows_only_the_fixture_write_and_only_once() {
         octet_engine::live::opencode_stray_reply(&fixture).unwrap()["result"]["outcome"]["optionId"],
         "reject"
     );
+}
+
+#[test]
+fn opencode_versions_are_read_in_both_forms() {
+    // 1.x prints the number alone, 2.x names itself first.
+    for (printed, version, major) in [
+        ("1.18.25", "1.18.25", 1),
+        ("opencode v2.7.0", "2.7.0", 2),
+        ("2.0.0\n", "2.0.0", 2),
+        ("opencode v10.1.0-beta.2", "10.1.0-beta.2", 10),
+    ] {
+        assert_eq!(opencode_version(printed), Some(version), "{printed}");
+        assert_eq!(opencode_major(printed), Some(major), "{printed}");
+    }
+    for printed in ["", "unknown", "opencode", "v", "2", "opencode vtwo.1", ".1"] {
+        assert_eq!(opencode_version(printed), None, "{printed}");
+        assert_eq!(opencode_major(printed), None, "{printed}");
+    }
 }

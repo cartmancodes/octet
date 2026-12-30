@@ -1402,3 +1402,73 @@ fn help_prints_the_usage_and_every_scenario() {
         }
     }
 }
+
+#[test]
+fn command_expansion_is_unsupported_where_octet_refuses_commands() {
+    let vendor = ScriptedOpencode::new("octet-gate-expansion-unsupported");
+    for (printed, why) in [
+        (
+            "opencode v2.7.0",
+            "scenario is unsupported by opencode 2.7.0: Octet sends no opencode commands",
+        ),
+        (
+            "opencode v3.0.0",
+            "scenario is unsupported by opencode 3.0.0: Octet sends no opencode commands",
+        ),
+        ("garbage", "cannot read opencode's version"),
+    ] {
+        vendor.says("version", printed);
+        let output = vendor.output("command-expansion", &[]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{printed}: {output:?}");
+        assert!(stderr.contains(why), "{printed}: {stderr}");
+        // As for any unsupported scenario: no evidence, and nothing started.
+        assert!(output.stdout.is_empty(), "{printed}: {output:?}");
+        assert!(!vendor.root.path().join("stdin").exists(), "{printed}");
+    }
+}
+
+#[test]
+fn the_evidence_names_opencodes_version_bare_and_whether_octet_lists_it() {
+    let vendor = ScriptedOpencode::new("octet-gate-version");
+    let frames = [json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}})];
+    for (printed, version, verified) in [
+        ("1.18.25", "1.18.25", true),
+        ("opencode v1.18.25", "1.18.25", true),
+        ("opencode v2.0.1", "2.0.1", false),
+        ("garbage", "garbage", false),
+    ] {
+        vendor.says("version", printed);
+        let (code, evidence) = vendor.run("initialize", &frames);
+        assert_eq!(code, Some(0), "{evidence}");
+        assert_eq!(evidence["version"], version);
+        assert_eq!(evidence["verified"], verified, "{printed}");
+    }
+}
+
+#[test]
+fn lockdown_checks_what_octet_reads_of_a_command_only_where_octet_sends_them() {
+    let vendor = ScriptedOpencode::new("octet-gate-lockdown-version");
+    let echo = json!({"toolCallId":"c1","title":"echo fixture","kind":"execute","rawInput":{"command":"echo fixture"}});
+    // 2.x lists its configuration's sources in `debug config`, has no
+    // `debug skill`, and Octet reads neither there.
+    vendor.says("config", "[]");
+    std::fs::remove_file(vendor.root.path().join("skill")).unwrap();
+    let frames = opencode_frames(vec![opencode_ask(0, &echo)]);
+    vendor.says("version", "opencode v2.7.0");
+    let (code, evidence) = vendor.run("lockdown", &frames);
+    assert_eq!(code, Some(0), "{evidence}");
+    // On 1.x, or a version nobody can read, the check stands.
+    for printed in ["1.18.25", "garbage"] {
+        vendor.says("version", printed);
+        let (code, evidence) = vendor.run("lockdown", &frames);
+        assert_eq!(code, Some(1), "{printed}: {evidence}");
+        assert!(
+            evidence["status"]
+                .as_str()
+                .unwrap()
+                .contains("debug config"),
+            "{evidence}"
+        );
+    }
+}

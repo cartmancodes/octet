@@ -11,7 +11,8 @@ use octet_gate::{
     Evidence, GateError, GateProcess, antigravity, claude_fixture_allow,
     claude_fixture_hook_response, claude_fixture_mcp_response, claude_fixture_mcp_tool_allow,
     codex_fixture_allow, codex_fixture_user_input, opencode_fixture_allow,
-    opencode_is_fixture_request, opencode_is_lockdown_request, opencode_task_allow,
+    opencode_is_fixture_request, opencode_is_lockdown_request, opencode_major, opencode_task_allow,
+    opencode_version,
 };
 use serde_json::{Value, json};
 use std::{
@@ -267,10 +268,30 @@ impl Drop for Workspace {
     }
 }
 
-async fn version(binary: &Path) -> String {
+/// Why `scenario` cannot run on the opencode whose `--version` printed
+/// `printed`; `None` when it can.
+fn opencode_unsupported(scenario: &str, printed: &str) -> Option<String> {
+    if scenario != "command-expansion" {
+        return None;
+    }
+    let (Some(version), Some(major)) = (opencode_version(printed), opencode_major(printed)) else {
+        return Some(format!(
+            "cannot read opencode's version, which {scenario} depends on"
+        ));
+    };
+    (major >= 2).then(|| {
+        format!(
+            "scenario is unsupported by opencode {version}: Octet sends no opencode commands \
+             on opencode 2 or later, so there is no expansion to check"
+        )
+    })
+}
+
+/// The first line `binary --version` prints within `limit`.
+async fn version(binary: &Path, limit: Duration) -> String {
     let mut command = tokio::process::Command::new(binary);
     command.arg("--version").kill_on_drop(true);
-    tokio::time::timeout(Duration::from_secs(3), command.output())
+    tokio::time::timeout(limit, command.output())
         .await
         .ok()
         .and_then(Result::ok)
@@ -1579,9 +1600,11 @@ fn opencode_stopped(scenario: &str, stop: &str, turn: &OpencodeTurn) -> bool {
 /// Runs the scenario's first connection: a session in Octet's `ask` agent
 /// on the free model, and its one prompt, checked; for `command-expansion`,
 /// its commands in opencode's `build` agent, with what they did in `extra`.
+/// `commands` says whether Octet sends opencode's commands on this version.
 async fn opencode(
     gate: &mut GateProcess,
     (scenario, model): (&str, &str),
+    commands: bool,
     cwd: &Path,
     extra: &mut Value,
 ) -> Result<(), GateError> {
@@ -1631,9 +1654,11 @@ async fn opencode(
         )),
         // Octet checks a command against its definition using the
         // description opencode lists it with.
-        "lockdown" if acp.gate_command.as_deref() != Some(GATE_COMMAND_DESCRIPTION) => Err(
-            GateError::Protocol("opencode does not list the gate command with its description"),
-        ),
+        "lockdown" if commands && acp.gate_command.as_deref() != Some(GATE_COMMAND_DESCRIPTION) => {
+            Err(GateError::Protocol(
+                "opencode does not list the gate command with its description",
+            ))
+        }
         _ => Ok(()),
     }
 }
@@ -1675,8 +1700,9 @@ async fn opencode_reopen(
 type OpencodeRun = (String, Evidence, u64, bool, Value);
 
 /// Runs an opencode scenario: one connection, and for `resume` and `fork` a
-/// second, in a new process.
-async fn run_opencode(opt: &Opt, cwd: &Path, deadline: Instant) -> OpencodeRun {
+/// second, in a new process. `major` is opencode's major version, if it
+/// could be read.
+async fn run_opencode(opt: &Opt, cwd: &Path, deadline: Instant, major: Option<u64>) -> OpencodeRun {
     let spawn = |resume: Option<&str>| {
         let (args, env) = vendor_launch(opt, cwd, resume);
         GateProcess::spawn(
@@ -1702,8 +1728,11 @@ async fn run_opencode(opt: &Opt, cwd: &Path, deadline: Instant) -> OpencodeRun {
         }
     };
     let model = opt.model.as_deref().unwrap_or(OPENCODE_MODEL);
-    let mut result = opencode(&mut gate, (&opt.scenario, model), cwd, &mut extra).await;
-    if result.is_ok() && opt.scenario == "lockdown" {
+    // Octet sends no commands on opencode 2 or later, so nothing it would
+    // read of one is checked there. An unreadable version is checked.
+    let commands = major.is_none_or(|major| major < 2);
+    let mut result = opencode(&mut gate, (&opt.scenario, model), commands, cwd, &mut extra).await;
+    if result.is_ok() && opt.scenario == "lockdown" && commands {
         result = opencode_command_contract(opt, cwd).await;
     }
     let mut evidence = gate.evidence().clone();
@@ -1970,6 +1999,17 @@ async fn run() -> i32 {
             return 2;
         }
     };
+    let opencode = opt.engine == Engine::OPENCODE;
+    // Read first: which scenarios and checks apply depends on it.
+    let printed = if opencode {
+        version(&opt.binary, OPENCODE_SESSION_LIMIT).await
+    } else {
+        String::new()
+    };
+    if opencode && let Some(why) = opencode_unsupported(&opt.scenario, &printed) {
+        eprintln!("{why}");
+        return 2;
+    }
     let workspace = match Workspace::create(opt.workdir.clone()) {
         Ok(workspace) => workspace,
         Err(message) => {
@@ -1978,7 +2018,6 @@ async fn run() -> i32 {
         }
     };
     let cwd = workspace.path.clone();
-    let opencode = opt.engine == Engine::OPENCODE;
     if opencode && locked_down(&opt.scenario) {
         let written = fs::write(cwd.join("opencode.json"), LOCKDOWN_PROJECT_CONFIG)
             .and_then(|()| fs::write(cwd.join(LOCKDOWN_USER_CONFIG), LOCKDOWN_USER_RULE));
@@ -1999,7 +2038,7 @@ async fn run() -> i32 {
     let deadline = started + opt.timeout;
     let antigravity = opt.engine == Engine::ANTIGRAVITY;
     let (mut status, evidence, replayed, cleaned, extra) = if opencode {
-        run_opencode(&opt, &cwd, deadline).await
+        run_opencode(&opt, &cwd, deadline, opencode_major(&printed)).await
     } else if antigravity {
         let (status, evidence, cleaned, extra) = run_antigravity(&opt, &cwd, deadline).await;
         (status, evidence, 0, cleaned, extra)
@@ -2035,11 +2074,15 @@ async fn run() -> i32 {
         extra["version"]
             .as_str()
             .map_or_else(|| "unknown".to_owned(), str::to_owned)
+    } else if opencode {
+        opencode_version(&printed).unwrap_or(&printed).to_owned()
     } else {
-        version(&opt.binary).await
+        version(&opt.binary, Duration::from_secs(3)).await
     };
     let mut record = json!({"engine":opt.engine.as_str(),"scenario":opt.scenario,"version":version,"host":env::consts::OS,"arch":env::consts::ARCH,"status":status,"events":evidence.events,"approval_requests":evidence.approval_requests,"mcp_calls":evidence.mcp_calls,"hook_calls":evidence.hook_calls,"compact_boundaries":evidence.compact_boundaries,"agent_messages":evidence.agent_messages,"late_usage_turns":evidence.late_usage_turns,"tool_only_turns":evidence.tool_only_turns,"user_questions":evidence.user_questions,"failure_kind":evidence.failure_kind,"fixture_write":fixture_write,"child_cleanup":cleaned,"elapsed_ms":started.elapsed().as_millis()});
     if opencode {
+        record["verified"] =
+            json!(OPENCODE_VERIFIED_VERSIONS.contains(&record["version"].as_str().unwrap_or("")));
         record["sessions"] = json!(evidence.sessions);
         record["sessions_left"] = json!(sessions_left);
         record["stop_reasons"] = json!(evidence.stop_reasons);

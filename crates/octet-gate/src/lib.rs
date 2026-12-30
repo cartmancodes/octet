@@ -495,3 +495,19 @@ pub fn claude_fixture_hook_response(value: &Value) -> Option<Value> {
         json!({"type":"control_response","response":{"subtype":"success","request_id":value.get("request_id")?,"response":{"continue":true}}}),
     )
 }
+
+/// The bare version in what `opencode --version` prints: 1.x prints the
+/// number alone (`1.18.25`), 2.x names itself first (`opencode v2.7.0`).
+/// `None` for anything else.
+pub fn opencode_version(printed: &str) -> Option<&str> {
+    let word = printed.split_whitespace().last()?;
+    let version = word.strip_prefix('v').unwrap_or(word);
+    let (major, rest) = version.split_once('.')?;
+    let numeric = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    (numeric(major) && rest.starts_with(|c: char| c.is_ascii_digit())).then_some(version)
+}
+
+/// The major version in what `opencode --version` prints, in either form.
+pub fn opencode_major(printed: &str) -> Option<u64> {
+    opencode_version(printed)?.split('.').next()?.parse().ok()
+}

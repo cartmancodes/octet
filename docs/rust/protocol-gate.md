@@ -140,6 +140,16 @@ for itself is rejected. In every opencode scenario a completed `task` call
 fails the run. Against opencode 1.18.25 with `task` allowed, the subagent
 ran `echo fixture` with no permission request, and this scenario failed.
 
+`command-expansion` runs only on opencode 1.x. Octet sends no opencode
+commands on opencode 2 or later (a command's turn there runs after its
+prompt has ended, where Octet cannot follow it), so on such a version the
+gate says the scenario is unsupported, with the reason, and exits 2 without
+starting a session. For the same reason `lockdown` checks there neither
+`debug config` and `debug skill` nor the listing of its command: Octet
+reads none of them. The gate reads the version from `opencode --version`
+first, in either form (`1.18.25`, `opencode v2.7.0`); when it cannot read
+one, `command-expansion` does not run and `lockdown` checks everything.
+
 `command-expansion` checks what Octet's command check assumes of opencode
 (`crates/octet-engine/src/live/opencode/commands.rs`). Its user rule (through
 `OPENCODE_CONFIG`) defines six throwaway commands whose templates and
@@ -285,7 +295,8 @@ command or skill in `ask` and `accept-edits`. When opencode updates:
 
 The evidence goes to stdout as one JSON object; its `status` starts with
 `passed` when the vendor behaved as the drivers expect. For opencode it
-also lists the sessions the run opened (`sessions`), any still in
+`version` is the bare number, and `verified` says whether Octet lists it
+(`VERIFIED_VERSIONS`). It also lists the sessions the run opened (`sessions`), any still in
 opencode's history after the cleanup (`sessions_left`; a run that leaves one
 fails), each prompt's `stopReason` (`stop_reasons`) and the updates a resume
 replayed before its first prompt (`replayed_updates`). For Antigravity a
@@ -296,7 +307,7 @@ replayed before its first prompt (`replayed_updates`). For Antigravity a
 | --- | --- |
 | 0 | The scenario passed |
 | 1 | The vendor did something else, or (Antigravity) the run was `unproven`; the evidence says what |
-| 2 | A usage error, or the fixture workspace could not be set up |
+| 2 | A usage error, a scenario the engine or its version does not support, or the fixture workspace could not be set up |
 
 ## Offline tests
 
