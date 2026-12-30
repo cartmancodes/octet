@@ -69,15 +69,10 @@ pub(crate) fn clip(text: &str, chars: usize) -> String {
     text.chars().take(chars).collect()
 }
 
-/// `value` as one plain argument: not empty, no whitespace or control characters, no `;` or `#`
-/// (tmux's separator and format character), and not shaped like an option.
+/// `value` as one plain argument, by the rule `--resume` itself applies
+/// ([`octet_core::model::plain_word`]).
 fn token(what: &str, value: &str) -> Result<(), Refusal> {
-    let plain = !value.is_empty()
-        && !value.starts_with('-')
-        && !value
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || c == ';' || c == '#');
-    if plain {
+    if octet_core::model::plain_word(value) {
         Ok(())
     } else {
         Err((Code::Invalid, format!("Invalid {what}")))

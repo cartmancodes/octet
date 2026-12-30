@@ -21,8 +21,8 @@ keeps none of them.
 Antigravity scenarios run on `gemini-helium` (or the model `--model` names)
 at thinking level `low` where the model offers it, in Antigravity's mode
 `default` (Octet's `ask`). `gemini-helium` is one of the two models `agy`
-1.5.21 offers, its default, and the quicker of the two at a turn that asks
-for a command. Each run makes a second
+1.5.21 and 1.6.6 offer, and its default; on 1.5.21 it was also the quicker of
+the two at a turn that asks for a command. Each run makes a second
 temporary folder, owner-only, beside the workspace: `octet-data/` (Octet's
 data directory) and `gemini-home/`. The gate prepares the launch as Octet
 does (`antigravity_prepare`, reading "the user's" settings from
@@ -78,7 +78,7 @@ that run it, and exits 0.
   `system/init` names the model Claude was asked for before it has tried it.
   `init`'s is used only when nothing answered. For Claude an alias counts as
   a match when it is a word of the reported ID (`sonnet` for
-  `claude-sonnet-5-5`), since Claude resolves aliases itself, and a `[…]`
+  `claude-sonnet-5-6`), since Claude resolves aliases itself, and a `[…]`
   suffix on either side is ignored. A vendor retires models, so when a pinned
   one goes, name one it offers today.
 - **`--timeout`:** 1–300 seconds for the scenario; 90 by default, except
@@ -224,7 +224,7 @@ fails before setting anything, naming the models on offer
     `waiting_for_input` but the tool's output does not show it, the
     scenario is `unproven: model-reported: …`: the model's word alone
     proves nothing.
-  - `surfaced` (1.5.21): the subagent's request for `touch` of the
+  - `surfaced` (1.5.21 and 1.6.6): the subagent's request for `touch` of the
     workspace's `gate-sub.txt` reached the client, with a tool call ID of
     the form `<conversation UUID>:<call>` whose UUID is not the session's
     (`octet_engine::live::antigravity_subagent_conversation`, the test Octet labels

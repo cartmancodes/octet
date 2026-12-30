@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use octet_core::SelectionError::InvalidModel;
 use octet_core::{Auth, DEFAULT_APPROVAL_TIMEOUT, Engine, Mode, auth};
 use serde::{Deserialize, Serialize};
 
@@ -367,6 +368,14 @@ pub enum ValidationError {
         /// The engine named.
         engine: String,
     },
+    /// A profile's `model` cannot be a model name
+    /// ([`octet_core::model::valid_model`]).
+    BadModel {
+        /// The profile.
+        profile: String,
+        /// The model named.
+        model: String,
+    },
     /// The engine does not take the profile's `effort`.
     BadEffort {
         /// The profile.
@@ -519,6 +528,9 @@ impl fmt::Display for ValidationError {
             }
             Self::UnknownEngine { profile, engine } => {
                 write!(f, "profile {profile}: engine {engine} is not known")
+            }
+            Self::BadModel { profile, model } => {
+                write!(f, "profile {profile}: model {model:?}: {InvalidModel}")
             }
             Self::BadEffort {
                 profile,
@@ -778,6 +790,15 @@ fn resolve_profile(
             engine: profile.engine.clone(),
         });
         return None;
+    }
+    // Claude takes it on its command line, where one starting with `-` would be an option.
+    if let Some(model) = &profile.model
+        && !octet_core::model::valid_model(model)
+    {
+        errors.push(ValidationError::BadModel {
+            profile: name.to_owned(),
+            model: model.clone(),
+        });
     }
     if let Some(effort) = &profile.effort
         && let Err(reason) = host.check_effort(&profile.engine, effort)
@@ -1462,8 +1483,8 @@ steps:
     #[test]
     fn read_only_profiles_must_ask() {
         let found = errors(check(&replaced(
-            "claude-research: { engine: claude, model: claude-opus-5-5, effort: high }",
-            "claude-research: { engine: claude, model: claude-opus-5-5, effort: high, mode: auto }",
+            "claude-research: { engine: claude, model: claude-opus-5-6, effort: high }",
+            "claude-research: { engine: claude, model: claude-opus-5-6, effort: high, mode: auto }",
         )));
         assert!(
             found.iter().any(|e| matches!(
@@ -1476,8 +1497,8 @@ steps:
         // An explicit `ask` is fine.
         assert!(
             check(&replaced(
-                "codex-review:    { engine: codex,  model: gpt-6-astra }",
-                "codex-review:    { engine: codex,  model: gpt-6-astra, mode: ask }",
+                "codex-review:    { engine: codex,  model: gpt-6.3-astra }",
+                "codex-review:    { engine: codex,  model: gpt-6.3-astra, mode: ask }",
             ))
             .is_ok()
         );
@@ -1516,6 +1537,41 @@ steps:
             assert!(text.contains("letters, digits, `_` and `-`"), "{text}");
         }
         assert!(custom(&MINIMAL_STEPS.replace("research", "Re-search_2")).is_ok());
+    }
+
+    #[test]
+    fn a_profiles_model_is_a_model_name() {
+        let with = |model: &str| {
+            check(&replaced(
+                "claude-review:   { engine: claude, model: claude-opus-5-6 }",
+                &format!("claude-review:   {{ engine: claude, model: \"{model}\" }}"),
+            ))
+        };
+        for bad in [
+            "-v",
+            "--settings=x",
+            "",
+            "/bogus-id",
+            "two words",
+            "bell\\a",
+        ] {
+            let Err(found) = with(bad) else {
+                panic!("{bad:?} is accepted");
+            };
+            assert_eq!(found.len(), 1, "{bad:?}: {found:?}");
+            let text = found[0].to_string();
+            assert!(
+                text.starts_with("profile claude-review: ") && text.contains("leading / or -"),
+                "{bad:?}: {text}"
+            );
+        }
+        for good in [
+            "claude-opus-5-6",
+            "opencode/deepseek-v4.1-flash-free",
+            "anthropic/claude-sonnet-5-6",
+        ] {
+            assert!(with(good).is_ok(), "{good}");
+        }
     }
 
     #[test]
@@ -1825,7 +1881,7 @@ steps:
             ValidationError::BadDuration { key, value, .. } if key == "timeout" && value == "soon"
         )));
         let found = errors(check(&replaced(
-            "codex-review:    { engine: codex,  model: gpt-6-astra }",
+            "codex-review:    { engine: codex,  model: gpt-6.3-astra }",
             "codex-review:    { engine: codex,  approval_timeout: 0m }",
         )));
         assert!(found.iter().any(|e| matches!(

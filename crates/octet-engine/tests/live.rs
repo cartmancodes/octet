@@ -6170,13 +6170,18 @@ async fn antigravity_an_unverified_version_is_noticed_once() {
     assert_eq!(
         notices,
         [concat!(
-            "Octet has not been checked against Antigravity 9.9.9 (checked: 1.5.5, 1.5.21). ",
+            "Octet has not been checked against Antigravity 9.9.9 (checked: 1.5.5, 1.5.21, 1.6.6). ",
             "If a command or an edit runs without asking in ask or accept-edits, ",
             "Octet cancels the turn and stops sending prompts"
         )]
     );
-    let (_dir, c) = antigravity(serde_json::Value::Null);
-    assert!(unverified(&agy_two_turns(c).await).is_empty());
+    for checked in [
+        serde_json::Value::Null,
+        serde_json::json!({"version": "1.6.6"}),
+    ] {
+        let (_dir, c) = antigravity(checked);
+        assert!(unverified(&agy_two_turns(c).await).is_empty());
+    }
 }
 #[tokio::test]
 async fn antigravity_an_unverified_version_is_noticed_once_per_process() {
@@ -8529,8 +8534,8 @@ async fn codex_a_resumed_threads_model_its_catalog_does_not_list_is_noted_as_the
 
 #[tokio::test]
 async fn codex_a_hidden_model_counts_as_listed_but_stays_out_of_the_picker() {
-    // Codex's picker leaves out models that work (`gpt-5.6-terra`); its
-    // list names them when asked for hidden ones too.
+    // Codex's picker can leave out a model Codex still accepts; its list
+    // names such models when asked for hidden ones too.
     let mut c = config();
     c.model = Some(scenario::CODEX_HIDDEN_MODEL.into());
     let (handle, mut events, task) = spawn(c);
