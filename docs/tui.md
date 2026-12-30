@@ -884,6 +884,13 @@ still used, since Codex may take a model it does not list. Models Codex marks
 hidden (such as `gpt-5.6-terra`) count as listed but, as in Codex's own
 picker, stay out of the model picker.
 
+On opencode 2.x, a model set in a session becomes the one opencode starts its
+next new session with, in opencode itself too; opencode 1.x kept it to the
+session. Octet sets one only when you chose it (`--model`, `/model`, the
+phone's choice, a fleet step's `model`, or the model you had chosen for a
+session you reopen with `/resume`) and the session is not on it already, never
+to connect or to read the model list.
+
 `/model` alone, or typing `/model ` (with the space), opens the model picker
 above the prompt box: every provider's models, the current provider's first,
 each as `name · provider · display name`, with the model in use marked `●`

@@ -9000,3 +9000,30 @@ async fn an_opencode_2_probe_that_gives_up_deletes_its_session_over_the_protocol
     assert_eq!(last["params"], json!({"sessionId": "s1"}));
     assert!(!dir.path().join("cli-delete").exists());
 }
+#[tokio::test]
+async fn octet_sets_an_opencode_model_only_when_one_was_chosen() {
+    // On 2.x a model set over the protocol becomes the one opencode's next
+    // session starts with.
+    let dir = opencode_version_workspace("octet-opencode-2-model", "2.7.0");
+    let set = dir.path().join("next-default-model");
+    let mut c = opencode();
+    c.cwd = dir.path().to_path_buf();
+    // Connecting, also to an old session, with no model chosen.
+    for resume in [None, Some("ses-old".to_owned())] {
+        c.resume = resume;
+        let (handle, mut events, task) = spawn(c.clone());
+        wait_for(&mut events, |e| matches!(e, Event::Ready { .. })).await;
+        stop(&handle, task).await;
+        assert!(!set.exists());
+    }
+    c.resume = None;
+    // Reading the model list, whatever model the session uses.
+    c.model = Some("openai/gpt-fixture".into());
+    probe(c.clone(), PROBE_LIMIT).await.unwrap();
+    assert!(!set.exists());
+    // The user's choice is set, once it differs from the current one.
+    let (handle, mut events, task) = spawn(c);
+    wait_for(&mut events, |e| matches!(e, Event::Ready { .. })).await;
+    stop(&handle, task).await;
+    assert_eq!(std::fs::read_to_string(&set).unwrap(), "openai/gpt-fixture");
+}

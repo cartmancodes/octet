@@ -482,6 +482,10 @@ impl OpencodeFixture {
             }
             Some("model") => {
                 value.clone_into(&mut self.model);
+                if two() {
+                    // 2.7.0 starts the user's next session with it.
+                    fs::write("next-default-model", value).unwrap();
+                }
                 // A model's effort starts at its default, as in opencode.
                 self.effort =
                     (value == MODEL_FREE || value == scenario::OPENCODE_GATED).then(first_effort);
