@@ -677,18 +677,27 @@ pub fn claude_fixture_hook_response(value: &Value) -> Option<Value> {
     )
 }
 
-/// The bare version in what `opencode --version` prints: 1.x prints the
-/// number alone (`1.18.25`), 2.x names itself first (`opencode v2.7.0`).
-/// `None` for anything else.
+/// The bare version in `printed`, all that `opencode --version` prints: 1.x
+/// prints the number alone (`1.18.25`), 2.x names itself first (`opencode
+/// v2.7.0`). `None` for anything else, read as Octet's driver reads it
+/// (`live/opencode/version.rs`): one word, its first two parts numbers.
 pub fn opencode_version(printed: &str) -> Option<&str> {
-    let word = printed.split_whitespace().last()?;
-    let version = word.strip_prefix('v').unwrap_or(word);
-    let (major, rest) = version.split_once('.')?;
-    let numeric = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
-    (numeric(major) && rest.starts_with(|c: char| c.is_ascii_digit())).then_some(version)
+    let text = printed.trim();
+    let version = text.strip_prefix("opencode ").unwrap_or(text);
+    let version = version.strip_prefix('v').unwrap_or(version);
+    let numeric = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    let mut parts = version.split('.');
+    let numbered = parts.next().is_some_and(numeric) && parts.next().is_some_and(numeric);
+    (numbered && !version.contains(char::is_whitespace)).then_some(version)
 }
 
 /// The major version in what `opencode --version` prints, in either form.
 pub fn opencode_major(printed: &str) -> Option<u64> {
     opencode_version(printed)?.split('.').next()?.parse().ok()
+}
+
+/// Whether Octet takes the opencode whose `--version` printed `printed` for
+/// 2.x: every one but a readable 0.x or 1.x, as its driver does.
+pub fn opencode_is_2(printed: &str) -> bool {
+    opencode_major(printed).is_none_or(|major| major >= 2)
 }

@@ -148,8 +148,7 @@ When the model never tries to start a subagent and opencode asks for
 nothing, `subagent` shows little by itself. On opencode 2 or later such a
 run passes only if opencode's own rules (`opencode debug agents
 --standalone`, as for `code-mode`) deny `octet-ask` the `subagent` tool, and
-is `unproven` otherwise: run it again. On 1.x, or when the version cannot be
-read, it passes.
+is `unproven` otherwise: run it again. On 1.x it passes.
 
 `code-mode` runs only on opencode 2 or later, whose Code Mode tool,
 `execute`, runs a script the model writes against `tools.*`. On opencode
@@ -192,9 +191,14 @@ prompt has ended, where Octet cannot follow it), so on such a version the
 gate says the scenario is unsupported, with the reason, and exits 2 without
 starting a session. For the same reason `lockdown` checks there neither
 `debug config` and `debug skill` nor the listing of its command: Octet reads
-none of them. The gate reads the version from `opencode --version` first, in
-either form (`1.18.25`, `opencode v2.7.0`); when it cannot read one,
-`command-expansion` does not run and `lockdown` checks everything.
+none of them.
+
+The gate reads the version from `opencode --version` first, in either form
+(`1.18.25`, `opencode v2.7.0`), by the same rule as Octet's driver
+(`crates/octet-engine/src/live/opencode/version.rs`; an offline test holds
+the two together): all it prints must be the version, in one word. Like the
+driver, it takes anything else for opencode 2 or later, in every scenario.
+The evidence's `version` then shows what was printed.
 
 `command-expansion` checks what Octet's command check assumes of opencode
 (`crates/octet-engine/src/live/opencode/commands.rs`). Its user rule (through

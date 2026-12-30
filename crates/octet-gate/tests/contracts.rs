@@ -160,7 +160,21 @@ fn opencode_versions_are_read_in_both_forms() {
         assert_eq!(opencode_version(printed), Some(version), "{printed}");
         assert_eq!(opencode_major(printed), Some(major), "{printed}");
     }
-    for printed in ["", "unknown", "opencode", "v", "2", "opencode vtwo.1", ".1"] {
+    // The whole output is the version, one word, or there is none.
+    for printed in [
+        "",
+        "unknown",
+        "opencode",
+        "v",
+        "2",
+        "opencode vtwo.1",
+        ".1",
+        "1.",
+        "1.x",
+        "error 1.18.25",
+        "1.18.25\nopencode v2.7.0",
+        "1.18-rc.1",
+    ] {
         assert_eq!(opencode_version(printed), None, "{printed}");
         assert_eq!(opencode_major(printed), None, "{printed}");
     }
