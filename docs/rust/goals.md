@@ -23,7 +23,18 @@ Start Octet normally, for example:
 
 Esc/Ctrl+C pauses an active goal while interrupting its turn. Failed turns and
 the 200-turn guard also pause it. Once the guard is reached, set a new goal to
-continue. Anything that reconnects the session pauses an active goal: `/model`,
+continue.
+
+A goal that makes no progress also pauses by itself: after three goal turns in
+a row that completed without the completion marker and in which no tool ran. A
+command, an edit or any other tool call that ran restarts the count, even if it
+failed; a request that Octet, you or Codex's own review declined does not.
+Codex reports only its commands, file changes and MCP calls to Octet as tools,
+so a turn that only searched the web counts as one with no tool. Octet says that
+the goal made no progress and how to go on: `/goal resume` tries again, with the
+count at zero, and `/goal clear` drops the goal.
+
+Anything that reconnects the session pauses an active goal: `/model`,
 `/reconnect`, `/fork`, `/resume`, `/mode full-access` or a Claude `/effort`
 change; a new connection never continues a goal by itself. Switching providers
 retains the objective but starts fresh vendor context; earlier conversation is

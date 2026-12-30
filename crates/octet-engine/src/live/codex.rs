@@ -105,6 +105,10 @@ pub(super) struct CodexProtocol {
     pending_steer: VecDeque<String>,
     /// Each `fileChange` item's paths from its start, for its approval; cleared as the turn ends.
     file_changes: HashMap<String, Vec<String>>,
+    /// The MCP server of each elicitation Octet declined this turn. Codex then
+    /// fails the call that asked, and the request names no item, only its
+    /// server.
+    declined_servers: Vec<String>,
     /// Each listed model's default reasoning effort, by its selection.
     model_efforts: HashMap<String, String>,
     /// The effort Codex's config names.
@@ -324,13 +328,7 @@ impl Protocol for CodexProtocol {
                         }
                     }
                     "commandExecution" | "fileChange" | "mcpToolCall" => {
-                        let started = method == "item/started";
-                        if started && item["type"] == "fileChange" && self.file_changes.len() < 64 {
-                            let id = one_line(item["id"].as_str().unwrap_or_default());
-                            self.file_changes.insert(id, change_paths(item));
-                        }
-                        self.last_text_item = None;
-                        core.emit(Event::Tool(codex_tool_call(item, started)))?;
+                        self.tool_item(core, item, method == "item/started")?;
                     }
                     _ => {}
                 }
@@ -341,6 +339,7 @@ impl Protocol for CodexProtocol {
                     return Ok(());
                 }
                 self.file_changes.clear();
+                self.declined_servers.clear();
                 let status = v
                     .pointer("/params/turn/status")
                     .and_then(Value::as_str)
@@ -793,9 +792,30 @@ impl CodexProtocol {
         self.release_ready(core)
     }
 
+    /// A tool item's start or end, as a call.
+    fn tool_item(&mut self, core: &Core, item: &Value, started: bool) -> Result<(), DriverError> {
+        if started && item["type"] == "fileChange" && self.file_changes.len() < 64 {
+            let id = one_line(item["id"].as_str().unwrap_or_default());
+            self.file_changes.insert(id, change_paths(item));
+        }
+        self.last_text_item = None;
+        let mut call = codex_tool_call(item, started);
+        if call.phase == ToolPhase::Failed
+            && item["type"] == "mcpToolCall"
+            && let Some(at) = self
+                .declined_servers
+                .iter()
+                .position(|server| item["server"] == server.as_str())
+        {
+            self.declined_servers.remove(at);
+            call.phase = ToolPhase::Declined;
+        }
+        core.emit(Event::Tool(call))
+    }
+
     /// A request from Codex: an approval for the running turn is shown to the
     /// user; anything else gets a stray reply.
-    async fn server_request(&self, core: &mut Core, v: Value) -> Result<(), DriverError> {
+    async fn server_request(&mut self, core: &mut Core, v: Value) -> Result<(), DriverError> {
         let method = v["method"].as_str().unwrap_or("");
         let approval = matches!(
             method,
@@ -817,6 +837,13 @@ impl CodexProtocol {
         }
         if let Some(reply) = stray(&v) {
             let notice = format!("Request declined: {}", short(method));
+            core.note_declined(&v);
+            if let Some(server) = v.pointer("/params/serverName").and_then(Value::as_str)
+                && this_turn
+                && self.declined_servers.len() < 64
+            {
+                self.declined_servers.push(server.to_owned());
+            }
             core.send(reply).await?;
             core.emit(Event::Notice(notice))?;
         }
@@ -979,16 +1006,16 @@ pub(super) fn codex_tool_detail(item: &Value, phase: &str) -> String {
     }
     limited(&text)
 }
-/// A Codex tool item as a call: running when `started`, else done or failed by its status
-/// and exit code.
+/// A Codex tool item as a call: running when `started`, else done, failed or declined by its
+/// status and exit code.
 pub(super) fn codex_tool_call(item: &Value, started: bool) -> ToolCall {
     let kind = item["type"].as_str().unwrap_or("tool");
-    let failed = matches!(item["status"].as_str(), Some("failed" | "declined"))
-        || item["exitCode"].as_i64().is_some_and(|code| code != 0);
-    let phase = match (started, failed) {
-        (true, _) => ToolPhase::Running,
-        (false, true) => ToolPhase::Failed,
-        (false, false) => ToolPhase::Done,
+    let phase = match item["status"].as_str() {
+        _ if started => ToolPhase::Running,
+        Some("declined") => ToolPhase::Declined,
+        Some("failed") => ToolPhase::Failed,
+        _ if item["exitCode"].as_i64().is_some_and(|code| code != 0) => ToolPhase::Failed,
+        _ => ToolPhase::Done,
     };
     let target = match kind {
         "commandExecution" => item["command"].as_str(),
@@ -1301,13 +1328,20 @@ mod tests {
         for failed in [
             json!({"id":"c","type":"commandExecution","status":"completed","exitCode":101}),
             json!({"id":"c","type":"commandExecution","status":"failed"}),
-            json!({"id":"c","type":"fileChange","status":"declined","changes":[]}),
             json!({"id":"c","type":"mcpToolCall","status":"failed","tool":"echo"}),
         ] {
             assert_eq!(
                 codex_tool_call(&failed, false).phase,
                 ToolPhase::Failed,
                 "{failed}"
+            );
+        }
+        for kind in ["fileChange", "commandExecution"] {
+            let declined = json!({"id":"c","type":kind,"status":"declined","changes":[]});
+            assert_eq!(
+                codex_tool_call(&declined, false).phase,
+                ToolPhase::Declined,
+                "{kind}"
             );
         }
         let change = json!({"path":"a.rs","kind":"update","diff":""});

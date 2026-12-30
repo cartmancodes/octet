@@ -441,8 +441,10 @@ impl Signals {
 }
 /// Applies a vendor event, then advances a goal whose turn just ended.
 async fn session_event(app: &mut App, vendor: &dyn Vendor, event: octet_core::Event) {
-    if let octet_core::Event::Text(text) = &event {
-        app.goals.observe_text(text);
+    match &event {
+        octet_core::Event::Text(text) => app.goals.observe_text(text),
+        octet_core::Event::Tool(call) => app.goals.observe_tool(call.phase),
+        _ => {}
     }
     let outcome = match &event {
         octet_core::Event::Finished { outcome } => Some(outcome.clone()),

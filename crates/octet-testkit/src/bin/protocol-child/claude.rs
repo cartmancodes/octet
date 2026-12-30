@@ -182,6 +182,14 @@ impl ClaudeFixture {
                 emit(&claude_delta(&reply));
                 emit(&claude_result(self.sid, &reply));
             }
+            // The `TOOL_ASKED` script: the refusal, or a command that failed.
+            Some(scenario::TOOL_ASKED_ID) => {
+                let result = answer["message"].as_str().unwrap_or("exit 1");
+                emit(
+                    &json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_asked","content":result,"is_error":true}]}}),
+                );
+                emit(&claude_result(self.sid, ""));
+            }
             _ => {}
         }
     }
@@ -205,6 +213,15 @@ impl ClaudeFixture {
             scenario::APPROVAL => {
                 emit(&claude_init(sid));
                 emit(&claude_permission(scenario::APPROVAL_ID));
+            }
+            scenario::TOOL_ASKED => {
+                emit(&claude_init(sid));
+                emit(
+                    &json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_asked","name":"Bash","input":{"command":"false"}}]}}),
+                );
+                let mut ask = claude_permission(scenario::TOOL_ASKED_ID);
+                ask["request"]["tool_use_id"] = json!("toolu_asked");
+                emit(&ask);
             }
             scenario::APPROVAL_CANCEL => {
                 emit(&claude_init(sid));

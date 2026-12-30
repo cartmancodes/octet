@@ -52,6 +52,11 @@ pub const PARAMS: &str = "params";
 pub const TOOL: &str = "tool";
 /// Codex, Claude, opencode and Antigravity: one tool whose result is an error.
 pub const TOOL_FAIL: &str = "tool-fail";
+/// Claude: a command that asks first, naming its call. Denied, its result is
+/// the refusal; allowed, it runs and fails.
+pub const TOOL_ASKED: &str = "tool-asked";
+/// Claude: the request ID of the `TOOL_ASKED` script's permission request.
+pub const TOOL_ASKED_ID: &str = "perm-3";
 /// Claude: a turn that ends with a background task running; when the task
 /// finishes, Claude starts a turn of its own that replies
 /// [`BACKGROUND_REPLY`].
@@ -254,6 +259,15 @@ pub const GOAL: &str = "fixture-goal";
 pub const GOAL_HOLD: &str = "fixture-hold";
 /// Goal objective: fail each goal turn.
 pub const GOAL_FAIL: &str = "fixture-fail";
+/// Goal objective: Codex and Claude answer every goal turn without the
+/// completion marker and run no tool.
+pub const GOAL_STALL: &str = "fixture-stall";
+/// Goal objective: Codex answers as for [`GOAL_STALL`], but the goal's second
+/// turn runs a command.
+pub const GOAL_STALL_TOOL: &str = "fixture-stall-tool";
+/// Goal objective: Codex answers as for [`GOAL_STALL`], and every turn tries
+/// an MCP tool whose elicitation Octet declines.
+pub const GOAL_STALL_DECLINED: &str = "fixture-stall-declined";
 /// How every goal prompt starts; `octet_core::goal::PROMPT_PREFIX` must
 /// match (a test in octet-core pins it).
 pub const GOAL_PROMPT_PREFIX: &str = "Octet active goal: ";

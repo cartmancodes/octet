@@ -1137,7 +1137,10 @@ sent. This is a model-reported audit,
 not independent verification. `/goal` or `/goal status` shows state; `/goal pause`,
 `/goal resume`, `/goal complete` (request an audit turn), and `/goal clear` manage
 it. Esc/Ctrl+C pauses an active goal while interrupting its current turn. Failed
-turns and the 200-turn guard also pause it. State is stored in a private goal
+turns and the 200-turn guard also pause it, and so do three goal turns in a row
+that end without the marker and in which no tool ran (a declined request is not
+a tool that ran): Octet then says the goal made no progress, and `/goal resume`
+gives it three more such turns. State is stored in a private goal
 file per workspace alongside the preview journals. On restart, an active goal
 loads paused and needs `/goal resume`; no inference starts automatically.
 There is no token-budget option yet because the two drivers do not expose a
@@ -1169,8 +1172,8 @@ with a write of its own, so the text before it is not held for its sync), and
 `--rpc` writes the lines of everything ready at once with one write.
 
 Tool activity is journaled as `tool` records, `{id, name, target, phase,
-detail}`, with `phase` one of `running`, `done` or `failed`, so a call's start
-and end share an `id`; a vendor frame that changes nothing a call shows (Antigravity
+detail}`, with `phase` one of `running`, `done` or `failed` (a declined call is `failed`
+too), so a call's start and end share an `id`; a vendor frame that changes nothing a call shows (Antigravity
 repeats a call's running state up to three times) is neither shown nor journaled
 again. An `approval` record carries `id`, `detail` and a
 `summary`, `{action, command, files, cwd, scope}`, the same facts the dialog

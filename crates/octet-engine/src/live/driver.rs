@@ -662,6 +662,7 @@ impl<P: Protocol> Driver<P> {
         };
         core.send(core.answer(&pending.wire, allow)).await?;
         if allow && P::allow_withheld(&pending.wire) {
+            core.note_declined(&pending.wire);
             core.emit(Event::Notice(format!(
                 "{} offered no way to allow this request once; Octet refused it instead",
                 core.config.engine.title()

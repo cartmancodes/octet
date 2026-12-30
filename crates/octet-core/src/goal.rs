@@ -1,11 +1,15 @@
 //! Durable, provider-neutral goal state. A vendor turn is never resumed merely
 //! because a goal file exists; the user explicitly resumes after restart.
-use crate::{GoalError, Outcome};
+use crate::{GoalError, Outcome, ToolPhase};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 /// Turns a goal may take before it pauses for the user.
 pub const MAX_GOAL_TURNS: u32 = 200;
+/// Goal turns in a row that may end without the completion marker and without
+/// running a tool before the goal pauses: it is making no progress, and each
+/// turn is paid for.
+pub const MAX_IDLE_TURNS: u32 = 3;
 /// How every goal prompt starts. The fake vendors recognise goal prompts
 /// by it (`octet_testkit::scenario::GOAL_PROMPT_PREFIX`).
 pub const PROMPT_PREFIX: &str = "Octet active goal: ";
@@ -61,6 +65,9 @@ pub struct Goal {
     status: Status,
     turns: u32,
     evidence: String,
+    /// The latest turns in a row that ran no tool and did not complete the
+    /// goal. Not saved: a loaded goal is paused, and resuming starts it again.
+    idle_turns: u32,
 }
 
 /// The most evidence a goal keeps, in characters.
@@ -98,6 +105,7 @@ impl Goal {
             status: Status::Active,
             turns: 0,
             evidence: String::new(),
+            idle_turns: 0,
         })
     }
     /// What to achieve, on one line.
@@ -135,7 +143,7 @@ impl Goal {
                 "Audit the entire objective against the work and tests. Fix remaining gaps before claiming completion."
             }
             GoalStep::Continue => {
-                "Continue the objective from the existing vendor conversation. Make concrete progress and verify it."
+                "Continue the objective from this conversation so far. Make concrete progress and verify it."
             }
         };
         format!(
@@ -150,8 +158,9 @@ impl Goal {
     }
     /// Count one completed vendor turn and decide whether another turn is needed.
     /// A turn that ends after a pause still counts and may record completion,
-    /// but never continues.
-    pub fn finish_turn(&mut self, outcome: &Outcome, assistant: &str) -> bool {
+    /// but never continues. `ran_tool` is whether a tool ran in the turn:
+    /// [`MAX_IDLE_TURNS`] in a row without one pause the goal.
+    pub fn finish_turn(&mut self, outcome: &Outcome, assistant: &str, ran_tool: bool) -> bool {
         if self.status == Status::Complete {
             return false;
         }
@@ -174,11 +183,23 @@ impl Goal {
                 return false;
             }
         }
-        if self.turns >= MAX_GOAL_TURNS {
+        self.idle_turns = if ran_tool {
+            0
+        } else {
+            self.idle_turns.saturating_add(1)
+        };
+        if self.turns >= MAX_GOAL_TURNS || self.idle_turns >= MAX_IDLE_TURNS {
             self.status = Status::Paused;
             return false;
         }
         self.status == Status::Active
+    }
+    /// Paused with [`MAX_IDLE_TURNS`] idle turns behind it, and turns left to
+    /// resume with.
+    fn stalled(&self) -> bool {
+        self.status == Status::Paused
+            && self.idle_turns >= MAX_IDLE_TURNS
+            && self.turns < MAX_GOAL_TURNS
     }
     /// A short status for `/goal status`.
     pub fn summary(&self) -> String {
@@ -347,6 +368,8 @@ pub struct GoalRunner {
     /// The goal turn running, with its streamed text so far; `None` when no
     /// turn works on the goal.
     turn: Option<String>,
+    /// A tool ran in that turn.
+    ran_tool: bool,
 }
 
 impl GoalRunner {
@@ -421,13 +444,20 @@ impl GoalRunner {
             output.drain(..start);
         }
     }
+    /// Where a tool call of a goal turn now is. One that finished ran, well or
+    /// badly; one that was declined did not.
+    pub fn observe_tool(&mut self, phase: ToolPhase) {
+        self.ran_tool |= matches!(phase, ToolPhase::Done | ToolPhase::Failed);
+    }
     /// The user sent an ordinary prompt; it works on the goal only while active.
     pub fn user_prompt_sent(&mut self) {
         self.turn = self.is_active().then(String::new);
+        self.ran_tool = false;
     }
     /// A goal prompt was sent; its turn works on the goal.
     pub fn goal_prompt_sent(&mut self) {
         self.turn = Some(String::new());
+        self.ran_tool = false;
     }
     /// A new connection: no turn is running.
     pub fn reset_turn(&mut self) {
@@ -451,7 +481,7 @@ impl GoalRunner {
             return Ok(());
         };
         if let Some(goal) = &mut self.goal {
-            goal.finish_turn(&Outcome::Failed, &output);
+            goal.finish_turn(&Outcome::Failed, &output, self.ran_tool);
         }
         self.save_or_pause().await
     }
@@ -466,7 +496,8 @@ impl GoalRunner {
         let Some(goal) = &mut self.goal else {
             return Ok(Next::Idle);
         };
-        let more = goal.finish_turn(outcome, &output);
+        let was_active = goal.status == Status::Active;
+        let more = goal.finish_turn(outcome, &output, self.ran_tool);
         self.save_or_pause().await?;
         let Some(goal) = &self.goal else {
             return Ok(Next::Idle);
@@ -476,6 +507,12 @@ impl GoalRunner {
                 prompt: goal.prompt(GoalStep::Continue),
                 display: format!("Goal continuation · turn {}", goal.turns + 1),
             }
+        } else if was_active && goal.stalled() {
+            Next::Stopped(format!(
+                "Goal paused: no progress for {MAX_IDLE_TURNS} turns in a row (no tool ran, and the \
+                 goal was not reported complete). /goal resume tries again; /goal clear drops it.\n{}",
+                goal.summary()
+            ))
         } else {
             Next::Stopped(goal.summary())
         })
@@ -552,6 +589,7 @@ impl GoalRunner {
             return Err(GoalError::TurnGuard);
         }
         goal.status = Status::Active;
+        goal.idle_turns = 0;
         let prompt = goal.prompt(step);
         self.save_or_pause()
             .await
@@ -623,6 +661,130 @@ mod tests {
             runner.turn_finished(&Outcome::Completed).await.unwrap(),
             Next::Stopped(summary) if summary.contains("Status: Complete")
         ));
+    }
+    /// Runs one completed goal turn that answers `text` after calls that ended in `tools`.
+    async fn turn(runner: &mut GoalRunner, text: &str, tools: &[ToolPhase]) -> Next {
+        runner.goal_prompt_sent();
+        for phase in tools {
+            runner.observe_tool(ToolPhase::Running);
+            runner.observe_tool(*phase);
+        }
+        runner.observe_text(text);
+        runner.turn_finished(&Outcome::Completed).await.unwrap()
+    }
+    /// The goal turn, counted from 1, after which a goal whose turns end in `tools` pauses.
+    async fn pauses_at(tools: &[&[ToolPhase]]) -> Option<usize> {
+        let mut runner = runner_with_goal();
+        for (at, tools) in tools.iter().enumerate() {
+            if let Next::Stopped(_) = turn(&mut runner, "DONE", tools).await {
+                assert_eq!(runner.goal().unwrap().status(), Status::Paused);
+                return Some(at + 1);
+            }
+        }
+        None
+    }
+    #[tokio::test]
+    async fn a_goal_that_runs_no_tool_pauses_after_three_turns_and_says_how_to_go_on() {
+        let mut runner = runner_with_goal();
+        for _ in 0..2 {
+            assert!(matches!(
+                turn(&mut runner, "DONE", &[]).await,
+                Next::Continue { .. }
+            ));
+        }
+        // Different words are no progress either.
+        let Next::Stopped(notice) = turn(&mut runner, "Nothing left to do.", &[]).await else {
+            panic!("a goal that makes no progress went on");
+        };
+        assert!(!runner.is_active());
+        assert!(
+            notice.starts_with("Goal paused: no progress for 3 turns in a row"),
+            "{notice}"
+        );
+        for way in ["/goal resume", "/goal clear", "Status: Paused"] {
+            assert!(notice.contains(way), "{way}: {notice}");
+        }
+    }
+    #[tokio::test]
+    async fn only_a_tool_that_ran_restarts_the_count() {
+        use ToolPhase::{Declined, Done, Failed, Running};
+        let none: &[ToolPhase] = &[];
+        // It ran in the second turn, well or badly.
+        for ran in [&[Done][..], &[Failed], &[Declined, Done], &[Done, Declined]] {
+            assert_eq!(
+                pauses_at(&[none, ran, none, none, none, none]).await,
+                Some(5),
+                "{ran:?}"
+            );
+        }
+        // It never ran, or nothing says it did.
+        for not in [&[Declined][..], &[Declined, Declined], &[Running]] {
+            assert_eq!(pauses_at(&[not, not, not, not]).await, Some(3), "{not:?}");
+        }
+        assert_eq!(pauses_at(&[&[Done][..]; 20]).await, None);
+    }
+    #[tokio::test]
+    async fn a_resumed_goal_counts_its_idle_turns_from_zero() {
+        for step in [GoalStep::Continue, GoalStep::Audit] {
+            let mut runner = runner_with_goal();
+            for _ in 0..3 {
+                turn(&mut runner, "DONE", &[]).await;
+            }
+            assert!(!runner.is_active());
+            runner.resume(step).await.unwrap();
+            for _ in 0..2 {
+                assert!(matches!(
+                    turn(&mut runner, "DONE", &[]).await,
+                    Next::Continue { .. }
+                ));
+            }
+            assert!(matches!(
+                turn(&mut runner, "DONE", &[]).await,
+                Next::Stopped(_)
+            ));
+            assert_eq!(runner.goal().unwrap().turns(), 6);
+        }
+    }
+    #[tokio::test]
+    async fn a_third_idle_turn_with_the_marker_completes_the_goal() {
+        let mut runner = runner_with_goal();
+        for _ in 0..2 {
+            turn(&mut runner, "DONE", &[]).await;
+        }
+        let end = turn(&mut runner, "Checked.\n[[OCTET_GOAL_COMPLETE]]", &[]).await;
+        assert!(
+            matches!(&end, Next::Stopped(summary) if summary.contains("Status: Complete")
+                && !summary.contains("no progress")),
+            "{end:?}"
+        );
+    }
+    #[tokio::test]
+    async fn a_goal_the_user_paused_is_not_said_to_have_stalled() {
+        let mut runner = runner_with_goal();
+        for _ in 0..2 {
+            turn(&mut runner, "DONE", &[]).await;
+        }
+        runner.goal_prompt_sent();
+        runner.pause().await.unwrap();
+        let end = runner.turn_finished(&Outcome::Completed).await.unwrap();
+        assert!(
+            matches!(&end, Next::Stopped(summary) if !summary.contains("no progress")),
+            "{end:?}"
+        );
+    }
+    #[test]
+    fn no_goal_prompt_points_at_something_the_model_cannot_see() {
+        let goal = Goal::new("Ship").unwrap();
+        for step in [GoalStep::Begin, GoalStep::Continue, GoalStep::Audit] {
+            let prompt = goal.prompt(step).to_lowercase();
+            for outside in ["vendor", "existing"] {
+                assert!(!prompt.contains(outside), "{prompt}");
+            }
+        }
+        assert!(
+            goal.prompt(GoalStep::Continue)
+                .contains("Continue the objective from this conversation so far.")
+        );
     }
     #[test]
     fn goal_output_keeps_the_last_64_kib_on_a_char_boundary() {
@@ -698,12 +860,18 @@ mod tests {
         let mut goal = Goal::new("Ship the app").unwrap();
         assert!(goal.finish_turn(
             &Outcome::Completed,
-            "progress [[OCTET_GOAL_COMPLETE]] quoted here"
+            "progress [[OCTET_GOAL_COMPLETE]] quoted here",
+            true
         ));
-        assert!(goal.finish_turn(&Outcome::Completed, "Progress [[OCTET_GOAL_COMPLETE]]"));
+        assert!(goal.finish_turn(
+            &Outcome::Completed,
+            "Progress [[OCTET_GOAL_COMPLETE]]",
+            true
+        ));
         assert!(!goal.finish_turn(
             &Outcome::Completed,
-            "Verified build and tests.\n[[OCTET_GOAL_COMPLETE]]"
+            "Verified build and tests.\n[[OCTET_GOAL_COMPLETE]]",
+            true
         ));
         assert_eq!(goal.status, Status::Complete);
         assert_eq!(goal.turns, 3);
@@ -712,23 +880,24 @@ mod tests {
     fn turn_guard_and_failures_pause_without_continuing() {
         let mut goal = Goal::new("Ship the app").unwrap();
         goal.turns = MAX_GOAL_TURNS - 1;
-        assert!(!goal.finish_turn(&Outcome::Completed, "Still working"));
+        assert!(!goal.finish_turn(&Outcome::Completed, "Still working", true));
         assert_eq!(goal.status, Status::Paused);
         let mut failed = Goal::new("Ship the app").unwrap();
-        assert!(!failed.finish_turn(&Outcome::Failed, "Error"));
+        assert!(!failed.finish_turn(&Outcome::Failed, "Error", true));
         assert_eq!(failed.status, Status::Paused);
     }
     #[test]
     fn turns_ending_after_a_pause_are_counted_without_continuing() {
         let mut goal = Goal::new("Ship the app").unwrap();
         goal.status = Status::Paused;
-        assert!(!goal.finish_turn(&Outcome::Interrupted, ""));
+        assert!(!goal.finish_turn(&Outcome::Interrupted, "", true));
         assert_eq!((goal.turns, &goal.status), (1, &Status::Paused));
-        assert!(!goal.finish_turn(&Outcome::Completed, "Still working"));
+        assert!(!goal.finish_turn(&Outcome::Completed, "Still working", true));
         assert_eq!((goal.turns, &goal.status), (2, &Status::Paused));
         assert!(!goal.finish_turn(
             &Outcome::Completed,
-            "Verified tests.\n[[OCTET_GOAL_COMPLETE]]"
+            "Verified tests.\n[[OCTET_GOAL_COMPLETE]]",
+            true
         ));
         assert_eq!((goal.turns, &goal.status), (3, &Status::Complete));
     }
@@ -741,7 +910,8 @@ mod tests {
         let evidence = "🦀".repeat(4096);
         assert!(!goal.finish_turn(
             &Outcome::Completed,
-            &format!("{evidence}\n{COMPLETION_MARKER}")
+            &format!("{evidence}\n{COMPLETION_MARKER}"),
+            true
         ));
         store.save(&goal).await.unwrap();
         let restored = store.load().await.unwrap().unwrap();
@@ -823,7 +993,7 @@ mod tests {
             "{}\nTests pass and the release is tagged.\n{COMPLETION_MARKER}",
             "Working on it. ".repeat(1000)
         );
-        goal.finish_turn(&Outcome::Completed, &reply);
+        goal.finish_turn(&Outcome::Completed, &reply, true);
         assert_eq!(goal.status, Status::Complete);
         assert!(
             goal.evidence

@@ -6694,6 +6694,56 @@ async fn agy_answered(c: Config, answer: Option<bool>) -> (String, Vec<ToolCall>
     stop(&handle, task).await;
     (text, tools, notices)
 }
+/// The phases of the tool calls of the turn `prompt` starts in a session of
+/// `c`, each approval answered with `allow`.
+async fn phases_answered(c: Config, prompt: &str, allow: bool) -> Vec<ToolPhase> {
+    let (handle, mut events, task) = spawn(c);
+    wait_for(&mut events, |e| matches!(e, Event::Ready { .. })).await;
+    handle.send(Command::Prompt(prompt.into())).unwrap();
+    let mut phases = Vec::new();
+    loop {
+        match next(&mut events).await {
+            Event::Approval { id, .. } => handle.send(Command::Answer { id, allow }).unwrap(),
+            Event::Tool(call) => phases.push(call.phase),
+            Event::Finished { .. } => break,
+            Event::Error(error) => panic!("{error}"),
+            _ => {}
+        }
+    }
+    stop(&handle, task).await;
+    phases
+}
+#[tokio::test]
+async fn a_claude_call_the_user_denied_is_declined_and_one_that_ran_badly_failed() {
+    use ToolPhase::{Declined, Failed, Running};
+    let asked = scenario::TOOL_ASKED;
+    assert_eq!(
+        phases_answered(claude(), asked, false).await,
+        [Running, Declined]
+    );
+    assert_eq!(
+        phases_answered(claude(), asked, true).await,
+        [Running, Failed]
+    );
+}
+#[tokio::test]
+async fn a_codex_tool_whose_elicitation_octet_declined_is_declined() {
+    use ToolPhase::{Declined, Failed, Running};
+    let goal = |objective| {
+        format!(
+            "{}{objective}\n\nBegin the objective.",
+            scenario::GOAL_PROMPT_PREFIX
+        )
+    };
+    assert_eq!(
+        phases_answered(config(), &goal(scenario::GOAL_STALL_DECLINED), false).await,
+        [Running, Running, Declined, Declined]
+    );
+    assert_eq!(
+        phases_answered(config(), scenario::TOOL_FAIL, false).await,
+        [Running, Failed]
+    );
+}
 #[tokio::test]
 async fn antigravity_approval_allowed_sends_allow() {
     let (_dir, c) = antigravity(serde_json::Value::Null);
@@ -6721,7 +6771,7 @@ async fn antigravity_approval_denied_sends_deny() {
     assert_eq!(text, "deny");
     assert_eq!(
         tools.last().map(|t| t.phase),
-        Some(ToolPhase::Failed),
+        Some(ToolPhase::Declined),
         "{tools:?}"
     );
 }
@@ -6733,7 +6783,7 @@ async fn antigravity_approval_times_out_as_denied() {
     assert_eq!(text, "deny");
     assert_eq!(
         tools.last().map(|t| t.phase),
-        Some(ToolPhase::Failed),
+        Some(ToolPhase::Declined),
         "{tools:?}"
     );
     assert!(
@@ -7848,8 +7898,8 @@ async fn antigravity_a_denied_command_does_not_trip() {
     let seen = until_finished(&mut events).await;
     assert!(
         seen.iter()
-            .any(|e| matches!(e, Event::Tool(call) if call.phase == ToolPhase::Failed)),
-        "the command ended failed: {seen:?}"
+            .any(|e| matches!(e, Event::Tool(call) if call.phase == ToolPhase::Declined)),
+        "the command ended declined: {seen:?}"
     );
     assert_eq!(errors_of(&seen), Vec::<String>::new(), "{seen:?}");
     assert_eq!(outcome_of(&seen), Outcome::Completed);

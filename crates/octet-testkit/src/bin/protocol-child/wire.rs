@@ -11,8 +11,20 @@ pub(crate) fn emit(value: &Value) {
     stdout.flush().unwrap();
 }
 
-/// The reply to a `scenario::GOAL` prompt: a first step, then completion.
+/// The reply to a `scenario::GOAL` prompt (a first step, then completion) or
+/// to one that stalls (never the marker).
 pub(crate) fn goal_reply(text: &str) -> Option<&'static str> {
+    let stalls = [
+        scenario::GOAL_STALL,
+        scenario::GOAL_STALL_TOOL,
+        scenario::GOAL_STALL_DECLINED,
+    ];
+    if stalls
+        .iter()
+        .any(|goal| scenario::is_goal_prompt(text, goal))
+    {
+        return Some("DONE");
+    }
     if !scenario::is_goal_prompt(text, scenario::GOAL) {
         return None;
     }

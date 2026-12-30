@@ -120,6 +120,7 @@ async fn pausing_a_completed_goal_preserves_completion() {
     goal.finish_turn(
         &octet_core::Outcome::Completed,
         "Verified tests.\n[[OCTET_GOAL_COMPLETE]]",
+        true,
     );
     app.goals.set_goal(Some(goal));
     command(&mut app, "/goal pause").await;

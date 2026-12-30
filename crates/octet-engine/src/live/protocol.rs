@@ -3,13 +3,14 @@
 //! vendor implements `Protocol` in its own file and adds a provider row.
 use super::{
     ApprovalSummary, Command, Config, DriverError, EVENT_BYTES, Event, FINAL_WAIT, ImageAttachment,
-    Limits, Mode, Outcome, deadline_after, emit, mode::confirm_mode, redact::Redactor,
+    Limits, Mode, Outcome, ToolPhase, activity::one_line, deadline_after, emit, mode::confirm_mode,
+    redact::Redactor,
 };
 use crate::auth::Secret;
 use octet_proc::Process;
 use serde_json::Value;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::OsString,
     future::Future,
     path::Path,
@@ -57,6 +58,9 @@ pub(super) const COMPACTED: &str = "Context compacted";
 
 /// The most approvals waiting on the user at once; more are denied.
 pub(super) const MAX_PENDING_APPROVALS: usize = 8;
+
+/// The most declined tool calls remembered in one turn.
+const MAX_DECLINED: usize = 1024;
 
 /// A vendor approval shown to the user, denied when its deadline passes.
 pub(super) struct Pending {
@@ -143,6 +147,10 @@ pub(crate) struct Core {
     answer: fn(&Value, bool) -> Value,
     /// The protocol's deny with a reason, where the vendor takes one.
     deny: fn(&Value, &str) -> Value,
+    /// The tool calls whose requests were declined this turn, by ID: such a
+    /// call never ran, so its failure goes out as declined. A lock, because
+    /// requests are declined, and events go out, through `&self`.
+    declined: Mutex<HashSet<String>>,
     /// Set in key mode: every event passes through it on its way out. A
     /// lock, because events go out through `&self`.
     key_mode: Option<Mutex<KeyMode>>,
@@ -168,6 +176,7 @@ impl Core {
             compacting: false,
             answer: P::answer,
             deny: P::deny,
+            declined: Mutex::default(),
             key_mode: None,
         }
     }
@@ -194,8 +203,43 @@ impl Core {
         deliver(&self.tx, events).await;
     }
 
+    /// Notes that the vendor request `wire` was declined, so the call it
+    /// names (if it names one) did not run.
+    pub(super) fn note_declined(&self, wire: &Value) {
+        // Claude's, ACP's and Codex's name for it.
+        let call = [
+            "/request/tool_use_id",
+            "/params/toolCall/toolCallId",
+            "/params/itemId",
+        ]
+        .iter()
+        .find_map(|pointer| wire.pointer(pointer)?.as_str());
+        let mut declined = self.declined.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(call) = call
+            && declined.len() < MAX_DECLINED
+        {
+            declined.insert(one_line(call));
+        }
+    }
+
+    /// `event`, with the failure of a call that was declined told as that.
+    fn told_declined(&self, mut event: Event) -> Event {
+        if let Event::Tool(call) = &mut event
+            && call.phase == ToolPhase::Failed
+            && self
+                .declined
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains(&call.id)
+        {
+            call.phase = ToolPhase::Declined;
+        }
+        event
+    }
+
     /// Sends `event` to the interface; in key mode, masked.
     pub(super) fn emit(&self, event: Event) -> Result<(), DriverError> {
+        let event = self.told_declined(event);
         let Some(key_mode) = &self.key_mode else {
             return emit(&self.tx, event);
         };
@@ -227,6 +271,7 @@ impl Core {
     /// The wire reply denying a vendor approval, saying why where the vendor
     /// passes a reason on to the model.
     pub(super) fn deny(&self, wire: &Value, reason: &str) -> Value {
+        self.note_declined(wire);
         (self.deny)(wire, reason)
     }
 
@@ -310,6 +355,10 @@ impl Core {
         error: Option<String>,
     ) -> Result<(), DriverError> {
         self.phase = Phase::Idle;
+        self.declined
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
         self.close_all_pending()?;
         if let Some(error) = error {
             self.emit(Event::Error(error))?;

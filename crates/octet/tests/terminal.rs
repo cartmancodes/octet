@@ -4,6 +4,7 @@
     clippy::unwrap_used,
     reason = "test code: an unwrap that fails is the test failing"
 )]
+use octet_testkit::scenario;
 use std::{
     fs::{self, File},
     io::{Read, Write},
@@ -568,6 +569,51 @@ fn goals_continue_complete_and_reload_for_both_providers_in_every_mode() {
             p.finish();
         }
     }
+}
+
+/// `/goal <objective>` on the fake `engine` until its goal pauses: how many turns it took.
+fn turns_until_paused(engine: &str, objective: &str) -> u64 {
+    let binary = provider_fixture();
+    let mut p = Pty::spawn_with(&["--engine", engine, "--binary", binary.to_str().unwrap()]);
+    p.wait(|p| p.count("ready") == 1);
+    p.send(format!("/goal {objective}\r").as_bytes());
+    p.wait(|p| p.goal().is_some_and(|g| g["status"] == "paused"));
+    p.wait(|p| p.screen_shows("Goal paused: no progress for 3 turns in a row"));
+    let turns = p.goal().unwrap()["turns"].as_u64().unwrap();
+    // Paused, it can be resumed, and gets three more turns.
+    p.send(b"/goal resume\r");
+    p.wait(|p| {
+        p.goal()
+            .is_some_and(|g| g["turns"] == turns + 3 && g["status"] == "paused")
+    });
+    assert_eq!(p.count("started") as u64, turns + 3);
+    p.quit();
+    p.finish();
+    turns
+}
+
+#[test]
+fn a_codex_goal_that_makes_no_progress_pauses_by_itself() {
+    assert_eq!(turns_until_paused("codex", scenario::GOAL_STALL), 3);
+}
+
+#[test]
+fn a_claude_goal_that_makes_no_progress_pauses_by_itself() {
+    assert_eq!(turns_until_paused("claude", scenario::GOAL_STALL), 3);
+}
+
+#[test]
+fn a_command_that_ran_in_the_second_turn_restarts_the_goals_count() {
+    // It failed, but it ran.
+    assert_eq!(turns_until_paused("codex", scenario::GOAL_STALL_TOOL), 5);
+}
+
+#[test]
+fn a_request_octet_declined_does_not_restart_the_goals_count() {
+    assert_eq!(
+        turns_until_paused("codex", scenario::GOAL_STALL_DECLINED),
+        3
+    );
 }
 
 #[test]
