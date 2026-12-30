@@ -577,6 +577,19 @@ impl OpencodeFixture {
         );
     }
 
+    /// Runs the script of opencode 2.7.0's that the prompt `id`'s `text`
+    /// names, if it names one.
+    fn two_turn(&mut self, id: &Value, text: &str) -> bool {
+        if let Some(tool) = text.strip_prefix(scenario::OPENCODE_TOOL_ASKS) {
+            self.tool_asks(id, tool);
+        } else if text == scenario::OPENCODE_ENDS_CANCELLED {
+            end_cancelled(id);
+        } else {
+            return false;
+        }
+        true
+    }
+
     /// `OPENCODE_TOOL_ASKS`, for the prompt `id`: `tool`'s call and its
     /// permission request, as opencode 2.7.0 sends them.
     fn tool_asks(&mut self, id: &Value, tool: &str) {
@@ -633,8 +646,7 @@ impl OpencodeFixture {
             self.start_subtask(id);
             return;
         }
-        if let Some(tool) = text.strip_prefix(scenario::OPENCODE_TOOL_ASKS) {
-            self.tool_asks(id, tool);
+        if self.two_turn(id, text) {
             return;
         }
         if text.starts_with('/') {
@@ -643,7 +655,6 @@ impl OpencodeFixture {
         }
         match text {
             scenario::HOLD => self.held = Some(id.clone()),
-            scenario::OPENCODE_ENDS_CANCELLED => end_cancelled(id),
             scenario::OPENCODE_OTHER_PERMISSION => {
                 self.held = Some(id.clone());
                 self.awaiting = 1;

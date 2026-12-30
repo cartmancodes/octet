@@ -1670,13 +1670,12 @@ fn user_objects(user: Option<&str>) -> (Ordered, Ordered, Option<String>) {
 /// relative to it. A workspace whose path is itself a pattern gets no rule
 /// of its own, so there every edit asks.
 fn edits_in(cwd: &Path) -> String {
-    let mut rules = String::from(r#"{"*":"allow","/*":"ask""#);
-    if let Some(cwd) = cwd.to_str().filter(|cwd| !cwd.contains(['*', '?'])) {
-        let inside = Value::String(format!("{}/*", cwd.trim_end_matches('/')));
-        rules.push_str(&format!(r#",{inside}:"allow""#));
-    }
-    rules.push('}');
-    rules
+    let inside = cwd
+        .to_str()
+        .filter(|cwd| !cwd.contains(['*', '?']))
+        .map(|cwd| Value::String(format!("{}/*", cwd.trim_end_matches('/'))))
+        .map_or_else(String::new, |inside| format!(r#",{inside}:"allow""#));
+    format!(r#"{{"*":"allow","/*":"ask"{inside}}}"#)
 }
 
 /// Has opencode 2.x ignore, for this process, the approvals it saved when
