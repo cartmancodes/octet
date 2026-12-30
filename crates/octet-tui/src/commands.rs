@@ -841,7 +841,15 @@ pub(crate) fn mode_command(app: &mut App, vendor: &dyn Vendor, argument: &str) -
             Some(target) if target == app.conn.mode && target == Mode::FullAccess => {
                 app.note("Already in full-access mode");
             }
-            Some(target) if target == Mode::FullAccess || app.conn.mode == Mode::FullAccess => {
+            // A mode the vendor cannot switch to live reconnects too, and so
+            // does any on a session that has stopped: it may have been
+            // refused for the mode it was to start in.
+            Some(target)
+                if target == Mode::FullAccess
+                    || app.conn.mode == Mode::FullAccess
+                    || vendor.mode_needs_reconnect(target)
+                    || app.conn.is_stopped() =>
+            {
                 // Tightening out of full access is allowed once the vendor has
                 // stopped, so a session that failed can still leave it.
                 let can_switch =

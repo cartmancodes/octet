@@ -8891,7 +8891,12 @@ async fn an_opencode_2_session_that_left_the_asking_modes_does_not_switch_back()
     wait_for(&mut events, |e| matches!(e, Event::ModeChanged(_))).await;
     switch_to(&handle, &mut events, Mode::AcceptEdits).await;
     switch_to(&handle, &mut events, Mode::Ask).await;
+    assert!(!handle.mode_needs_reconnect(Mode::Ask));
     switch_to(&handle, &mut events, Mode::Auto).await;
+    // The interface asks this first, and reconnects.
+    assert!(handle.mode_needs_reconnect(Mode::Ask));
+    assert!(handle.mode_needs_reconnect(Mode::AcceptEdits));
+    assert!(!handle.mode_needs_reconnect(Mode::Auto));
     for target in [Mode::Ask, Mode::AcceptEdits] {
         handle.send(Command::SetMode(target)).unwrap();
         let notice = wait_for(&mut events, |e| {
@@ -8942,6 +8947,7 @@ async fn an_opencode_2_session_that_left_the_asking_modes_does_not_switch_back()
     let (handle, mut events, task) = opencode_session_in(&dir, Mode::Ask, Limits::default()).await;
     wait_for(&mut events, |e| matches!(e, Event::ModeChanged(_))).await;
     switch_to(&handle, &mut events, Mode::Auto).await;
+    assert!(!handle.mode_needs_reconnect(Mode::Ask));
     switch_to(&handle, &mut events, Mode::Ask).await;
     stop(&handle, task).await;
 }

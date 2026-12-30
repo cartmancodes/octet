@@ -51,6 +51,7 @@ fn start(config: Config, _limits: Limits, channels: Channels) -> BoxFuture<Resul
             events,
             key: _,
             tools_ran: _,
+            asks_anew: _,
         } = channels;
         demo(
             config.mode,

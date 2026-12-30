@@ -17,6 +17,7 @@ use std::{
     future::Future,
     path::{Path, PathBuf},
     process::Stdio,
+    sync::atomic::Ordering,
     time::Duration,
 };
 use tokio::time::Instant;
@@ -305,13 +306,19 @@ pub(super) struct OpencodeProtocol {
     subagent_quiet: Option<Instant>,
     /// That silence has been reported this turn.
     subagent_noted: bool,
-    /// opencode is a 2.x and the session has been sent to a mode that does
-    /// not ask, or started in one. What makes it ask is checked, and set,
-    /// only as it starts (see [`check`] and [`ignore_saved_approvals`]), and
-    /// the model may since have undone it: it could have given the session
-    /// permissions of its own, or the configuration a policy. So Octet does
-    /// not switch to a mode that asks.
-    left_asking: bool,
+}
+
+/// Notes a session of a 2.x that starts in, or is sent to, a `mode` that does
+/// not ask. What makes opencode ask is checked, and set, only as it starts
+/// (see [`check`] and [`ignore_saved_approvals`]), and the model may since
+/// have undone it: it could have given the session permissions of its own, or
+/// the configuration a policy. So Octet does not switch such a session to a
+/// mode that asks; the interface reconnects instead (see
+/// [`super::Handle::mode_needs_reconnect`]).
+fn note_left_asking(core: &Core, mode: Mode) {
+    if version::of(&core.config) == Generation::Two && !asks(mode) {
+        core.asks_anew.store(true, Ordering::SeqCst);
+    }
 }
 
 /// Why opencode's command `name` (`None`: one it did not name) cannot run
@@ -465,7 +472,7 @@ impl Protocol for OpencodeProtocol {
         if let Some(notice) = user_objects(user.as_deref()).2 {
             core.emit(Event::Notice(notice))?;
         }
-        self.left_asking = version::of(&core.config) == Generation::Two && !asks(core.config.mode);
+        note_left_asking(core, core.config.mode);
         let params = json!({"protocolVersion": 1, "clientCapabilities": {}});
         self.request(core, Outstanding::Initialize, "initialize", params)
             .await
@@ -527,7 +534,7 @@ impl Protocol for OpencodeProtocol {
         if self.switches.refuse_when_full(core, PROVIDER.title)? {
             return Ok(());
         }
-        if self.left_asking && asks(target) {
+        if core.asks_anew.load(Ordering::SeqCst) && asks(target) {
             let mode = target.label();
             core.emit(Event::Notice(format!(
                 "opencode did not switch to {mode}: this session has been in a mode that does \
@@ -538,7 +545,7 @@ impl Protocol for OpencodeProtocol {
             return core.emit(Event::ModeChanged(core.mode));
         }
         // Set as it is sent: opencode may apply it whatever its reply.
-        self.left_asking |= version::of(&core.config) == Generation::Two && !asks(target);
+        note_left_asking(core, target);
         let switch = Switch {
             target,
             mid_turn: core.phase.is_running(),

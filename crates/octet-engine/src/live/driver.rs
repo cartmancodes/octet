@@ -66,6 +66,7 @@ pub(super) async fn run<P: Protocol>(
         events,
         key,
         tools_ran,
+        asks_anew,
     } = channels;
     let engine = config.engine;
     if config.fork && !engine.provider().forks {
@@ -104,7 +105,7 @@ pub(super) async fn run<P: Protocol>(
     let command = child_process(&config, P::launch_args(&config), env, env_remove);
     let process = Process::spawn(&command).map_err(|e| cannot_start(engine, &e))?;
     let mut driver = Driver {
-        core: Core::new::<P>(config, limits, process, events, tools_ran),
+        core: Core::new::<P>(config, limits, process, events, (tools_ran, asks_anew)),
         protocol: P::default(),
         gate: TurnGate::default(),
         held: None,

@@ -980,7 +980,11 @@ pub(crate) fn cycle_mode(app: &mut App, vendor: &dyn Vendor) -> Action {
     } else if app.conn.mode_pending.is_some() {
         app.hint("Mode change pending; wait for the vendor to confirm");
     } else {
-        switch_mode(app, vendor, app.conn.mode.cycle());
+        let next = app.conn.mode.cycle();
+        if vendor.mode_needs_reconnect(next) {
+            return crate::commands::mode_command(app, vendor, next.label());
+        }
+        switch_mode(app, vendor, next);
     }
     Action::Continue
 }

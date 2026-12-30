@@ -568,6 +568,9 @@ async fn cancel_interrupts_before_saving_the_goal() {
         fn tools_ran(&self) -> u64 {
             0
         }
+        fn mode_needs_reconnect(&self, _: octet_core::Mode) -> bool {
+            false
+        }
         fn send(&self, _: Command) -> Result<(), octet_core::SendError> {
             Ok(())
         }

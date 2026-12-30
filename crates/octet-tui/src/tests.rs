@@ -142,25 +142,29 @@ fn only_the_first_waiting_approval_rings() {
     assert!(!should_alert(&app, &octet_core::Event::Started));
 }
 #[test]
-fn full_access_notice_says_what_the_reconnect_does() {
+fn mode_notice_says_what_the_reconnect_does() {
     use octet_core::Mode;
-    let entering = full_access_notice(Mode::FullAccess, Engine::CLAUDE, "session-1");
+    let entering = mode_notice(Mode::Ask, Mode::FullAccess, Engine::CLAUDE, "session-1");
     assert!(entering.starts_with("Full access:"), "{entering}");
     assert!(
         entering.ends_with("Reconnecting to the same session…"),
         "{entering}"
     );
     assert!(
-        full_access_notice(Mode::FullAccess, Engine::CLAUDE, "")
+        mode_notice(Mode::Ask, Mode::FullAccess, Engine::CLAUDE, "")
             .ends_with("Starting a new session (no session ID yet)…")
     );
     assert!(
-        full_access_notice(Mode::Ask, Engine::DEMO, "demo · offline")
+        mode_notice(Mode::FullAccess, Mode::Ask, Engine::DEMO, "demo · offline")
             .ends_with("Restarting the offline demo…")
     );
     assert!(
-        full_access_notice(Mode::Ask, Engine::CODEX, "thread")
+        mode_notice(Mode::FullAccess, Mode::Ask, Engine::CODEX, "thread")
             .starts_with("Leaving full access for ask.")
+    );
+    assert_eq!(
+        mode_notice(Mode::Auto, Mode::Ask, Engine::OPENCODE, "ses-1"),
+        "Mode → ask. Reconnecting to the same session…"
     );
 }
 #[tokio::test]
