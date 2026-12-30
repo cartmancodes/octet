@@ -251,6 +251,11 @@ pub const OPENCODE_TOOL_ASKS: &str = "opencode-tool-asks ";
 /// although opencode does not offer it: the three frames opencode 2.7.0 sends,
 /// the last a failure saying so; then the turn ends with a reply.
 pub const OPENCODE_UNAVAILABLE: &str = "opencode-unavailable ";
+/// opencode 2.x: followed by an ending, a subagent starts although the agent
+/// denies it, announced as opencode 2.7.0 announces one it then refuses; then
+/// it completes (`completes`), shows some output (`reports`), or nothing more
+/// comes (`silent`). The turn is held until it is cancelled.
+pub const OPENCODE_SUBAGENT: &str = "opencode-subagent ";
 /// opencode: end the turn `cancelled` although nobody cancelled it.
 pub const OPENCODE_ENDS_CANCELLED: &str = "opencode-ends-cancelled";
 /// opencode: run `ls` in `sub`, asking first as opencode 1.18.25 does: the

@@ -678,6 +678,8 @@ impl OpencodeFixture {
             self.tool_asks(id, tool);
         } else if let Some(tool) = text.strip_prefix(scenario::OPENCODE_UNAVAILABLE) {
             self.unavailable(id, tool);
+        } else if let Some(ending) = text.strip_prefix(scenario::OPENCODE_SUBAGENT) {
+            self.subagent(id, ending);
         } else if text == scenario::OPENCODE_ENDS_CANCELLED {
             end_cancelled(id);
         } else {
@@ -699,6 +701,21 @@ impl OpencodeFixture {
         ));
         emit(&acp_text(sid, scenario::OPENCODE_REPLY));
         end_turn(id);
+    }
+
+    /// `OPENCODE_SUBAGENT`, for the prompt `id`.
+    fn subagent(&mut self, id: &Value, ending: &str) {
+        self.held = Some(id.clone());
+        starts_unasked(&self.session, "subagent");
+        let status = match ending {
+            "completes" => "completed",
+            "reports" => "in_progress",
+            _ => return,
+        };
+        emit(&acp_update(
+            &self.session,
+            &json!({"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":status,"kind":"think","title":"subagent","locations":[],"rawInput":{"description":"t"},"content":[{"type":"content","content":{"type":"text","text":"done"}}]}),
+        ));
     }
 
     /// `OPENCODE_TOOL_ASKS`, for the prompt `id`: `tool`'s call and its

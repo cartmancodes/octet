@@ -4678,6 +4678,53 @@ async fn an_opencode_subagent_started_while_the_mode_asks_stops_the_turn() {
     );
     assert_eq!(outcome, Outcome::Failed);
 }
+/// How a turn on `prompt` ends in `mode` on a fake opencode 2.7.0 (its error,
+/// outcome and text), and how long it took.
+async fn opencode_2_turn(mode: Mode, prompt: &str) -> (Option<String>, Outcome, String, Duration) {
+    let dir = opencode_version_workspace("octet-opencode-2-subagent", "2.7.0");
+    let (handle, mut events, task) = opencode_session_in(&dir, mode, Limits::default()).await;
+    let sent = std::time::Instant::now();
+    let (error, outcome, text) =
+        turn_end(&handle, &mut events, Command::Prompt(prompt.into())).await;
+    let took = sent.elapsed();
+    stop(&handle, task).await;
+    (error, outcome, text, took)
+}
+#[tokio::test]
+async fn an_opencode_2_turn_goes_on_after_opencode_refused_a_subagent() {
+    // The three frames recorded from 2.7.0, whose asking agents deny it.
+    let prompt = format!("{}subagent", scenario::OPENCODE_UNAVAILABLE);
+    for mode in [Mode::Ask, Mode::AcceptEdits] {
+        let (error, outcome, text, _) = opencode_2_turn(mode, &prompt).await;
+        assert_eq!(error, None);
+        assert_eq!(outcome, Outcome::Completed);
+        assert_eq!(text, scenario::OPENCODE_REPLY);
+    }
+}
+#[tokio::test]
+async fn an_opencode_2_subagent_that_is_not_refused_stops_the_turn() {
+    let prompt = |ending: &str| format!("{}{ending}", scenario::OPENCODE_SUBAGENT);
+    for mode in [Mode::Ask, Mode::AcceptEdits] {
+        let refusal = format!(
+            "opencode did not refuse a subagent, although subagents are off in {}; what one does may \
+             never be put to you, so Octet stopped the turn. In auto, opencode's own permission \
+             settings decide",
+            mode.label()
+        );
+        // At once when it shows that it ran, after 2 s when nothing follows.
+        for (ending, from, to) in [
+            ("completes", 0, 1500),
+            ("reports", 0, 1500),
+            ("silent", 2000, 4000),
+        ] {
+            let (error, outcome, _, took) = opencode_2_turn(mode, &prompt(ending)).await;
+            assert_eq!(error.as_deref(), Some(refusal.as_str()), "{ending}");
+            assert_eq!(outcome, Outcome::Failed, "{ending}");
+            let took = took.as_millis();
+            assert!((from..to).contains(&took), "{ending}: {took} ms");
+        }
+    }
+}
 #[tokio::test]
 async fn an_opencode_subagent_in_auto_runs_until_cancelled() {
     let mut c = opencode();
