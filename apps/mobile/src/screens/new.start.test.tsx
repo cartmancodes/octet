@@ -11,7 +11,7 @@ import Session from "../../app/session/[id]";
 import { hear, launch, pairedStorage, type Rig } from "../testing/screenRig";
 import type { CatalogInfo, RecentInfo, RefusalCode } from "../protocol";
 import { FIRST_WAITING, FIRST_WAIT_MS } from "../firstPrompt";
-import { NO_MODELS } from "../recent";
+import { NO_LINK_MODELS, NO_MODELS } from "../recent";
 import { STARTED_TOAST } from "../start";
 import { octetStore } from "../store";
 import { hideToast, toastStore } from "../toast";
@@ -49,6 +49,15 @@ const MODELS: CatalogInfo["models"] = [
 const hearCatalog = async (rig: Rig, models = MODELS) => {
   await act(async () => {
     applyM(octetStore, [{ v: 1, type: "catalog", session: "live", catalog: catalog(models) }]);
+    rig.clock.advance(50);
+  });
+  await flush();
+};
+
+/** The Mac says which models a new session may use, as it does after its first list. */
+const hearModels = async (rig: Rig, models: unknown[] = MODELS) => {
+  await act(async () => {
+    rig.sockets.last.receive({ type: "models", models });
     rig.clock.advance(50);
   });
   await flush();
@@ -329,11 +338,70 @@ describe("New session", () => {
       expect(starts(rig)[0]).toMatchObject({ engine: "codex", model: "gpt" });
     });
 
-    it("with no models listed for the engine the model chip says so and stays on the default", async () => {
-      await open();
+    it("offers the models the Mac sent after a relaunch, with no conversation opened and no session running", async () => {
+      const rig = await open([]);
+      await answerRecent(rig, [{ engine: "claude", workspace: "/w/app", session: "s", title: "t", started: 1 }]);
+      await hearModels(rig);
+      await press(/^Model/);
+      expect(chip(/^Model/).props.accessibilityLabel).toBe("Model Sonnet");
+      await press(/^Engine/); // codex, which has no session either
+      await press(/^Model/);
+      expect(chip(/^Model/).props.accessibilityLabel).toBe("Model GPT");
+      await write("go");
+      await start();
+      expect(starts(rig)[0]).toMatchObject({ engine: "codex", model: "gpt" });
+    });
+
+    it("offers what the Mac sent last: a model that has gone is the default again, and an old catalog adds none", async () => {
+      const rig = await open();
+      await hearCatalog(rig, [{ engine: "claude", selection: "retired", name: "Retired", id: "" }]);
+      await hearModels(rig);
+      await press(/^Model/); // Sonnet
+      await hearModels(rig, [{ engine: "claude", selection: "opus", name: "Opus", id: "" }]);
+      const label = () => chip(/^Model/).props.accessibilityLabel;
+      const seen = [label()];
+      for (let i = 0; i < 2; i++) {
+        await press(/^Model/);
+        seen.push(label());
+      }
+      expect(seen).toEqual(["Model default model", "Model Opus", "Model default model"]);
+    });
+
+    it("reads the Mac's models as untrusted", async () => {
+      const rig = await open();
+      await hearModels(rig, [null, 7, {}, { engine: "nobody", selection: "x", name: "X", id: "" }, { engine: "claude", selection: 5 }, { engine: "claude", selection: "ok", name: "Bad\u202ename" }]);
+      await press(/^Model/);
+      expect(chip(/^Model/).props.accessibilityLabel).toBe("Model Badname");
       await press(/^Model/);
       expect(chip(/^Model/).props.accessibilityLabel).toBe("Model default model");
-      expect(toastStore.getState().toast?.text).toBe(NO_MODELS);
+    });
+
+    describe("with no models to choose from, the model chip stays on the default and says", () => {
+      const said = async () => {
+        await press(/^Model/);
+        expect(chip(/^Model/).props.accessibilityLabel).toBe("Model default model");
+        return toastStore.getState().toast?.text;
+      };
+      it("that the Mac has sent none, when it sent nothing (an older hub)", async () => {
+        await open();
+        expect(await said()).toBe(NO_MODELS);
+      });
+      it("the same when its list has none of the engine, though sessions run", async () => {
+        const rig = await open();
+        await hearModels(rig, [{ engine: "codex", selection: "gpt", name: "GPT", id: "" }]);
+        expect(await said()).toBe(NO_MODELS);
+      });
+      it("the same when its only one is the engine's own default", async () => {
+        const rig = await open();
+        await hearModels(rig, [{ engine: "claude", selection: "default", name: "Default", id: "" }]);
+        expect(await said()).toBe(NO_MODELS);
+      });
+      it("that the phone is not connected, while it is not", async () => {
+        const rig = await open();
+        await act(async () => rig.sockets.last.onclose?.(1006));
+        await flush();
+        expect(await said()).toBe(NO_LINK_MODELS);
+      });
     });
 
     it("sends no model when the catalog has none for the engine", async () => {

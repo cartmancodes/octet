@@ -8,6 +8,7 @@ mod git;
 mod keys;
 mod launch;
 mod link;
+mod models;
 mod push;
 mod relay;
 mod secure;

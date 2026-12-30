@@ -79,6 +79,11 @@ fn token(what: &str, value: &str) -> Result<(), Refusal> {
     }
 }
 
+/// Whether [`start`] takes `name` as a session's model.
+pub(crate) fn startable_model(name: &str) -> bool {
+    token("model", name).is_ok() && octet_core::model::valid_model(name)
+}
+
 /// The canonical form of `requested` if it is one of the `allowed` directories.
 ///
 /// # Errors

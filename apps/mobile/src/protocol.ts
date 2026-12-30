@@ -269,6 +269,13 @@ export interface CatalogFrame {
   catalog: CatalogInfo;
 }
 
+/** The models a new session may be started with, by provider: the Mac's last list of each provider's, then those only a running session lists, in a frame of at most `MAX_MESSAGE` bytes. Sent after the first `sessions` of a connection of the app in front, and again when it changes; a phone that does not know it passes it over, and an older hub never sends it. */
+export interface ModelsFrame {
+  v: 1;
+  type: "models";
+  models: ModelInfo[];
+}
+
 /** Recent sessions that can be resumed, answering the `recent` command `req`, and the workspaces a phone may start a session in (`hub.json`'s and the recent journals'). */
 export interface RecentFrame {
   v: 1;
@@ -624,6 +631,7 @@ export type ToPhone =
   | EventFrame
   | StateFrame
   | CatalogFrame
+  | ModelsFrame
   | RecentFrame
   | ChangesFrame
   | DiffFrame

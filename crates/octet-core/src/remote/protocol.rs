@@ -544,6 +544,16 @@ pub static MESSAGES: &[Message] = &[
         "A session's modes and models.",
     ),
     message(
+        "models",
+        ToPhone,
+        &[req("models", ObjectList("ModelInfo"))],
+        "The models a new session may be started with, by provider: the Mac's last list of each \
+         provider's, then those only a running session lists, in a frame of at most \
+         `MAX_MESSAGE` bytes. Sent after the first `sessions` of a connection of the app in \
+         front, and again when it changes; a phone that does not know it passes it over, and an \
+         older hub never sends it.",
+    ),
+    message(
         "recent",
         ToPhone,
         &[
@@ -1773,6 +1783,10 @@ pub fn state_frame(session: &str, state: &Value) -> Value {
 pub fn catalog_frame(session: &str, catalog: &Value) -> Value {
     frame("catalog", json!({ "session": session, "catalog": catalog }))
 }
+/// The `models` frame: each model a new session may be started with is a `ModelInfo`.
+pub fn models_frame(models: &[Value]) -> Value {
+    frame("models", json!({ "models": models }))
+}
 /// The `recent` frame answering the command `req`: each row is a `RecentInfo`, and `workspaces`
 /// are the folders a phone may start a session in.
 pub fn recent_frame(req: u64, items: &[Value], workspaces: &[String]) -> Value {
@@ -2248,6 +2262,10 @@ mod tests {
             ),
             (state_frame("1-2", &state), Direction::ToPhone),
             (catalog_frame("1-2", &catalog), Direction::ToPhone),
+            (
+                models_frame(catalog["models"].as_array().unwrap()),
+                Direction::ToPhone,
+            ),
             (
                 recent_frame(4, &[recent], &["/w".into()]),
                 Direction::ToPhone,

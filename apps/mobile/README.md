@@ -236,8 +236,10 @@ that was cut stays cut until the app is reopened.
 - **New session / Resume.** Tap the chips for the Mac, folder, engine and model, and mode, write
   the prompt and start; or resume a recent session. The folder chip offers the folders of the
   Mac's sessions and recent sessions, and those in its `hub.json` `workspaces`. The model chip
-  starts at the engine's own default and goes through the models that the Mac's running sessions
-  list for that engine; a change of engine takes it back to the default. The conversation opens at
+  starts at the engine's own default and goes through the models the Mac has for that engine: its
+  last list of them, and those a running session lists. No session of the engine need be running
+  or open on the phone. (A Mac with an older Octet sends only the models of the sessions opened
+  on the phone.) A change of engine takes it back to the default. The conversation opens at
   once, and the first prompt goes once the agent has connected (until then its Task line says
   `Connecting — your prompt goes next`). A session that stops first, or does not connect within
   60 s, gets the text back in its prompt, with a note. The 60 s count only while the phone is
