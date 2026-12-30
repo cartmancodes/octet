@@ -4692,14 +4692,45 @@ async fn opencode_2_turn(mode: Mode, prompt: &str) -> (Option<String>, Outcome, 
 }
 #[tokio::test]
 async fn an_opencode_2_turn_goes_on_after_opencode_refused_a_subagent() {
-    // The three frames recorded from 2.7.0, whose asking agents deny it.
-    let prompt = format!("{}subagent", scenario::OPENCODE_UNAVAILABLE);
-    for mode in [Mode::Ask, Mode::AcceptEdits] {
-        let (error, outcome, text, _) = opencode_2_turn(mode, &prompt).await;
-        assert_eq!(error, None);
-        assert_eq!(outcome, Outcome::Completed);
-        assert_eq!(text, scenario::OPENCODE_REPLY);
+    // The three frames recorded from 2.7.0, whose asking agents deny it: at
+    // once, and with a model that takes longer to write the call than
+    // opencode has to refuse it.
+    for prompt in [
+        format!("{}subagent", scenario::OPENCODE_UNAVAILABLE),
+        format!("{}refused-late", scenario::OPENCODE_SUBAGENT),
+    ] {
+        let (ask, accept_edits) = tokio::join!(
+            opencode_2_turn(Mode::Ask, &prompt),
+            opencode_2_turn(Mode::AcceptEdits, &prompt)
+        );
+        for (error, outcome, text, _) in [ask, accept_edits] {
+            assert_eq!(error, None, "{prompt}");
+            assert_eq!(outcome, Outcome::Completed, "{prompt}");
+            assert_eq!(text, scenario::OPENCODE_REPLY, "{prompt}");
+        }
     }
+}
+#[tokio::test]
+async fn an_opencode_2_subagent_call_never_made_is_left_to_the_turns_own_limit() {
+    // The model starts to write the call and nothing more comes. No subagent
+    // started, so only the limit on a silent turn, here 3 s, ends it.
+    let dir = opencode_version_workspace("octet-opencode-2-unwritten", "2.7.0");
+    let limits = Limits {
+        turn_idle: Duration::from_secs(3),
+        ..Limits::default()
+    };
+    let (handle, mut events, _task) = opencode_session_in(&dir, Mode::Ask, limits).await;
+    let prompt = format!("{}unwritten", scenario::OPENCODE_SUBAGENT);
+    handle.send(Command::Prompt(prompt)).unwrap();
+    let error = loop {
+        if let Event::Error(error) = next(&mut events).await {
+            break error;
+        }
+    };
+    assert_eq!(
+        error,
+        "Vendor sent nothing for 3 seconds; session stopped. Resume using the session ID."
+    );
 }
 #[tokio::test]
 async fn an_opencode_2_subagent_that_is_not_refused_stops_the_turn() {
@@ -4711,11 +4742,13 @@ async fn an_opencode_2_subagent_that_is_not_refused_stops_the_turn() {
              settings decide",
             mode.label()
         );
-        // At once when it shows that it ran, after 2 s when nothing follows.
+        // At once when it shows that it ran, 2 s after the call was made
+        // when nothing follows, however long the model took to write it.
         for (ending, from, to) in [
             ("completes", 0, 1500),
             ("reports", 0, 1500),
             ("silent", 2000, 4000),
+            ("silent-late", 4500, 6500),
         ] {
             let (error, outcome, _, took) = opencode_2_turn(mode, &prompt(ending)).await;
             assert_eq!(error.as_deref(), Some(refusal.as_str()), "{ending}");
