@@ -1,7 +1,7 @@
 //! The phone's git commands as the hub loop runs them: `changes`, `diff` and `commit`, the
 //! listing each connection keeps of what its last `changes` of a session listed, and the turn
 //! a commit waits on. Git itself runs in [`crate::git`].
-use super::{ConnEvent, Hub, Job};
+use super::{AUDIT_PATH, ConnEvent, Hub, Job, clip_to};
 use crate::{
     git::{self, Listing, TURN_FIRST},
     sessions::Place,
@@ -83,7 +83,7 @@ impl Hub {
     pub(super) fn git_command(&mut self, conn: u64, device: &str, req: u64, command: PhoneCommand) {
         match command {
             PhoneCommand::Changes { session } => self.changes(conn, req, session),
-            PhoneCommand::Diff { session, path } => self.diff(conn, req, &session, &path),
+            PhoneCommand::Diff { session, path } => self.diff(conn, device, req, session, &path),
             PhoneCommand::Commit { session, message } => {
                 self.commit(conn, device, req, session, message);
             }
@@ -138,15 +138,16 @@ impl Hub {
     }
 
     /// One file's diff, in the background; `path` must be one this connection's last `changes`
-    /// of the session listed.
-    fn diff(&mut self, conn: u64, req: u64, session: &str, path: &str) {
-        if self.sessions.place(session).is_none() {
+    /// of the session listed. A diff git gave is audited as `diff <path>` with the device and
+    /// the session, never the file's contents, so a read from the phone leaves a trace.
+    fn diff(&mut self, conn: u64, device: &str, req: u64, session: String, path: &str) {
+        if self.sessions.place(&session).is_none() {
             return self.refuse(conn, req, Code::Unavailable, NO_SUCH_SESSION);
         }
         let target = self
             .conns
             .get(&conn)
-            .and_then(|state| state.listings.get(session))
+            .and_then(|state| state.listings.get(&session))
             .and_then(|listing| listing.target(path));
         let Some(target) = target else {
             return self.refuse(conn, req, Code::Invalid, ASK_FOR_CHANGES);
@@ -156,17 +157,19 @@ impl Hub {
             Err((code, reason)) => return self.refuse(conn, req, code, &reason),
         };
         let (git, events) = (self.git.clone(), self.events.clone());
+        let what = format!("diff {}", clip_to(path, AUDIT_PATH));
+        let device = device.to_owned();
         tokio::spawn(async move {
-            let frame = match git.diff(&target).await {
-                Ok(diff) => diff_frame(req, &diff),
-                Err((code, reason)) => refused(req, code, &reason),
+            let (frame, audit) = match git.diff(&target).await {
+                Ok(diff) => (diff_frame(req, &diff), Some((device, session, what))),
+                Err((code, reason)) => (refused(req, code, &reason), None),
             };
             drop(slot);
             let done = ConnEvent::Answer {
                 conn,
                 frame,
                 job: Job::Git,
-                audit: None,
+                audit,
             };
             let _ = events.send(done).await;
         });

@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use std::{
     future::Future,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
@@ -164,6 +164,8 @@ pub struct Question {
     pub platform: String,
     /// Whether a device of its name is paired already, and pairing replaces it.
     pub replaces: bool,
+    /// When the device it replaces was last seen, in seconds since the epoch, if the hub said.
+    pub last_seen: Option<u64>,
 }
 
 impl Question {
@@ -181,21 +183,60 @@ impl Question {
             name: answer["name"].as_str()?.to_owned(),
             platform: answer["platform"].as_str()?.to_owned(),
             replaces: answer["replaces"].as_bool().unwrap_or(false),
+            last_seen: answer["replaces_last_seen"].as_u64(),
         })
     }
 
-    /// `Phone shows 482 913? Pair "<name>" (<platform>)? [y/N]`, or `Replace` in place of `Pair`
-    /// when it replaces a device. The name and platform are the phone's claims, shown plain.
+    /// `Phone shows 482 913? Pair "<name>" (<platform>)? [y/N]`; for one that replaces a device,
+    /// a question that says the device goes and when it was last seen. The name and platform are
+    /// the phone's claims: no character of them is dropped, each hidden one shows as its token
+    /// (`\u{9d}`), and only length cuts them. Either way no is the default.
     #[must_use]
     pub fn prompt(&self) -> String {
-        let verb = if self.replaces { "Replace" } else { "Pair" };
+        self.prompt_at(SystemTime::now())
+    }
+
+    /// [`prompt`](Self::prompt) with the clock at `now`.
+    #[must_use]
+    pub fn prompt_at(&self, now: SystemTime) -> String {
+        let code = code_shown(&self.code);
+        let name = claimed(&self.name);
+        let platform = claimed(&self.platform);
+        if !self.replaces {
+            return format!("Phone shows {code}? Pair \"{name}\" ({platform})? [y/N]");
+        }
+        let seen = self.last_seen.map_or_else(String::new, |seen| {
+            let then = UNIX_EPOCH + Duration::from_secs(seen);
+            format!(" (last seen {})", ago(now, then))
+        });
         format!(
-            "Phone shows {}? {verb} \"{}\" ({})? [y/N]",
-            code_shown(&self.code),
-            plain(&self.name, NAME_CHARS),
-            plain(&self.platform, NAME_CHARS),
+            "Phone shows {code}? This REMOVES the paired phone \"{name}\"{seen} and pairs the \
+             phone showing the code ({platform}) in its place. Replace \"{name}\"? [y/N]"
         )
     }
+}
+
+/// How long ago `then` was, in the largest whole unit; a time ahead of the clock is "just now".
+#[must_use]
+pub fn ago(now: SystemTime, then: SystemTime) -> String {
+    let seconds = now.duration_since(then).map_or(0, |age| age.as_secs());
+    match seconds {
+        0..60 => "just now".into(),
+        60..3_600 => format!("{} min ago", seconds / 60),
+        3_600..86_400 => format!("{} h ago", seconds / 3_600),
+        _ => format!("{} d ago", seconds / 86_400),
+    }
+}
+
+/// A phone's claim on one line, every character shown, cut after `NAME_CHARS` of them with `…`.
+fn claimed(text: &str) -> String {
+    let mut chars = text.chars();
+    let kept: String = chars.by_ref().take(NAME_CHARS).collect();
+    let mut shown = octet_core::text::visible(&kept);
+    if chars.next().is_some() {
+        shown.push('…');
+    }
+    shown
 }
 
 /// A six-digit code as the phone and the Mac show it: `482 913`.
@@ -383,7 +424,7 @@ mod tests {
     const PENDING: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
 
     #[test]
-    fn the_prompt_shows_the_code_spaced_and_the_phones_claims_plain() {
+    fn the_prompt_shows_the_code_spaced_and_every_character_of_the_phones_claims() {
         let asked = Question::read(&question("Pixel", false)).unwrap();
         assert_eq!(
             asked.prompt(),
@@ -392,16 +433,57 @@ mod tests {
         let replacing = Question::read(&question("Pixel", true)).unwrap();
         assert_eq!(
             replacing.prompt(),
-            "Phone shows 482 913? Replace \"Pixel\" (ios)? [y/N]"
+            "Phone shows 482 913? This REMOVES the paired phone \"Pixel\" and pairs the phone \
+             showing the code (ios) in its place. Replace \"Pixel\"? [y/N]"
         );
         let odd = Question::read(&question("Pix\nel\u{202e}\u{1b}", false)).unwrap();
         assert_eq!(
             odd.prompt(),
-            "Phone shows 482 913? Pair \"Pix el\" (ios)? [y/N]"
+            "Phone shows 482 913? Pair \"Pix\\u{a}el\\u{202e}\\u{1b}\" (ios)? [y/N]"
+        );
+        // No character of the phone's claims is dropped: each hidden one shows as a token.
+        let hidden = Question::read(&question("Pi\u{200b}xel\u{9d}2\u{2028}", false)).unwrap();
+        assert_eq!(
+            hidden.prompt(),
+            "Phone shows 482 913? Pair \"Pi\\u{200b}xel\\u{9d}2\\u{2028}\" (ios)? [y/N]"
         );
         let long = Question::read(&question(&"x".repeat(70), false)).unwrap();
         assert!(long.prompt().contains(&format!("\"{}…\"", "x".repeat(64))));
         assert_eq!(code_shown("482913"), "482 913");
+    }
+
+    #[test]
+    fn a_replacing_question_says_the_device_goes_and_when_it_was_last_seen() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_790_000_000);
+        for (age, said) in [
+            (0, "just now"),
+            (59, "just now"),
+            (3 * 3_600 + 5, "3 h ago"),
+            (2 * 86_400, "2 d ago"),
+        ] {
+            let mut asked = question("Pixel", true);
+            asked["replaces_last_seen"] = json!(1_790_000_000 - age);
+            let asked = Question::read(&asked).unwrap();
+            assert_eq!(
+                asked.prompt_at(now),
+                format!(
+                    "Phone shows 482 913? This REMOVES the paired phone \"Pixel\" (last seen \
+                     {said}) and pairs the phone showing the code (ios) in its place. Replace \
+                     \"Pixel\"? [y/N]"
+                )
+            );
+        }
+        // A time ahead of the clock, and a pairing that replaces nothing, which is never told
+        // a time.
+        let mut ahead = question("Pixel", true);
+        ahead["replaces_last_seen"] = json!(1_790_000_100);
+        let ahead = Question::read(&ahead).unwrap().prompt_at(now);
+        assert!(ahead.contains("(last seen just now)"), "{ahead}");
+        let fresh = Question::read(&question("Pixel", false)).unwrap();
+        assert_eq!(
+            fresh.prompt_at(now),
+            "Phone shows 482 913? Pair \"Pixel\" (ios)? [y/N]"
+        );
     }
 
     #[test]

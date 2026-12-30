@@ -12,3 +12,29 @@
 # Claude Code session state, including git worktrees it manages.
 .claude/*
 !.claude/skills/
+
+# Credentials stay out of the tree. The APNs key (docs/remote-control.md) and
+# the FCM service-account key (apps/mobile/README.md) live outside the
+# repository; these patterns stop one dropped into it from being committed.
+# `.env.example` holds placeholders only. The four APNs test keys under
+# crates/octet-hub/tests/data/ are tracked fixtures, named below so they stay
+# visible to git.
+.env
+.env.*
+!.env.example
+*.p8
+*.p12
+*.pfx
+*.pem
+*.jks
+*.keystore
+*.mobileprovision
+*service-account*.json
+!/crates/octet-hub/tests/data/apns-test.p8
+!/crates/octet-hub/tests/data/apns-p384-test.p8
+!/crates/octet-hub/tests/data/apns-sec1-test.pem
+!/crates/octet-hub/tests/data/apns-test.pub.pem
+
+# What `expo prebuild` generates: rebuilt from app.json, never committed.
+/apps/mobile/ios/
+/apps/mobile/android/

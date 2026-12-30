@@ -92,6 +92,16 @@ describe("cards name their Mac", () => {
     expect(style(ago).flexShrink).toBe(0);
   });
 
+  it("a cut Mac name loses its middle, so the relay that ends a shared name's label stays in sight, at any text size", async () => {
+    await pairedMacs(2);
+    await launchMacs("/", ROUTES, { studio: [info("a", { last_activity: 100 })], mini: [] });
+    await fireEvent.press(tab("Done"));
+    // "Shubhojeets-Mac-mini (localhost:18…" hid the one part that tells two such Macs apart.
+    expect(inCard(inStudio("a")).getByText("studio").props.ellipsizeMode).toBe("middle");
+    await setTextScale(LARGEST_TEXT);
+    expect(inCard(inStudio("a")).getByText("studio").props.ellipsizeMode).toBe("middle");
+  });
+
   it("a long Mac name takes only the room the session's name and the age leave, so the session's name stays whole", async () => {
     await pairedMacs(2);
     await launchMacs("/", ROUTES, { studio: [info("a", { last_activity: 100 })], mini: [] });
@@ -188,6 +198,8 @@ describe("one_mac_asleep", () => {
     await sleep(rig, "studio");
     await wait(400);
     await fireEvent.press(screen.getByRole("button", { name: "Allow all 2 once" }));
+    await wait(400);
+    await fireEvent.press(screen.getByRole("button", { name: "Allow these 2 once" }));
     await flush();
     expect(rig.sockets.all.filter((s) => s.url.includes("studio")).flatMap((s) => s.commandsOf("answer"))).toEqual([]);
     expect(socketTo(rig, "mini").commandsOf("answer").map((c) => c.session)).toEqual(["b", "c"]);

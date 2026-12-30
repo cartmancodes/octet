@@ -6,7 +6,7 @@ import { entryKey, type ActivityKind, type WidgetEntry } from "../modules/octet-
 import type { RequestBody } from "./client/HubClient";
 import { isSessionId } from "./macs";
 import { foldCommand } from "./model/command";
-import { field } from "./model/text";
+import { consent, field } from "./model/text";
 import { sessionName } from "./sessionWords";
 import type { ListedSession } from "./store";
 import { utf8Length } from "./util/utf8";
@@ -154,8 +154,9 @@ const newestFirst = (a: ListedSession, b: ListedSession): number =>
  * What the widget's App Group holds: for each session with an approval waiting, keyed the way the
  * widget sees it (`<channel id>/<raw session>`, from its content state), the session's name (at most
  * `NAME_CHARS`), what the approval runs (its command, folded so no line of it hides below blank
- * ones, else its action; at most `COMMAND_CHARS`) and the approval's id. Each value is cleaned of
- * control characters. Newest first, at most `ENTRIES_LIMIT`, within `ENTRIES_BYTES` of JSON. A
+ * ones, else its action; at most `COMMAND_CHARS`, drawn whole as the card draws it: no character
+ * dropped, a hidden one as its `\u{…}` token) and the approval's id. The name is cleaned of control
+ * characters. Newest first, at most `ENTRIES_LIMIT`, within `ENTRIES_BYTES` of JSON. A
  * session whose Mac has no channel id (`channelOf` null), or whose raw id is not a session id, is
  * left out.
  */
@@ -172,7 +173,7 @@ export function widgetEntries(sessions: readonly ListedSession[], channelOf: (ma
     const key = entryKey(channel, s.raw);
     const entry: WidgetEntry = {
       name: field(sessionName(s.workspace), NAME_CHARS),
-      command: field(foldCommand(summary.command ?? summary.action).text, COMMAND_CHARS),
+      command: consent(foldCommand(summary.command ?? summary.action).text, COMMAND_CHARS, true),
       approval: String(id),
     };
     const size = utf8Length(JSON.stringify(key)) + 1 + utf8Length(JSON.stringify(entry)) + (count > 0 ? 1 : 0);

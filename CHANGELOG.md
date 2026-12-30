@@ -788,4 +788,225 @@ Claude Code and Codex CLIs.
   was deleted or moved is skipped, and counted in the notice, instead of failing
   the export.
 
+### Security
+
+- Approvals show every character of what will run. In the approval dialog,
+  the pairing question, `--print`'s denial warning and fleet's trust prompt,
+  control, C1, escape, bidirectional, zero-width, tag and line-separator
+  characters, and every other default-ignorable or invisible format
+  character, show as escaped tokens such as `\u{9d}`; a tab in a command
+  shows as `\u{9}`. A run of more than eight blank-rendering characters
+  shows as a bracketed count, mixes included (`[␠×6000]`,
+  `[␠×100 \u{a0}×100]`), and three or more blank lines in a row in the full
+  request as `(N blank lines)`. A cut command or lead says the rest is in
+  the full request, and `A` allows only once a long request's last line has
+  been on screen.
+- Approval and pairing answer keys count only once the keyboard has been
+  quiet for 0.4 s, and after typing at a dialog, Allow needs `A` twice in a
+  row (pairing: `Y` twice). Typing counts when it reached the dialog; when
+  it ended in the 2 s before the dialog appeared, or before the approval it
+  replaces was answered; when it was a paste, an answer key refused as too
+  soon, or Ctrl or Alt with an answer letter; and for a dialog shown again
+  after help, an approval, the editor, Ctrl+Z or a terminal too small to
+  show it. With focus reporting (tmux needs `set -g focus-events on`),
+  coming back to the window starts the quiet period again, and a dialog
+  first drawn while you were away needs `A` twice. Ctrl+A, Alt+A, Ctrl+D
+  and Alt+D no longer answer an approval, and Ctrl+Y and Alt+Y no longer
+  answer the pairing question.
+- `octet pair` drops whole lines of input written before its question is on
+  screen, typed or piped, so a `y` and Enter typed while it waits for a
+  phone, or a pipe such as `echo y | octet pair`, no longer answers it. On a
+  terminal, characters typed without Enter stay in the terminal's line and
+  are sent with the Enter pressed after the question.
+- The headless denial warning names the whole command on one line, with
+  tokens, not only its first line.
+- Approval text clipped for the phone (the state the terminal interface
+  sends and the hub's session list) is never cut inside a `\u{…}` token or
+  a bracketed count: the cut moves to before it.
+- `octet fleet`'s y/n approval question shows its action, command, files,
+  folder and scope with every character: each hidden one shows as its
+  token, and only the command's line breaks stay line breaks; no character
+  is dropped and no field is cut to its first line.
+- `--print` text output strips escape sequences and control and invisible
+  characters from the reply and from every notice and error, on a terminal
+  or not; a script that needs the raw bytes uses `--output json`. Replies
+  and tool output also lose invisible formatting characters (the joiners
+  U+200C and U+200D stay), and U+2028/U+2029 break the line.
+- Every JSON line, of `--output json`, `--rpc` and `octet fleet --output
+  json`, writes C1 controls, bidirectional controls and U+2028/U+2029 as
+  `\uXXXX` escapes. The parsed values are unchanged.
+- Approval numbers are never reused within one Octet process, so they no
+  longer restart at 1 after a reconnect, `/new` or `/model`, or for a later
+  session in the same `--rpc` or fleet process. A late answer to an old
+  number, such as a phone's from before a reconnect, gets "That approval is
+  no longer active". Take the number from the approval event.
+- Typing `@` no longer runs a `core.fsmonitor` program named in the
+  workspace's `.git/config`: the file picker's git runs with fsmonitor off,
+  no optional locks and none of Octet's `GIT_*` variables.
+- A workspace's `.claude/settings.json` and `settings.local.json` can only
+  turn a Claude plugin off. A plugin that only the workspace turns on is not
+  loaded, and a notice at connect says to enable it in your own Claude
+  settings.
+- Antigravity's workspace-trust check also covers every folder above the
+  workspace, up to the repository's top; outside a repository, up to but
+  not including your home folder (when it is your own), or else up to the
+  filesystem root. A refusal for a
+  folder above names it and says what to do; each folder is trusted on its
+  own.
+- On Linux, Octet runs `secret-tool` only from `/usr/bin`, `/bin`,
+  `/usr/local/bin`, `/run/current-system/sw/bin` or a root-owned Nix
+  profile, never through `PATH`. Found in none of them, the key goes in the
+  file store.
+- The phone's Changes screen and diffs switch off the git filter drivers
+  that the repository's own config defines (`.git/config`, its worktree
+  config and the files they include), by the same rule as fleet's
+  snapshots; drivers in your global or system git config (git-lfs installed
+  for you) still run. Phone git needs git 2.26 or newer. A config the hub
+  can't read, or one that defines a driver whose name holds `=` or a line
+  break, refuses the read.
+- A commit from the phone is refused, with "commit at the desk", when the
+  repository's own config names a filter driver, hooks (`core.hooksPath` or
+  any `hook.*` key), a signing program (`gpg.program`,
+  `gpg.<format>.program`, `gpg.ssh.defaultKeyCommand`) or
+  `gc.recentObjectsHook`, and when the workspace holds a submodule. So most
+  husky repositories (`core.hooksPath=.husky`) and repositories with a
+  per-repository Git LFS, git-crypt or nbstripout install commit at the
+  desk. A phone commit starts no automatic maintenance or gc, and the
+  phone's reads never run git inside a submodule: a submodule whose HEAD
+  moved is listed, one with changes only inside it is not.
+- Each diff the phone reads is recorded in `hub-audit.jsonl` as
+  `diff PATH`, with the phone's name and the session, never the file's
+  contents.
+- A pairing under the name of a phone that is connected right now is
+  refused, unless that phone's link closes within 2 seconds; revoke the
+  phone first to replace it. The new phone is also told that a different
+  phone should pair under another name, and a `pair_wait` for that link made
+  after the refusal hears it rather than that the link expired. Pairing a
+  Mac again from the phone app closes the app's own link to it first, and
+  any background send to it under way (a Deny from the Island, a Live
+  Activity's token), which then waits for the link; no background send to it
+  is made until the pairing ends, and the link connects again if the pairing
+  fails or is cancelled. The prompt for a pairing that replaces a phone says
+  it REMOVES that phone and when it was last seen.
+- The relay caps what one client address holds at once: 8 registered
+  channels and 64 open sockets (an IPv6 /48: 64 and 1,024), and 2 of a
+  channel's places still waiting for the hub. One more registration or
+  waiting place is closed with 4429, and a socket over its address's cap is
+  answered HTTP 429 before the upgrade. Many users behind one carrier-grade
+  NAT share these. With no client-address header, a peer's 33rd connection
+  still sending its request (256 for an IPv6 /48) is dropped at accept. A
+  client-address header that is not an address counts as the socket's peer.
+  A hub refused so (429 or 4429) logs that the relay's limit of connections
+  from one network address was reached and that it tries again, and
+  `octet pair` says the relay refused the hub for that limit, rather than
+  that it can't reach the relay.
+- A hub's control connection on the relay refuses a binary message over
+  1 KiB from its frame head and closes with 1009; one of 1 KiB or less still
+  closes with 1003.
+- `OCTET_RELAY_HOST` names the address the relay listens on (every
+  interface when unset); a value that is not an IP address exits 2 at
+  start-up.
+- The relay raises its open-file limit to the hard limit at start-up and
+  logs `octet-relay: open files N`; if the system refuses, it says so and
+  starts anyway. A limit below what its connection ceilings need adds a
+  warning line. The relay guide sizes memory for the worst case (4 GiB at
+  the default ceilings) and sets the open-file limit, the relay image's base
+  images are pinned by digest, and a `.dockerignore` keeps the build context
+  to the manifests and `crates/`.
+- Fleet's trust prompt is longer: it shows every value the trust covers
+  (limits, each step's kind, model, effort, approval timeout and session,
+  inputs, commands and each role's full instructions) and says when the
+  workflow came with the repository, a link from the work tree included.
+- A fleet workflow's wrapper `binary` inside the work tree or the data
+  folder is trusted by its content: one that changed asks for trust again at
+  the next run, and one that changes during a run fails its step without
+  being launched.
+- `octet fleet resume` refuses a run whose `run.json` differs from what the
+  run started with (checked against a binding record kept beside the trust
+  records), no longer hashes to what was trusted, or was never trusted in
+  this data folder. Paused runs started by an older Octet cannot be resumed:
+  stop them and start again.
+- `octet fleet stop` now stops a run whose `run.json` was edited but still
+  reads as a run record whose workflow agrees with the run's log, even when
+  it cannot be checked against its binding record (missing, different or
+  unreadable): it releases the run's claims on work trees (one on a work
+  tree another run holds is dropped when a run next starts or resumes
+  there), runs no git in the work tree the record names and prints no
+  discard command. As before, `stop` is refused while a process of the run
+  is alive or has not been released. A `run.json` that cannot be read as a
+  run record (cut short, not JSON, a field missing or of the wrong type), or
+  whose workflow contradicts the log, still fails `stop`; the fleet guide
+  says how to clear such a run by hand.
+- Fleet's snapshots switch off the filter drivers that the repository's own
+  git config defines (local, worktree, included), naming each by the exact
+  bytes git lists, so a name that is not UTF-8 is switched off too. A
+  repository filter name that cannot be named exactly (one holding `=` or a
+  line break) fails the snapshot rather than running. A driver the
+  repository only marks `required` is made not required, in the snapshots
+  and in the phone's reads. Fleet needs git 2.26 or newer, as phone git
+  does: the snapshots list the config with `--show-scope`. With a
+  repository's own driver switched off (git-crypt,
+  `git lfs install --local`), the snapshots under `refs/octet-fleet/*` hold
+  the unfiltered content: plaintext, and whole large files in the object
+  store. A driver made not required also loses a `required` of your global
+  config, so a failing program of yours for it lets a snapshot or a phone
+  read go on with the unfiltered content.
+- Fleet's snapshots run no hook from the repository's hooks folder or from a
+  folder `core.hooksPath` names, in the work tree or a reviewer's clone:
+  their git commands run with `core.hooksPath` set to `/dev/null`. A
+  repository whose own git config sets a `hook.*` key fails the snapshot,
+  and `octet fleet stop` of a run there, with a message that names the key
+  (not its value) and says what to do if you did not set it; a hook of your
+  own belongs in your global git config. For an ordinary key name (ASCII
+  letters, digits, `.`, `-` and `_`) it shows the command that removes it,
+  `git config --local --unset-all <key>`; for a name with any other
+  character it shows no command, names the key with hidden characters as
+  `\u{…}` tokens, and says to remove that key from `.git/config` by hand. A
+  `hook.*` key in your own global config is yours and is left alone: a git
+  that supports hooks defined in config runs it.
+- A fleet workflow's `max_rounds` is at most 50 and `transient_retries` at
+  most 20, and `--rounds` above 50 is refused.
+- Fleet writes each prompt file new inside a reviewer's clone or an
+  attempt's folder, never through a link the checkout holds. Other agents'
+  documents, findings and failing output reach a prompt fenced as data, in
+  fences their text cannot close. A vendor session ID read back from a run's
+  log reaches the vendor only in a form that fits where it goes. A data
+  folder inside the work tree is warned about at run start. On macOS an
+  attempt marker counts only on a process of the same user as Octet, and a
+  release build ignores `OCTET_FLEET_TEST_PAUSE_DIR`.
+- The protocol gate's Antigravity `subagent` scenario passes as `unseen`
+  only when `manage_subagents`' own output shows it waiting; the model's
+  word alone is `unproven: model-reported`.
+- The phone app draws every character of an approval as it runs: hidden
+  characters show as `\u{…}` codes on the Permission card, in the Inbox and
+  on the Lock Screen. A request holding one (tabs, emoji joined with
+  zero-width joiners or variation selectors included) gets Review rather
+  than Allow, can be allowed only once opened in full, and is left out of
+  Allow all.
+- Allow all on the phone asks first. It lists every request it will allow,
+  says how many wait for review, and sends only what it listed when it
+  opened; a request that arrives or changes while it is open is never sent
+  by it.
+- Pairing on the phone names the relay the link reaches its Mac through,
+  and warns when that relay is new, an IP address or a local name, or when a
+  new Mac has the name of one already paired. While two Macs share a name,
+  each shows with its relay.
+- A link the system opens in the phone app goes to the Inbox unless it is a
+  well-formed pairing or approve link.
+- The lock file takes the patched `rustls-webpki` 0.103.16 and
+  `webpki-roots` 1.0.10, `serde_json` 1.0.157, `snow` 0.10.2,
+  `curve25519-dalek` 5.1.0 and `rustix` 1.1.6, and the manifests require
+  `snow` 0.10.2 and `rustix` 1.1.6. With `snow`, the phone link's cipher
+  crates moved: `chacha20poly1305` 0.10.1 to 0.11.0, `chacha20` 0.9.1 to
+  0.10.2, `poly1305` 0.8.0 to 0.9.1, `aead` 0.5.2 to 0.6.1 and `cipher`
+  0.4.4 to 0.5.3 (with `inout` 0.2.6 and `universal-hash` 0.6.1 under them).
+- `.gitignore` covers `.env*`, key and certificate files (`*.p8`, `*.p12`,
+  `*.pem`, `*.pfx`, `*.jks`, `*.keystore`, `*.mobileprovision`),
+  service-account keys and the app's generated `ios/` and `android/`
+  folders. `SECURITY.md` says how to report a vulnerability privately.
+- The release tag check fails when the tagged commit is not on
+  `origin/master`, and `scripts/release-publish.sh` no longer replaces a
+  release's existing assets: a re-run that meets one exits 1. The release
+  script tests no longer depend on your git settings.
+
 [0.1.0]: https://github.com/cartmancodes/octet/commits/master

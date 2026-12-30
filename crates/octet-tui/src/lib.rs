@@ -4,6 +4,7 @@ mod app;
 mod bridge;
 mod clash;
 mod clipboard;
+mod clock;
 mod commands;
 mod composer;
 mod editor;

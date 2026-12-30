@@ -10,21 +10,30 @@
 //! Every git command here turns `core.fsmonitor`, `core.untrackedCache` and
 //! `core.ignoreStat` off, so no stat cache can hide a change, and
 //! `core.splitIndex` off, so no index write leaves a file in the user's git
-//! directory; and it runs without the `GIT_*` variables a hook may have
-//! exported, so the repository is the one named by the working directory.
+//! directory; it points `core.hooksPath` at `/dev/null`, so git runs no hook
+//! from the repository's hooks folder or from a folder `core.hooksPath`
+//! names; and it runs without the `GIT_*` variables a hook may have exported,
+//! so the repository is the one named by the working directory. A `hook.*`
+//! key in the repository's own config stops the snapshot (see
+//! [`SnapshotError::RepositoryHook`]); one in the user's global config is
+//! theirs and is left alone, and a git that supports hooks defined in config
+//! runs it.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
+use octet_proc::git::FilterRefusal;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-/// The config every git command runs with: no cache may hide a change, and
-/// the scratch index is written whole (a split index would write a
-/// `sharedindex.*` file into the user's git directory).
-const CONFIG: [&str; 8] = [
+/// The config every git command runs with: no cache may hide a change, the
+/// scratch index is written whole (a split index would write a
+/// `sharedindex.*` file into the user's git directory), and no hook runs
+/// from a hooks folder (a step that can write `.git/config` or `.git/hooks`
+/// must not get a command run by Octet's own git).
+const CONFIG: [&str; 10] = [
     "-c",
     "core.fsmonitor=false",
     "-c",
@@ -33,6 +42,8 @@ const CONFIG: [&str; 8] = [
     "core.ignoreStat=false",
     "-c",
     "core.splitIndex=false",
+    "-c",
+    "core.hooksPath=/dev/null",
 ];
 
 /// Variables an outer git (a hook, a script) exports that would point git at
@@ -92,9 +103,81 @@ pub enum SnapshotError {
         /// The work tree's top level.
         top: PathBuf,
     },
+    /// A tree or commit ID read from the run's records is not a full
+    /// hexadecimal object ID, so it is never given to git.
+    #[error("{0:?} is not a git object ID")]
+    NotAnObjectId(String),
+    /// The caller's directory, relative to the work tree's top, is not a
+    /// plain relative path (it has a root, a prefix, `.` or `..`), so it is
+    /// never joined to a folder.
+    #[error("{0:?} is not a plain relative path inside the work tree")]
+    NotRelative(PathBuf),
+    /// The repository's own config defines a filter driver whose name `-c`
+    /// cannot spell, so it cannot be switched off for Octet's git.
+    #[error(
+        "the repository's git config defines the filter driver {0:?}, which cannot be switched \
+         off for Octet's snapshots; remove it from .git/config"
+    )]
+    UnswitchableFilter(String),
+    /// The repository's own config sets a `hook.*` key, which defines a hook
+    /// that `core.hooksPath` does not switch off. The key, as git listed it;
+    /// its value is never shown. See `repository_hook` for the words.
+    #[error("{}", repository_hook(.0))]
+    RepositoryHook(String),
     /// Git could not be run, or a file could not be copied.
     #[error("snapshot I/O: {0}")]
     Io(#[from] std::io::Error),
+}
+
+/// The refusal for a repository `hook.*` key. The command that removes it is
+/// printed only for a key of ASCII letters, digits, `.`, `-` and `_`, bare: a
+/// key can hold almost any character and comes from a config a step may have
+/// written, so any other key (one with `$(…)` or a backtick, which a shell
+/// acts on when the line is pasted) gets no command. It is named by the
+/// consent rule instead, every hidden character drawn as its token, and is to
+/// be removed from `.git/config` by hand.
+fn repository_hook(key: &str) -> String {
+    let ordinary = !key.is_empty()
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    let removal = if ordinary {
+        format!("remove it (git config --local --unset-all {key} in that repository)")
+    } else {
+        "remove that key from the repository's .git/config by hand".to_owned()
+    };
+    format!(
+        "the repository's git config sets \"{}\", which defines a hook git would run during \
+         Octet's snapshots; if you did not set it, {removal}; a hook of your own belongs in your \
+         global git config",
+        octet_core::text::visible(key)
+    )
+}
+
+/// Whether `id` is a full git object ID: 40 (SHA-1) or 64 (SHA-256)
+/// lowercase hexadecimal digits, as git prints them. Only such an ID read
+/// from the run's records reaches git or a printed command, so none can be
+/// taken for an option or a revision expression.
+#[must_use]
+pub fn is_object_id(id: &str) -> bool {
+    matches!(id.len(), 40 | 64) && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// `id` if it [`is_object_id`].
+fn object_id(id: &str) -> Result<&str, SnapshotError> {
+    if is_object_id(id) {
+        Ok(id)
+    } else {
+        Err(SnapshotError::NotAnObjectId(id.to_owned()))
+    }
+}
+
+/// Whether `path` is relative with only normal components: no root, no
+/// prefix, no `.` and no `..`. The empty path is.
+#[must_use]
+pub fn is_plain_relative(path: &Path) -> bool {
+    path.components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)))
 }
 
 /// A git work tree.
@@ -106,6 +189,26 @@ pub struct Repo {
     pub cwd_rel: PathBuf,
     /// The absolute git directory (of the linked work tree, if it is one).
     pub git_dir: PathBuf,
+}
+
+impl Repo {
+    /// The caller's directory under `root` (the work tree's top, or a clone
+    /// of it): `root` itself, or `root` joined with `cwd_rel`.
+    ///
+    /// # Errors
+    ///
+    /// [`SnapshotError::NotRelative`] when `cwd_rel` is not a plain relative
+    /// path, which could name a folder outside `root`.
+    pub fn cwd_in(&self, root: &Path) -> Result<PathBuf, SnapshotError> {
+        if !is_plain_relative(&self.cwd_rel) {
+            return Err(SnapshotError::NotRelative(self.cwd_rel.clone()));
+        }
+        Ok(if self.cwd_rel.as_os_str().is_empty() {
+            root.to_path_buf()
+        } else {
+            root.join(&self.cwd_rel)
+        })
+    }
 }
 
 /// The one place a git [`Command`] is built: runs in `dir`, with the fixed
@@ -130,15 +233,80 @@ where
     cmd
 }
 
-/// A [`command`] that reads and writes the index at `index`.
-fn on_index<I, S>(dir: &Path, index: &Path, args: I) -> Command
+/// The `-c` arguments that switch off every filter driver the repository at
+/// `dir` defines in its own config: the `local` and `worktree` scopes, and
+/// the files they include (which git lists under the including scope), by
+/// [`octet_proc::git::repo_filter_overrides`], which the hub shares. A step
+/// that can write `.git/config` or `.git/info/attributes` must not get a
+/// command run by Octet's own git; drivers from the global and system config
+/// keep working. A listing that cannot be read whole, a driver name `-c`
+/// cannot spell byte for byte (one that holds `=`, a line break or NUL), or
+/// a `hook.*` key at repository level (a hook `core.hooksPath` does not
+/// switch off) is an error; a name that is not UTF-8 is passed as the bytes
+/// git listed.
+async fn repo_filter_overrides(dir: &Path) -> Result<Vec<OsString>, SnapshotError> {
+    let args = ["config", "--list", "--show-scope", "-z"];
+    let mut cmd = Command::new("git");
+    // In a group of its own, as every git here: a terminal's Ctrl+C is for
+    // Octet, not for its git.
+    cmd.args(args)
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .process_group(0)
+        .kill_on_drop(true);
+    for name in INHERITED {
+        cmd.env_remove(name);
+    }
+    let out = cmd.output().await?;
+    let failed = |stderr: String| SnapshotError::Git {
+        args: args.join(" "),
+        status: out.status.to_string(),
+        stderr,
+    };
+    if !out.status.success() {
+        return Err(failed(
+            String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        ));
+    }
+    let keys = octet_proc::git::repository_keys(&out.stdout)
+        .ok_or_else(|| failed("the config listing is not whole".to_owned()))?;
+    if let Some(key) = keys.iter().find(|key| key.starts_with(b"hook.")) {
+        return Err(SnapshotError::RepositoryHook(
+            String::from_utf8_lossy(key).into_owned(),
+        ));
+    }
+    octet_proc::git::repo_filter_overrides(&out.stdout).map_err(|refusal| match refusal {
+        FilterRefusal::NotWhole => failed("the config listing is not whole".to_owned()),
+        FilterRefusal::Unnameable(name) => {
+            SnapshotError::UnswitchableFilter(String::from_utf8_lossy(&name).into_owned())
+        }
+    })
+}
+
+/// A [`command`] in `dir` with the repository's own filter drivers switched
+/// off ([`repo_filter_overrides`]): every git call snapshots make.
+async fn command_in<I, S>(dir: &Path, args: I) -> Result<Command, SnapshotError>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    let mut cmd = command(dir, args);
+    let overrides = repo_filter_overrides(dir).await?;
+    let all: Vec<OsString> = overrides
+        .into_iter()
+        .chain(args.into_iter().map(|arg| arg.as_ref().to_owned()))
+        .collect();
+    Ok(command(dir, all))
+}
+
+/// A [`command_in`] that reads and writes the index at `index`.
+async fn on_index<I, S>(dir: &Path, index: &Path, args: I) -> Result<Command, SnapshotError>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut cmd = command_in(dir, args).await?;
     cmd.env("GIT_INDEX_FILE", index);
-    cmd
+    Ok(cmd)
 }
 
 /// Runs `cmd` to completion, feeding it `input`; its standard output.
@@ -163,10 +331,16 @@ pub(crate) async fn exec(mut cmd: Command, input: &[u8]) -> Result<Vec<u8>, Snap
     let (fed, out) = tokio::join!(feed, child.wait_with_output());
     let out = out?;
     if !out.status.success() {
-        let args: Vec<_> = cmd
-            .as_std()
-            .get_args()
-            .skip(CONFIG.len())
+        // After the fixed config and the filter overrides: every leading
+        // `-c` pair.
+        let all: Vec<_> = cmd.as_std().get_args().collect();
+        let mut start = 0;
+        while all.get(start).is_some_and(|arg| *arg == "-c") {
+            start += 2;
+        }
+        let args: Vec<_> = all
+            .iter()
+            .skip(start)
             .map(|arg| arg.to_string_lossy())
             .collect();
         return Err(SnapshotError::Git {
@@ -186,7 +360,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    exec(command(dir, args), &[]).await
+    exec(command_in(dir, args).await?, &[]).await
 }
 
 /// Standard output as one line of text, without its newline.
@@ -203,7 +377,9 @@ fn path_of(out: &[u8]) -> PathBuf {
 
 /// The top level of the work tree `dir` is in.
 async fn toplevel(dir: &Path) -> Result<PathBuf, SnapshotError> {
-    match git(dir, ["rev-parse", "--show-toplevel"]).await {
+    // Only rev-parse's own failure means "not a repository".
+    let cmd = command_in(dir, ["rev-parse", "--show-toplevel"]).await?;
+    match exec(cmd, &[]).await {
         Ok(out) => Ok(path_of(&out)),
         Err(SnapshotError::Git { .. }) => Err(SnapshotError::NotARepository(dir.to_path_buf())),
         Err(other) => Err(other),
@@ -292,7 +468,7 @@ async fn tree_in(top: &Path, scratch_index: &Path) -> Result<String, SnapshotErr
     let scratch = std::path::absolute(scratch_index)?;
     copy_index(top, &scratch).await?;
     // A flagged file's live contents must be read, not its indexed ones.
-    let listed = on_index(top, &scratch, ["ls-files", "-v", "-z"]);
+    let listed = on_index(top, &scratch, ["ls-files", "-v", "-z"]).await?;
     let listed = exec(listed, &[]).await?;
     let mut flagged = Vec::new();
     for (tag, path) in entries(&listed) {
@@ -306,12 +482,13 @@ async fn tree_in(top: &Path, scratch_index: &Path) -> Result<String, SnapshotErr
             top,
             &scratch,
             ["update-index", "--no-assume-unchanged", "-z", "--stdin"],
-        );
+        )
+        .await?;
         exec(clear, &flagged).await?;
     }
     // From the top level, so the whole work tree and not `--cwd`.
-    exec(on_index(top, &scratch, ["add", "-A"]), &[]).await?;
-    let tree = exec(on_index(top, &scratch, ["write-tree"]), &[]).await?;
+    exec(on_index(top, &scratch, ["add", "-A"]).await?, &[]).await?;
+    let tree = exec(on_index(top, &scratch, ["write-tree"]).await?, &[]).await?;
     Ok(line(&tree))
 }
 
@@ -359,12 +536,22 @@ async fn copy_index(top: &Path, scratch: &Path) -> Result<(), SnapshotError> {
 /// A [`SnapshotError`] when git cannot make the commit or the ref.
 pub async fn keep(repo: &Repo, run: &str, seq: u32, tree: &str) -> Result<String, SnapshotError> {
     let message = format!("octet-fleet {run} {seq}");
-    let mut commit = command(
+    let tree = object_id(tree)?;
+    let mut commit = command_in(
         &repo.top,
-        ["commit-tree", tree, "--no-gpg-sign", "-m", &message],
-    );
+        [
+            "commit-tree",
+            "--no-gpg-sign",
+            "-m",
+            &message,
+            "--end-of-options",
+            tree,
+        ],
+    )
+    .await?;
     commit.envs(IDENTITY);
     let commit = line(&exec(commit, &[]).await?);
+    let commit = object_id(&commit)?.to_owned();
     let name = format!("refs/octet-fleet/{run}/{seq}");
     git(&repo.top, ["update-ref", &name, &commit]).await?;
     Ok(commit)
@@ -378,7 +565,7 @@ pub async fn keep(repo: &Repo, run: &str, seq: u32, tree: &str) -> Result<String
 pub async fn kept(repo: &Repo, run: &str, seq: u32) -> Result<String, SnapshotError> {
     let name = format!("refs/octet-fleet/{run}/{seq}^{{commit}}");
     let out = git(&repo.top, ["rev-parse", "--verify", "--quiet", &name]).await?;
-    Ok(line(&out))
+    Ok(object_id(&line(&out))?.to_owned())
 }
 
 /// The patch from tree or commit `from` to `to`: binary-safe, or a `--stat`
@@ -395,8 +582,9 @@ pub async fn diff(repo: &Repo, from: &str, to: &str, stat: bool) -> Result<Strin
         "--no-ext-diff",
         "--no-textconv",
         format,
-        from,
-        to,
+        "--end-of-options",
+        object_id(from)?,
+        object_id(to)?,
     ];
     let out = git(&repo.top, args).await?;
     Ok(String::from_utf8_lossy(&out).into_owned())
@@ -435,7 +623,7 @@ pub async fn check_data_dir(repo: &Repo, data_dir: &Path) -> Result<(), Snapshot
     let mut asked = std::ffi::OsString::from("./");
     asked.push(rel);
     asked.push("/");
-    let mut check = command(&repo.top, ["check-ignore", "-q", "--"]);
+    let mut check = command_in(&repo.top, ["check-ignore", "-q", "--"]).await?;
     check
         .arg(&asked)
         .stdin(Stdio::null())
@@ -511,8 +699,8 @@ fn resolve(path: &Path) -> std::io::Result<PathBuf> {
 ///
 /// The clone shares the repository's objects, so `commit` (kept under a ref
 /// there) arrives with it; refs are not cloned, the clone has no remote (a
-/// push from it cannot reach the user's refs), and the user's hooks do not
-/// run.
+/// push from it cannot reach the user's refs), and no hook runs (as for every
+/// git command here).
 ///
 /// # Errors
 ///
@@ -534,31 +722,30 @@ async fn clone_with_env(
     env: &[(&str, &str)],
 ) -> Result<PathBuf, SnapshotError> {
     let target = std::path::absolute(into)?;
-    let no_hooks = ["-c", "core.hooksPath=/dev/null"];
-    let mut clone = command(
+    let mut clone = command_in(
         &repo.top,
-        no_hooks
+        ["clone", "--quiet", "--shared", "--no-checkout"]
             .into_iter()
-            .chain(["clone", "--quiet", "--shared", "--no-checkout"])
             // A user's `clone.defaultRemoteName` must not rename it.
             .chain(["--origin", "origin"]),
-    );
+    )
+    .await?;
     clone.envs(env.iter().copied());
     clone.arg(&repo.top).arg(&target);
     exec(clone, &[]).await?;
     // No remote: a vendor's `git push` from the clone must not reach the
     // user's refs (the objects come through the alternates anyway).
-    git(
-        &target,
-        no_hooks.into_iter().chain(["remote", "remove", "origin"]),
-    )
-    .await?;
-    let checkout = ["checkout", "--quiet", "--detach", commit, "--"];
-    git(&target, no_hooks.into_iter().chain(checkout)).await?;
-    let mut cwd = into.to_path_buf();
-    if !repo.cwd_rel.as_os_str().is_empty() {
-        cwd.push(&repo.cwd_rel);
-    }
+    git(&target, ["remote", "remove", "origin"]).await?;
+    let checkout = [
+        "checkout",
+        "--quiet",
+        "--detach",
+        "--end-of-options",
+        object_id(commit)?,
+        "--",
+    ];
+    git(&target, checkout).await?;
+    let cwd = repo.cwd_in(into)?;
     // A directory with nothing tracked in it is not in the checkout.
     tokio::fs::create_dir_all(&cwd).await?;
     Ok(cwd)
@@ -571,6 +758,58 @@ mod tests {
     use octet_testkit::TempDir;
 
     use super::*;
+
+    /// The hook refusal prints a paste-ready command only for a key of ASCII letters, digits,
+    /// `.`, `-` and `_`, bare. Any other key, which a shell could act on when pasted, gets no
+    /// command: it is named by the consent rule (hidden characters as tokens, nothing dropped)
+    /// and to be removed from `.git/config` by hand.
+    #[test]
+    fn the_hook_refusal_prints_a_command_only_for_an_ordinary_key() {
+        let said = |key: &str| SnapshotError::RepositoryHook(key.to_owned()).to_string();
+        let plain = said("hook.lint.command");
+        assert!(
+            plain.contains("(git config --local --unset-all hook.lint.command in that repository)"),
+            "{plain}"
+        );
+        assert!(
+            plain.contains("if you did not set it, remove it"),
+            "{plain}"
+        );
+        assert!(
+            plain.ends_with("a hook of your own belongs in your global git config"),
+            "{plain}"
+        );
+        for (key, shown) in [
+            ("hook.$(touch x).command", "hook.$(touch x).command"),
+            ("hook.`touch x`.command", "hook.`touch x`.command"),
+            ("hook.a \"b.command", "hook.a \"b.command"),
+            ("hook.a\u{1b}[2Jb.command", "hook.a\\u{1b}[2Jb.command"),
+            ("hook.ab\u{202e}dmc.command", "hook.ab\\u{202e}dmc.command"),
+            ("hook.Up-Per_9.événement", "hook.Up-Per_9.événement"),
+        ] {
+            let message = said(key);
+            assert!(
+                !message.contains("git config --local --unset-all"),
+                "{message}"
+            );
+            assert!(message.contains(shown), "{key:?}: {message}");
+            assert!(
+                message.contains(
+                    "if you did not set it, remove that key from the repository's \
+                                  .git/config by hand"
+                ),
+                "{message}"
+            );
+            assert!(
+                message.ends_with("a hook of your own belongs in your global git config"),
+                "{message}"
+            );
+            assert!(
+                !message.chars().any(octet_core::text::hidden),
+                "{key:?}: {message:?}"
+            );
+        }
+    }
 
     /// Runs git in `dir` for a test, as a user would: no inherited `GIT_*`.
     fn sh(dir: &Path, args: &[&str]) -> String {
@@ -1197,13 +1436,111 @@ mod tests {
             stat.contains("a.txt") && stat.contains("2 files changed"),
             "{stat}"
         );
-        let err = diff(&repo, &from, "nonsense", false)
+        let missing = "0".repeat(from.len());
+        let err = diff(&repo, &from, &missing, false)
             .await
             .expect_err("fails");
         assert!(
             matches!(&err, SnapshotError::Git { stderr, .. } if !stderr.is_empty()),
             "{err}"
         );
+    }
+
+    /// A tree or commit ID that is not a full hexadecimal object ID (an
+    /// option, a revision expression, an abbreviation) never reaches git:
+    /// nothing it would make git do happens.
+    #[tokio::test]
+    async fn ids_from_records_must_be_object_ids() {
+        let dir = init();
+        write(dir.path(), "a.txt", "one\n");
+        let scratch = TempDir::new("octet-fleet-scratch");
+        let (repo, tree) = snap(&dir, &scratch).await;
+        let written = scratch.path().join("written.patch");
+        let option = format!("--output={}", written.display());
+        let upper = tree.to_uppercase();
+        let bad = [
+            option.as_str(),
+            "nonsense",
+            "HEAD",
+            "HEAD~1",
+            &tree[..12],
+            upper.as_str(),
+            "",
+        ];
+        for id in bad {
+            for (from, to) in [(id, tree.as_str()), (tree.as_str(), id)] {
+                let err = diff(&repo, from, to, false).await.expect_err("refused");
+                assert!(
+                    matches!(err, SnapshotError::NotAnObjectId(_)),
+                    "{id}: {err}"
+                );
+            }
+            let err = keep(&repo, "r", 1, id).await.expect_err("refused");
+            assert!(
+                matches!(err, SnapshotError::NotAnObjectId(_)),
+                "{id}: {err}"
+            );
+            let into = scratch.path().join("clone");
+            let err = scratch_clone(&repo, id, &into).await.expect_err("refused");
+            assert!(
+                matches!(err, SnapshotError::NotAnObjectId(_)),
+                "{id}: {err}"
+            );
+            let _ = fs::remove_dir_all(&into);
+        }
+        assert!(!written.exists());
+        assert!(is_object_id(&tree));
+        assert!(is_object_id(&"a".repeat(64)));
+        assert!(!is_object_id(&"a".repeat(41)));
+        // A good ID still works, through `--end-of-options`.
+        let commit = keep(&repo, "r", 1, &tree).await.expect("kept");
+        assert_eq!(kept(&repo, "r", 1).await.expect("found"), commit);
+        let into = scratch.path().join("clone");
+        scratch_clone(&repo, &commit, &into).await.expect("cloned");
+        assert_eq!(fs::read_to_string(into.join("a.txt")).expect("a"), "one\n");
+    }
+
+    /// A `cwd_rel` read back from a record is joined to a folder only when
+    /// it is a plain relative path: an absolute one or one with `..` never
+    /// names a folder outside the clone, and the clone creates none there.
+    #[tokio::test]
+    async fn a_cwd_rel_that_is_not_plain_relative_is_never_joined() {
+        let dir = init();
+        write(dir.path(), "a.txt", "a\n");
+        commit_all(dir.path());
+        let scratch = TempDir::new("octet-fleet-scratch");
+        let (mut repo, tree) = snap(&dir, &scratch).await;
+        let commit = keep(&repo, "r", 1, &tree).await.expect("kept");
+        let outside = scratch.path().join("outside");
+        let absolute = outside.join("made");
+        for bad in [
+            absolute.clone(),
+            PathBuf::from("../outside/made"),
+            PathBuf::from("sub/../../outside/made"),
+            PathBuf::from("./sub"),
+        ] {
+            assert!(!is_plain_relative(&bad), "{}", bad.display());
+            repo.cwd_rel.clone_from(&bad);
+            let err = repo.cwd_in(&repo.top).expect_err("refused");
+            assert!(matches!(err, SnapshotError::NotRelative(_)), "{err}");
+            let into = scratch.path().join("clone");
+            let err = scratch_clone(&repo, &commit, &into)
+                .await
+                .expect_err("refused");
+            assert!(matches!(err, SnapshotError::NotRelative(_)), "{err}");
+            assert!(!outside.exists(), "{}", bad.display());
+            let _ = fs::remove_dir_all(&into);
+        }
+        for good in ["", "sub", "sub/deep"] {
+            assert!(is_plain_relative(Path::new(good)), "{good}");
+            repo.cwd_rel = PathBuf::from(good);
+            let want = if good.is_empty() {
+                repo.top.clone()
+            } else {
+                repo.top.join(good)
+            };
+            assert_eq!(repo.cwd_in(&repo.top).expect("joined"), want);
+        }
     }
 
     #[tokio::test]

@@ -10,7 +10,7 @@ use octet_fleet::record::{Accepted, AttemptId, CandidateId, Origin, PauseReason,
 use serde_json::json;
 
 use crate::common::{
-    Bench, SHORT, alive, await_exited, await_gone, await_path, git_tripwire, last_attempt_of,
+    Bench, SHORT, alive, await_exited, await_gone, await_path, git, git_tripwire, last_attempt_of,
     last_pause, last_phase, lines_of, logged, observations, origin_of, pause_at, pause_env,
     played_turn, registered, sleep_hold, small, small_turns, started,
 };
@@ -570,4 +570,262 @@ fn a_crash_after_the_handoff_of_an_edit_runs_the_evidence() {
 #[test]
 fn a_crash_after_the_handoff_of_no_edit_runs_the_evidence() {
     killed_after_the_handoff("octet-fleet-handoff-after-none", false);
+}
+
+// ---- stop on a record its binding does not vouch for --------------------
+
+/// A `PATH` whose `git` logs its working directory and arguments to the file
+/// returned, then runs the real `git`.
+fn logging_git(bench: &Bench) -> (std::ffi::OsString, std::path::PathBuf) {
+    let real = std::process::Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    let real = String::from_utf8(real.stdout).unwrap().trim().to_owned();
+    let log = bench.side("git-calls.log");
+    let bin = bench.side("logging-git-bin");
+    octet_testkit::write_script(
+        &bin,
+        "git",
+        &format!(
+            "printf '%s\\t%s\\n' \"$PWD\" \"$*\" >> '{}'\nexec '{real}' \"$@\"",
+            log.display()
+        ),
+    );
+    let path = std::env::join_paths(
+        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    (path, log)
+}
+
+/// The run's binding record.
+fn binding_of(bench: &Bench) -> std::path::PathBuf {
+    bench
+        .data
+        .join("fleet")
+        .join("trusted")
+        .join("runs")
+        .join(format!("{}.json", bench.run_id()))
+}
+
+/// `stop` on a run whose `run.json` its binding record vouches for prints
+/// the discard command for that work tree and base tree, as it always did;
+/// on one with no binding record (a run an older Octet started) it still
+/// stops the run and releases its claim, but suggests no command built from
+/// the record.
+#[test]
+fn a_stop_suggests_a_discard_command_only_for_a_record_its_binding_vouches_for() {
+    let (bench, _) = interrupted_tester("octet-fleet-stop-bound");
+    let run = bench.run_id();
+    let file: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(bench.run_dir().join("run.json")).unwrap()).unwrap();
+    let stopped = bench.stop_run(&run).finish();
+    stopped.expect_code(0);
+    assert!(
+        stopped.stdout.contains("read-tree --reset -u")
+            && stopped.stdout.contains(file["base_tree"].as_str().unwrap()),
+        "{}",
+        stopped.stdout
+    );
+    assert!(matches!(bench.records().last(), Some(Record::Stopped)));
+    assert!(bench.listed_runs().is_empty(), "{:?}", bench.listed_runs());
+
+    let (bench, _) = interrupted_tester("octet-fleet-stop-unbound");
+    let run = bench.run_id();
+    assert!(
+        bench.listed_runs().contains(&run),
+        "{:?}",
+        bench.listed_runs()
+    );
+    std::fs::remove_file(binding_of(&bench)).unwrap();
+    let stopped = bench.stop_run(&run).finish();
+    stopped.expect_code(0);
+    assert!(!stopped.stdout.contains("read-tree"), "{}", stopped.stdout);
+    assert!(
+        stopped.stdout.contains("could not be checked"),
+        "{}",
+        stopped.stdout
+    );
+    assert!(matches!(bench.records().last(), Some(Record::Stopped)));
+    assert!(bench.listed_runs().is_empty(), "{:?}", bench.listed_runs());
+}
+
+/// While the repository's own config sets a `hook.*` key, `stop` of a run
+/// whose binding vouches for it is refused with the same message as the run:
+/// the run stays paused and listed. With the key removed, it stops.
+#[test]
+fn a_repository_hook_key_refuses_stop_until_it_is_removed() {
+    let (bench, _) = interrupted_tester("octet-fleet-stop-hook-key");
+    let run = bench.run_id();
+    let key = "hook.lint.command";
+    git(&bench.work, &["config", key, "true"]);
+    let refused = bench.stop_run(&run).finish();
+    assert_ne!(refused.code, Some(0), "{}", refused.stderr);
+    assert!(
+        refused
+            .stderr
+            .contains(&format!("git config --local --unset-all {key} in")),
+        "{}",
+        refused.stderr
+    );
+    assert!(!matches!(bench.records().last(), Some(Record::Stopped)));
+    assert!(
+        bench.listed_runs().contains(&run),
+        "{:?}",
+        bench.listed_runs()
+    );
+
+    git(&bench.work, &["config", "--local", "--unset-all", key]);
+    bench.stop_run(&run).finish().expect_code(0);
+    assert!(matches!(bench.records().last(), Some(Record::Stopped)));
+    assert!(bench.listed_runs().is_empty(), "{:?}", bench.listed_runs());
+}
+
+/// `stop` on a `run.json` edited to name another repository as its work
+/// tree and git's empty tree as its base still stops the run and releases
+/// its claim, in text and in JSON output; but it prints no discard command
+/// (which would empty the other repository) and runs no git there.
+#[test]
+fn a_stop_on_an_edited_record_runs_no_git_in_its_top_and_suggests_nothing() {
+    for json in [false, true] {
+        let (bench, _) = interrupted_tester("octet-fleet-stop-edited");
+        let run = bench.run_id();
+        assert!(
+            bench.listed_runs().contains(&run),
+            "{:?}",
+            bench.listed_runs()
+        );
+        let other = bench.side("other-repo");
+        std::fs::create_dir_all(&other).unwrap();
+        crate::common::init_repo(&other);
+        std::fs::write(other.join("kept.txt"), "kept\n").unwrap();
+        crate::common::git(&other, &["add", "-A"]);
+        crate::common::git(&other, &["commit", "--quiet", "-m", "other"]);
+        std::fs::write(other.join("untracked.txt"), "untracked\n").unwrap();
+        let status = crate::common::git(&other, &["status", "--porcelain"]);
+        let path = bench.run_dir().join("run.json");
+        let mut file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        file["top"] = json!(other);
+        file["base_tree"] = json!("4b825dc642cb6eb9a060e54bf8d69288fbee4904");
+        std::fs::write(&path, serde_json::to_vec_pretty(&file).unwrap()).unwrap();
+        let (git_path, calls) = logging_git(&bench);
+        let words: Vec<&str> = if json {
+            vec!["resume", &run, "--decision", "stop", "--output", "json"]
+        } else {
+            vec!["stop", &run]
+        };
+        let args: Vec<&std::ffi::OsStr> = words.iter().map(std::ffi::OsStr::new).collect();
+        let stopped = bench
+            .octet(&args, &[("PATH", git_path.as_os_str())])
+            .finish();
+        stopped.expect_code(0);
+        for text in [&stopped.stdout, &stopped.stderr] {
+            assert!(!text.contains("read-tree"), "json {json}: {text}");
+        }
+        assert!(
+            stopped.stdout.contains("could not be checked"),
+            "json {json}: {}",
+            stopped.stdout
+        );
+        assert!(matches!(bench.records().last(), Some(Record::Stopped)));
+        assert!(bench.listed_runs().is_empty(), "{:?}", bench.listed_runs());
+        let other_real = std::fs::canonicalize(&other).unwrap();
+        let calls = std::fs::read_to_string(&calls).unwrap_or_default();
+        for name in [
+            other.display().to_string(),
+            other_real.display().to_string(),
+        ] {
+            assert!(
+                !calls.contains(&name),
+                "json {json}: git ran in the other repository:\n{calls}"
+            );
+        }
+        assert_eq!(
+            crate::common::git(&other, &["status", "--porcelain"]),
+            status
+        );
+        assert!(other.join("kept.txt").exists() && other.join("untracked.txt").exists());
+    }
+}
+
+/// `stop` on a run whose binding record exists but cannot be read (it is a
+/// folder, or reading it is refused) still stops the run and releases its
+/// claim, as for a record the binding does not vouch for; it prints no
+/// discard command.
+#[test]
+fn a_stop_stops_the_run_when_its_binding_record_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt as _;
+    for case in ["folder", "unreadable"] {
+        let (bench, _) = interrupted_tester(&format!("octet-fleet-stop-binding-{case}"));
+        let run = bench.run_id();
+        assert!(
+            bench.listed_runs().contains(&run),
+            "{case}: {:?}",
+            bench.listed_runs()
+        );
+        let binding = binding_of(&bench);
+        if case == "folder" {
+            std::fs::remove_file(&binding).unwrap();
+            std::fs::create_dir(&binding).unwrap();
+        } else {
+            std::fs::set_permissions(&binding, std::fs::Permissions::from_mode(0o000)).unwrap();
+            if std::fs::read(&binding).is_ok() {
+                // Run as a user whom permissions do not stop: nothing to show.
+                continue;
+            }
+        }
+        let stopped = bench.stop_run(&run).finish();
+        stopped.expect_code(0);
+        assert!(
+            !stopped.stdout.contains("read-tree"),
+            "{case}: {}",
+            stopped.stdout
+        );
+        assert!(
+            stopped.stdout.contains("could not be checked"),
+            "{case}: {}",
+            stopped.stdout
+        );
+        assert!(
+            matches!(bench.records().last(), Some(Record::Stopped)),
+            "{case}"
+        );
+        assert!(
+            bench.listed_runs().is_empty(),
+            "{case}: {:?}",
+            bench.listed_runs()
+        );
+        if case == "unreadable" {
+            std::fs::set_permissions(&binding, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+}
+
+/// `stop` on a run whose record its binding does not vouch for releases
+/// every claim that lists the run, not just the first one found.
+#[test]
+fn an_unchecked_stop_releases_every_claim_that_lists_the_run() {
+    let (bench, _) = interrupted_tester("octet-fleet-stop-claims");
+    let run = bench.run_id();
+    let worktrees = bench.data.join("fleet").join("worktrees");
+    let listing: Vec<std::path::PathBuf> = std::fs::read_dir(&worktrees)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    assert_eq!(listing.len(), 1, "{listing:?}");
+    // A second work tree's record that lists the run too, sorted before the
+    // real one and after it.
+    for name in ["0".repeat(64), "f".repeat(64)] {
+        std::fs::copy(&listing[0], worktrees.join(format!("{name}.json"))).unwrap();
+    }
+    assert_eq!(bench.listed_runs(), vec![run.clone(); 3]);
+    std::fs::remove_file(binding_of(&bench)).unwrap();
+    let stopped = bench.stop_run(&run).finish();
+    stopped.expect_code(0);
+    assert!(matches!(bench.records().last(), Some(Record::Stopped)));
+    assert!(bench.listed_runs().is_empty(), "{:?}", bench.listed_runs());
 }

@@ -182,14 +182,42 @@ impl Scratch {
 const GIT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// `git`'s listing of `root` within `deadline`, else a walk.
+///
+/// The listing runs as the hub's git calls do (`crates/octet-hub/src/git.rs`): a workspace's
+/// own `.git/config` may name programs, and typing `@` must run none of them. So no fsmonitor
+/// hook runs (`-c core.fsmonitor=false`), git takes no optional lock (`--no-optional-locks`,
+/// `GIT_OPTIONAL_LOCKS=0`), never prompts (`GIT_TERMINAL_PROMPT=0`), and no `GIT_*` variable
+/// of Octet's own environment (a `GIT_DIR`, a `GIT_CONFIG_PARAMETERS`) reaches it.
 fn list(root: &Path, git: &str, deadline: std::time::Duration) -> Index {
     git_files(git, root, LIMIT, deadline).unwrap_or_else(|| walk(root, LIMIT))
 }
 
 fn git_files(git: &str, root: &Path, limit: usize, deadline: std::time::Duration) -> Option<Index> {
-    use std::io::BufRead;
+    git_files_from(git, root, limit, deadline, std::env::vars_os())
+}
+
+/// [`git_files`] with `inherited` as Octet's environment.
+fn git_files_from(
+    git: &str,
+    root: &Path,
+    limit: usize,
+    deadline: std::time::Duration,
+    inherited: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) -> Option<Index> {
+    use std::{io::BufRead, os::unix::ffi::OsStrExt as _};
     let mut child = std::process::Command::new(git)
+        .env_clear()
+        .envs(
+            inherited
+                .into_iter()
+                .filter(|(key, _)| !key.as_bytes().starts_with(b"GIT_")),
+        )
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .args([
+            "-c",
+            "core.fsmonitor=false",
+            "--no-optional-locks",
             "ls-files",
             "--cached",
             "--others",
@@ -586,5 +614,105 @@ mod tests {
         let plain = octet_testkit::TempDir::new("octet-files-plain");
         std::fs::create_dir_all(plain.path()).unwrap();
         assert!(git_files("git", plain.path(), LIMIT, GIT_DEADLINE).is_none());
+    }
+    /// A `git` that runs the real one after recording its arguments and the
+    /// `GIT_*` part of its environment in `log`.
+    fn recording_git(dir: &Path, log: &Path) -> PathBuf {
+        let real = std::process::Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap();
+        let real = String::from_utf8(real.stdout).unwrap();
+        octet_testkit::write_script(
+            dir,
+            "git",
+            &format!(
+                "printf '%s\\n' \"$*\" >> '{log}'\nenv | grep '^GIT_' >> '{log}'\nexec '{real}' \"$@\"\n",
+                log = log.display(),
+                real = real.trim(),
+            ),
+        )
+    }
+    #[test]
+    fn the_listing_runs_no_program_the_repository_names() {
+        let dir = octet_testkit::TempDir::new("octet-files-fsmonitor");
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let run_git = |args: &[&str]| {
+            assert!(
+                std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(&ws)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+        };
+        run_git(&["init", "-q"]);
+        std::fs::write(ws.join("tracked.rs"), "").unwrap();
+        run_git(&["add", "tracked.rs"]);
+        // Both a script and a shell command line, as a config value can be either.
+        let marks = dir.path().join("marks");
+        std::fs::create_dir_all(&marks).unwrap();
+        let hook = octet_testkit::write_script(
+            dir.path(),
+            "fsmonitor",
+            &format!("touch '{}/script'\nexit 0\n", marks.display()),
+        );
+        for value in [
+            hook.display().to_string(),
+            format!("touch '{}/line'; false", marks.display()),
+        ] {
+            run_git(&["config", "core.fsmonitor", &value]);
+            let index = git_files("git", &ws, LIMIT, GIT_DEADLINE).expect("listed");
+            assert!(index.paths.contains(&"tracked.rs".to_string()));
+        }
+        let left: Vec<_> = std::fs::read_dir(&marks)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert!(left.is_empty(), "the repository's fsmonitor ran: {left:?}");
+    }
+    #[test]
+    fn the_listing_takes_no_git_variable_from_octet_and_no_optional_lock() {
+        let dir = octet_testkit::TempDir::new("octet-files-git-env");
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&ws)
+                .status()
+                .unwrap()
+                .success()
+        );
+        std::fs::write(ws.join("mine.rs"), "").unwrap();
+        let log = dir.path().join("log");
+        let git = recording_git(dir.path(), &log);
+        let inherited = std::env::vars_os().chain(
+            [
+                ("GIT_DIR", "/nonexistent/octet-git-dir"),
+                ("GIT_CONFIG_PARAMETERS", "'core.fsmonitor'='true'"),
+                ("GIT_INDEX_FILE", "/nonexistent/index"),
+            ]
+            .map(|(key, value)| (key.into(), value.into())),
+        );
+        let index = git_files_from(git.to_str().unwrap(), &ws, LIMIT, GIT_DEADLINE, inherited)
+            .expect("git listed the workspace");
+        assert_eq!(index.paths, ["mine.rs"]);
+        let said = std::fs::read_to_string(&log).unwrap();
+        let mut lines = said.lines();
+        let argv = lines.next().unwrap();
+        assert!(argv.contains("-c core.fsmonitor=false"), "{argv}");
+        assert!(argv.contains("--no-optional-locks"), "{argv}");
+        let variables: Vec<_> = lines.collect();
+        assert!(
+            variables
+                .iter()
+                .all(|line| line.starts_with("GIT_OPTIONAL_LOCKS=0")
+                    || line.starts_with("GIT_TERMINAL_PROMPT=0")),
+            "{variables:?}"
+        );
     }
 }

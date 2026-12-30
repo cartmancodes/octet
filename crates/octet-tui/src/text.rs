@@ -1,99 +1,10 @@
-//! Stateful sanitizer: escape strings may cross streaming frame boundaries.
-#[derive(Clone, Copy, Default)]
-enum State {
-    #[default]
-    Text,
-    /// After ESC.
-    Escape,
-    /// After ESC and intermediate bytes (0x20–0x2F), until a final byte
-    /// (0x30–0x7E): `ESC ( B`, which `tput sgr0` writes, is one of these.
-    EscIntermediate,
-    /// Inside CSI, until a final byte.
-    Csi,
-    /// Inside OSC/DCS/SOS/PM/APC, until BEL or ST, having dropped `len`
-    /// characters of it.
-    String { len: usize },
-    /// ESC inside a string: `\` completes ST.
-    StringEscape { len: usize },
-}
-
-/// The most of one escape string dropped before it is taken as unterminated:
-/// a stray ESC must not hide the rest of a reply.
-const STRING_LIMIT: usize = 4096;
-#[derive(Default)]
-pub(crate) struct Sanitizer {
-    state: State,
-    /// Keep tabs, for text that leaves Octet (the clipboard, the vendor);
-    /// the screen gets four spaces.
-    tabs: bool,
-}
-impl Sanitizer {
-    pub(crate) fn keeping_tabs() -> Self {
-        Self {
-            tabs: true,
-            ..Self::default()
-        }
-    }
-    pub(crate) fn push(&mut self, text: &str) -> String {
-        let mut out = String::with_capacity(text.len());
-        for c in text.chars() {
-            match self.state {
-                State::Text => match c {
-                    '\x1b' => self.state = State::Escape,
-                    '\u{9b}' => self.state = State::Csi,
-                    // C1 string introducers: DCS, SOS, OSC, PM, APC.
-                    '\u{90}' | '\u{98}' | '\u{9d}' | '\u{9e}' | '\u{9f}' => {
-                        self.state = State::String { len: 0 };
-                    }
-                    '\n' => out.push(c),
-                    '\t' if self.tabs => out.push(c),
-                    '\t' => out.push_str("    "),
-                    c if !c.is_control()
-                        && !matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}') =>
-                    {
-                        out.push(c);
-                    }
-                    _ => {}
-                },
-                State::Escape => match c {
-                    '[' => self.state = State::Csi,
-                    ']' | 'P' | 'X' | '^' | '_' => self.state = State::String { len: 0 },
-                    ' '..='/' => self.state = State::EscIntermediate,
-                    _ => self.state = State::Text,
-                },
-                State::EscIntermediate => {
-                    if !(' '..='/').contains(&c) {
-                        self.state = State::Text;
-                    }
-                }
-                State::Csi => {
-                    if ('@'..='~').contains(&c) {
-                        self.state = State::Text;
-                    }
-                }
-                State::String { len } => match c {
-                    '\x07' | '\u{9c}' => self.state = State::Text,
-                    '\x1b' => self.state = State::StringEscape { len },
-                    // Unterminated: the line it began on ends it.
-                    '\n' => {
-                        self.state = State::Text;
-                        out.push(c);
-                    }
-                    _ if len >= STRING_LIMIT => self.state = State::Text,
-                    _ => self.state = State::String { len: len + 1 },
-                },
-                State::StringEscape { len } => match c {
-                    '\\' | '\x07' => self.state = State::Text,
-                    _ => self.state = State::String { len },
-                },
-            }
-        }
-        out
-    }
-}
+//! Text shown in the interface: replies and tool output through the stripping cleaner
+//! ([`Sanitizer`], shared with headless mode), text a person consents to through
+//! [`octet_core::text::visible`].
+pub(crate) use octet_core::text::Sanitizer;
 /// Like `clean`, keeping tabs.
 pub(crate) fn strip(text: &str) -> String {
-    Sanitizer::keeping_tabs().push(text)
+    octet_core::text::strip(text)
 }
 pub(crate) fn clean(text: &str) -> String {
     Sanitizer::default().push(text)
@@ -208,5 +119,23 @@ mod tests {
     fn strip_keeps_tabs_for_text_that_leaves_octet() {
         assert_eq!(strip("a\tb\x1b[31mc"), "a\tbc");
         assert_eq!(clean("a\tb"), "a    b");
+    }
+}
+#[cfg(test)]
+mod invisible_tests {
+    use super::*;
+    #[test]
+    fn the_cleaner_drops_invisible_formatting_and_breaks_at_line_separators() {
+        assert_eq!(
+            clean("zw[\u{200b}\u{200e}\u{200f}\u{e0041}\u{ad}\u{feff}\u{2060}\u{61c}]"),
+            "zw[]"
+        );
+        assert_eq!(clean("a\u{2028}b\u{2029}c"), "a\nb\nc");
+        // Split across chunks, as streamed replies are.
+        let mut s = Sanitizer::keeping_tabs();
+        assert_eq!(s.push("x\u{200b}"), "x");
+        assert_eq!(s.push("\u{2028}y\tz"), "\ny\tz");
+        // Joiners only shape what is shown (joined emoji, Indic and Persian scripts): they stay.
+        assert_eq!(clean("👩\u{200d}💻 \u{200c}"), "👩\u{200d}💻 \u{200c}");
     }
 }

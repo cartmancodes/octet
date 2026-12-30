@@ -222,11 +222,17 @@ carry binary only.
   a message size cap a little over 65,535 bytes; at most 16 phone sockets per channel, counting
   waiting and spliced, foreground and background alike; a ceiling on channels and on sockets
   across the whole relay, and one on connections still sending their HTTP request (counted from
-  the moment they are accepted, so a flood of slow requests cannot use up file descriptors); a
-  per-address limit on new connections and on channel registrations; a
+  the moment they are accepted, so a flood of slow requests cannot use up file descriptors, and
+  per peer address too, by its /64 and its /48 as the held caps are, when no proxy stands in
+  front to absorb slow requests); a
+  per-address limit on new connections and on channel registrations, and a cap on what one
+  address holds at once (registered channels and open sockets, counted for an IPv4 address or
+  an IPv6 /64 and again for an IPv6 /48, with no idle expiry, since a hub may wait days); a
   byte-rate limit per connection with a burst allowance large enough for a journal replay; and a
   10 second limit on an unspliced phone socket. Over a limit, the relay refuses the newcomer and
-  never drops an established splice.
+  never drops an established splice. A refusal that comes before a socket holds its place (the
+  socket ceiling, an address's socket cap) is a plain HTTP answer before the upgrade, so no
+  socket is ever upgraded without a place counted against the ceiling.
 - **Browsers are not clients.** A request whose `Origin` header names another host than its
   `Host` is refused. This is a second line only; the encryption is the first.
 - **No buffering.** A message for a side that is gone is dropped with the connection. Catching
@@ -400,8 +406,14 @@ to be permanent.
   The handshake accepts only an exact-size first message, the hub bounds how many it will
   entertain, and an unknown key that does not present a valid pairing secret is refused. The
   handshake and frame reassembly get fuzz tests. Such a person can also fill a channel's 16
-  places at the relay for 10 seconds at a time, keeping its phones out; the relay's per-address
-  limit is the only brake on that.
+  places at the relay, each for about 10 seconds, and by coming back keep its phones out for as
+  long as they like. The relay's brakes are the per-address connect rate (about 5 places held
+  per address) and a cap of 2 places per address that still wait for the hub's data connection
+  (places already spliced do not count), so it takes 4 addresses (IPv4 addresses or IPv6 /64s)
+  at the least, and 8 once the hub stops splicing; one IPv6 subscriber with a /56 (256 /64s) has
+  enough alone. That raises the number of addresses needed and does not end the problem; the lasting
+  fix, a per-device ticket the hub issues and checks before the relay gives a phone a place, is a
+  protocol change left for the owner.
 - **A photographed pairing code** is single-use, expires in 10 minutes, and still needs the
   confirmation at the Mac. Whoever uses it first is the one held: the Mac shows a code, and the
   owner's own phone shows a refusal and no code, so the owner answers no. A guess at the code is
@@ -426,7 +438,9 @@ to be permanent.
   reconnect schedule.
 - **Client addresses.** Behind a proxy the per-address limits need the real client address. The
   relay reads it from the header named by `OCTET_RELAY_CLIENT_ADDRESS_HEADER`, taking the last
-  address when the header holds several, and from the socket's peer address when that is unset.
+  address of the last line when the header holds several, and from the socket's peer address
+  when that is unset, when a request lacks the header, or when its value is not an address (so a
+  client cannot pick its own key by writing text there).
   With the header set, the relay's port must be reachable only through the proxy, or anyone
   could write the header. The deploy guide names the header for the platform chosen.
 - **The proxy's logs** record request paths, which contain channel ids. The deploy guide says to

@@ -12,7 +12,7 @@ import { secureSocketFactory, type LinkKeys } from "../client/secureSocket";
 import { webSocketFactory } from "../client/socket";
 import { DEFAULT_PUSH_KINDS, readSettings, updateSettings, type Settings } from "../persist";
 import { createCoalescer, type Coalescer } from "../coalesce";
-import { MAX_MACS, TOO_MANY_MACS, UNNAMED_MAC, cleanMacName, keyFor, newMacId, tapKey, type Links, type Pairing, type Tap } from "../macs";
+import { MAX_MACS, TOO_MANY_MACS, UNNAMED_MAC, cleanMacName, keyFor, macLabel, newMacId, tapKey, type Links, type Pairing, type Tap } from "../macs";
 import type { ApproveLink } from "../navigation";
 import { dropPushRegistration, projectId } from "../notifications";
 import type { PushKinds } from "../protocol";
@@ -282,7 +282,8 @@ export class Fleet {
   setForeground(active: boolean): void {
     this.foreground = active;
     if (active) {
-      for (const link of this.all) link.client.retry(); // a start when stopped; leaves a live or opening link alone
+      // A start when stopped; leaves a live or opening link alone, and a link a pairing holds closed.
+      for (const link of this.all) if (link !== this.attempt?.holding) link.client.retry();
     } else {
       this.attempt?.client.stop();
       // A stop ends each link's run: back in the foreground each Mac is coming, not asleep, until
@@ -296,7 +297,11 @@ export class Fleet {
    * pairing, or, for a channel already paired, one that replaces it (its id, its name, the device
    * name the Mac knows it by whatever `name` says, what the store holds of its sessions and their
    * cursors kept) once the hub has answered `paired`; until
-   * then the pairing already held is left as it is. `onCode` is handed the hub's six digits when
+   * then the pairing already held is left as it is, but its link is closed (the hub refuses a
+   * pairing under the name of a phone connected to it), and so is any background send to that Mac
+   * under way (it comes back `lost`, which its caller holds for the link): `pair` is sent once
+   * those closes are over (`stopClosed`), no background send to that Mac is made until the
+   * pairing ends, and a pairing that fails or is cancelled connects that link again. `onCode` is handed the hub's six digits when
    * the Mac holds this phone for its owner's answer, and only then. On success the private key is
    * in its keychain entry, the pairing in settings, and the link connects again and says hello
    * (the hub closes the connection it paired on). A 5th channel, or a channel already paired
@@ -322,8 +327,18 @@ export class Fleet {
     const client = this.clientFor(parsed, key);
     const attempt = new PairingAttempt(id, client);
     this.attempt = attempt;
+    // The hub refuses a pairing under the name of a phone connected to it at that moment: the
+    // Mac's own link closes first, and `pair` goes only once that close is over. Unless the
+    // pairing replaces it, it connects again when the pairing ends.
+    const holding = before ? (this.all.find((l) => l.id === id) ?? null) : null;
+    attempt.holding = holding;
+    let restore = holding;
     if (this.current.notice !== null) this.emit({ notice: null });
     try {
+      if (holding) {
+        await Promise.all([holding.client.stopClosed(), this.handOvers.stopClosed(id)]);
+        if (attempt.cancelled) return CANCELLED;
+      }
       const paired = await client.pair(parsed.secret, deviceName, this.platform, onCode);
       // A `paired` that came with the cancel, or just before it, is not kept: no key, no pairing,
       // and the Mac's old link (of a pairing again) goes on as it was.
@@ -337,6 +352,7 @@ export class Fleet {
         old.client.stop();
         attempt.replaced = old;
       }
+      restore = null;
       const macName = before?.macName ?? cleanMacName(paired.name) ?? UNNAMED_MAC;
       const pairing: Pairing = { id, relay: parsed.relay, channel: parsed.channel, hubKey: parsed.hubKey, deviceName, macName };
       const keys = keyStore(this.keychain, pairing.id);
@@ -374,13 +390,15 @@ export class Fleet {
       return { ok: false, message: error.message, clear: error.code === "unpaired" };
     } finally {
       this.attempt = null;
+      if (restore && this.all.includes(restore) && this.foreground) restore.client.start();
     }
   }
 
   /**
    * Stops the pairing in flight, if any: its socket closes, and its `pair()` comes back
    * `cancelled`, keeping no key and no pairing, whatever the hub answers after. A pairing of a Mac
-   * paired already leaves that pairing and its link as they were. Once the phone has heard
+   * paired already leaves that pairing as it was, and its link (closed for the pairing) connects
+   * again. Once the phone has heard
    * `paired` and begun to save, the save goes on, as the hub has the device by then, but it
    * shows nothing: no notifications step.
    *
@@ -464,12 +482,13 @@ export class Fleet {
   private macUnpaired(link: MacLink): void {
     if (!this.all.includes(link) || link === this.attempt?.replaced) return;
     const last = this.pairings.every((p) => p.id === link.id);
+    const name = this.labelOf(link);
     this.drop(link);
     this.unpairing += 1;
     void this.removeStored([link.id], last).finally(() => {
       this.unpairing -= 1;
     });
-    const notice = unpairedNotice(link.pairing.macName);
+    const notice = unpairedNotice(name);
     this.emit(this.all.length === 0 ? { status: "unpaired", notice, offer: false } : { notice });
   }
 
@@ -573,11 +592,12 @@ export class Fleet {
    * new token, or a Deny tapped on the Island. `refused` only when the Mac answered a no it would
    * give again; `lost` for no answer in time, a dropped link, an unpaired phone, a Mac with no
    * link, a command that could not be written, and a "not now" (see handOver.ts). Unpairing a Mac stops any send to it that is under way.
+   * While that Mac is paired again (`pair`), none is made: `lost`.
    */
   sendInBackground(mac: string, body: RequestBody): Promise<HandOverResult> {
     const link = this.all.find((l) => l.id === mac);
     const key = link?.client.key ?? null;
-    if (!link || key === null) return Promise.resolve("lost");
+    if (!link || key === null || this.attempt?.holding === link) return Promise.resolve("lost");
     return this.handOvers.send(link, () => this.clientFor(link.pairing, key, { background: true }), body);
   }
 
@@ -621,7 +641,12 @@ export class Fleet {
 
   /** `message` about `link`'s Mac, with its name in front when there are several Macs. */
   private named(link: MacLink, message: string): string {
-    return this.pairings.length > 1 ? `${link.pairing.macName}: ${message}` : message;
+    return this.pairings.length > 1 ? `${this.labelOf(link)}: ${message}` : message;
+  }
+
+  /** How `link`'s Mac is named: with its relay while another paired Mac has its name (`macLabel`). */
+  private labelOf(link: MacLink): string {
+    return macLabel(link.info(), this.current.macs);
   }
 
   /** A `Links` over the links as they are at each call. */

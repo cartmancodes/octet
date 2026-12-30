@@ -98,11 +98,26 @@ export function secureSocketFactory(
           throw error;
         }
       },
-      close: () => {
+      close: (done) => {
         over = true;
-        if (!ws) return;
-        ws.onopen = ws.onmessage = ws.onclose = undefined;
-        ws.close();
+        if (!ws) {
+          done?.();
+          return;
+        }
+        const raw = ws;
+        raw.onopen = raw.onmessage = undefined;
+        // Only the close's own end is still heard, and only to say it is over.
+        raw.onclose = () => {
+          raw.onclose = undefined;
+          done?.();
+        };
+        try {
+          raw.close();
+        } catch {
+          // Already closed.
+          raw.onclose = undefined;
+          done?.();
+        }
       },
       ping: () => {
         if (over || channel === null || ws === null) return false;

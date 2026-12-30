@@ -24,8 +24,23 @@ const ACCOUNT: &str = "octet";
 const FILE: &str = "claude.key";
 /// The macOS tool.
 const SECURITY: &str = "/usr/bin/security";
-/// The Linux tool.
+/// The Linux tool's name.
 const SECRET_TOOL: &str = "secret-tool";
+/// Where the Linux tool is looked for, in this order: system folders only,
+/// never `PATH`, so a folder early in `PATH` cannot put a program of its own
+/// where the key is sent (macOS runs the absolute [`SECURITY`] the same way).
+const SYSTEM_BIN: [&str; 4] = [
+    "/usr/bin",
+    "/bin",
+    "/usr/local/bin",
+    "/run/current-system/sw/bin",
+];
+/// The default Nix profile's programs, looked in after [`SYSTEM_BIN`] when
+/// root owns it (a multi-user Nix install).
+const NIX_DEFAULT_BIN: &str = "/nix/var/nix/profiles/default/bin";
+/// Where NixOS keeps each user's profile, `<this>/<user>/bin`, looked in when
+/// root owns it.
+const NIX_PER_USER: &str = "/etc/profiles/per-user";
 /// What `security` exits with when it finds no such item.
 const MAC_NOT_FOUND: i32 = 44;
 /// What `security` exits with when the keychain wants the user at the Mac.
@@ -149,10 +164,124 @@ pub fn mac_clear() -> ToolCall {
     }
 }
 
+/// The Linux tool's absolute path, found in [`tool_folders`] once.
+fn secret_tool() -> &'static str {
+    static FOUND: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    FOUND.get_or_init(|| {
+        installed_in(tool_folders(), SECRET_TOOL)
+            .to_string_lossy()
+            .into_owned()
+    })
+}
+
+/// The name `/etc/passwd` gives the process's own uid, which is the owner
+/// the kernel shows for `/proc/self` (Linux; elsewhere there is none). The
+/// uid is the kernel's and the file is root's, so neither `$USER` nor
+/// another user can change which name this is.
+fn own_user_name() -> Option<std::ffi::OsString> {
+    use std::os::unix::fs::MetadataExt as _;
+    let uid = std::fs::metadata("/proc/self").ok()?.uid();
+    let passwd = Path::new("/etc/passwd");
+    if std::fs::metadata(passwd).ok()?.uid() != 0 {
+        return None;
+    }
+    user_named(&std::fs::read(passwd).ok()?, uid)
+}
+
+/// The name of the first `passwd`-format line whose uid is `uid`.
+fn user_named(passwd: &[u8], uid: u32) -> Option<std::ffi::OsString> {
+    use std::os::unix::ffi::OsStrExt as _;
+    passwd.split(|byte| *byte == b'\n').find_map(|line| {
+        let mut fields = line.split(|byte| *byte == b':');
+        let name = fields.next().filter(|name| !name.is_empty())?;
+        let _password = fields.next()?;
+        let id: u32 = std::str::from_utf8(fields.next()?).ok()?.parse().ok()?;
+        (id == uid).then(|| std::ffi::OsStr::from_bytes(name).to_owned())
+    })
+}
+
+/// Whether `folder` (links followed) is root's alone: owned by root, and
+/// writable by neither its group nor others, so no other user can put a
+/// program in it.
+fn root_owned(folder: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    std::fs::metadata(folder)
+        .is_ok_and(|meta| meta.is_dir() && only_root_writes(meta.uid(), meta.mode()))
+}
+
+/// Whether an owner `uid` and permission bits `mode` leave writing to root
+/// alone.
+fn only_root_writes(uid: u32, mode: u32) -> bool {
+    uid == 0 && mode & 0o022 == 0
+}
+
+/// `<base>/<name>/bin`, the NixOS per-user profile's folder, when `name` is
+/// a plain file name (its own last component, so `a/.`, `a/` and `..` are
+/// not) and root owns the folder.
+fn per_user_bin(base: &Path, name: &std::ffi::OsStr) -> Option<PathBuf> {
+    let plain = Path::new(name).file_name() == Some(name);
+    let folder = base.join(name).join("bin");
+    (plain && root_owned(&folder)).then_some(folder)
+}
+
+/// Every folder the Linux tool is looked for in, in order, found once:
+/// [`SYSTEM_BIN`], then the user's NixOS per-user profile
+/// ([`NIX_PER_USER`]`/<name>/bin`, the name from [`own_user_name`]) and the
+/// default Nix profile ([`NIX_DEFAULT_BIN`]), each only when it is root's
+/// alone ([`root_owned`]).
+fn tool_folders() -> &'static [PathBuf] {
+    static FOLDERS: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
+    FOLDERS.get_or_init(|| {
+        let mut folders: Vec<PathBuf> = SYSTEM_BIN.iter().map(PathBuf::from).collect();
+        folders
+            .extend(own_user_name().and_then(|name| per_user_bin(Path::new(NIX_PER_USER), &name)));
+        let default = Path::new(NIX_DEFAULT_BIN);
+        if root_owned(default) {
+            folders.push(default.to_path_buf());
+        }
+        folders
+    })
+}
+
+/// `error` from running `program`, said plainly when it is the Linux tool
+/// missing from every one of `folders`: the keychain was chosen when the key
+/// was stored, so this is no longer "no keychain on this machine", and the
+/// way out is the file store's setting.
+fn tool_missing(program: &str, error: StoreError, folders: &[PathBuf]) -> StoreError {
+    if error != StoreError::Unavailable || program == SECURITY {
+        return error;
+    }
+    let searched = folders
+        .iter()
+        .map(|folder| folder.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    StoreError::Failed(format!(
+        "The key is kept in the keychain, but {SECRET_TOOL} is in none of {searched}: \
+         install it there, or keep the key in a file instead: add \"key_store\": \"file\" \
+         to settings.json in Octet's data folder, then run octet auth set-key again"
+    ))
+}
+
+/// `name` in the first of `folders` that holds it as a file; else in the
+/// first folder, a path that does not run, so the tool counts as missing.
+fn installed_in<P: AsRef<Path>>(folders: &[P], name: &str) -> PathBuf {
+    folders
+        .iter()
+        .map(|folder| folder.as_ref().join(name))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| {
+            folders
+                .first()
+                .map_or(Path::new(SYSTEM_BIN[0]), AsRef::as_ref)
+                .join(name)
+        })
+}
+
 /// The Linux call that stores `key`, which `secret-tool` reads from stdin.
 pub fn linux_write(key: &Secret) -> ToolCall {
     ToolCall {
-        program: SECRET_TOOL,
+        program: secret_tool(),
         args: strings(&[
             "store",
             "--label=Octet Claude key",
@@ -168,7 +297,7 @@ pub fn linux_write(key: &Secret) -> ToolCall {
 /// The Linux call that prints the stored key.
 pub fn linux_read() -> ToolCall {
     ToolCall {
-        program: SECRET_TOOL,
+        program: secret_tool(),
         args: strings(&["lookup", "service", SERVICE, "account", ACCOUNT]),
         stdin: None,
     }
@@ -177,7 +306,7 @@ pub fn linux_read() -> ToolCall {
 /// The Linux call that deletes the stored key.
 pub fn linux_clear() -> ToolCall {
     ToolCall {
-        program: SECRET_TOOL,
+        program: secret_tool(),
         args: strings(&["clear", "service", SERVICE, "account", ACCOUNT]),
         stdin: None,
     }
@@ -415,6 +544,12 @@ impl Keychain {
     fn calls() -> Result<&'static Calls, StoreError> {
         CALLS.as_ref().ok_or(StoreError::Unavailable)
     }
+
+    /// Runs `call` for a keychain that was chosen before; a Linux tool gone
+    /// since then is said plainly (see [`tool_missing`]).
+    fn run(call: &ToolCall) -> Result<Done, StoreError> {
+        run(call).map_err(|error| tool_missing(call.program, error, tool_folders()))
+    }
 }
 
 impl KeyStore for Keychain {
@@ -424,19 +559,19 @@ impl KeyStore for Keychain {
 
     fn read(&self) -> Result<Option<Secret>, StoreError> {
         let call = (Self::calls()?.read)();
-        let done = run(&call)?;
+        let done = Self::run(&call)?;
         read_outcome(call.program, done.status, &done.stdout, &done.stderr)
     }
 
     fn write(&self, key: &Secret) -> Result<(), StoreError> {
         let call = (Self::calls()?.write)(key);
-        let done = run(&call)?;
+        let done = Self::run(&call)?;
         write_outcome(call.program, done.status, &done.stderr, done.input_sent)
     }
 
     fn clear(&self) -> Result<(), StoreError> {
         let call = (Self::calls()?.clear)();
-        let done = run(&call)?;
+        let done = Self::run(&call)?;
         clear_outcome(call.program, done.status, &done.stderr)
     }
 }
@@ -531,7 +666,7 @@ pub fn pick(data_dir: &Path) -> Result<Box<dyn KeyStore>, StoreError> {
 #[cfg(any(target_os = "linux", test))]
 fn linux_probe() -> ToolCall {
     ToolCall {
-        program: SECRET_TOOL,
+        program: secret_tool(),
         args: strings(&["lookup", "service", PROBE_SERVICE, "account", ACCOUNT]),
         stdin: None,
     }
@@ -563,7 +698,7 @@ fn probe_outcome(done: &Result<Done, StoreError>) -> Result<Probe, StoreError> {
         {
             Ok(Probe::Available)
         }
-        Ok(done) => match classify(SECRET_TOOL, done.status, &done.stderr) {
+        Ok(done) => match classify(secret_tool(), done.status, &done.stderr) {
             StoreError::Unavailable => Ok(Probe::NoService),
             error => Err(error),
         },
@@ -682,7 +817,6 @@ mod tests {
     #[test]
     fn linux_shapes() {
         let write = linux_write(&dummy());
-        assert_eq!(write.program, "secret-tool");
         assert_eq!(
             args(&write),
             [
@@ -698,8 +832,143 @@ mod tests {
         let attributes = ["service", "dev.octet.claude-key", "account", "octet"];
         assert_eq!(args(&linux_read()), [&["lookup"][..], &attributes].concat());
         assert_eq!(args(&linux_clear()), [&["clear"][..], &attributes].concat());
-        assert_eq!(linux_read().program, "secret-tool");
-        assert_eq!(linux_clear().program, "secret-tool");
+        for call in [write, linux_read(), linux_clear(), linux_probe()] {
+            assert!(
+                Path::new(call.program).is_absolute(),
+                "{call:?} is looked up through PATH"
+            );
+            assert!(call.program.ends_with("/secret-tool"), "{call:?}");
+        }
+    }
+
+    #[test]
+    fn the_linux_tool_comes_from_a_system_folder_never_from_path() {
+        let root = octet_testkit::TempDir::new("octet-store-secret-tool");
+        let (first, second, empty) = (
+            root.path().join("first"),
+            root.path().join("second"),
+            root.path().join("empty"),
+        );
+        for folder in [&first, &second, &empty] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        // A folder holding a directory of that name is passed over.
+        std::fs::create_dir_all(first.join("secret-tool")).unwrap();
+        let tool = octet_testkit::write_script(&second, "secret-tool", "exit 0\n");
+        assert_eq!(
+            installed_in(&[&empty, &first, &second], "secret-tool"),
+            tool
+        );
+        // Not installed in any: the first folder's path, which does not run,
+        // so the keychain is unavailable rather than found through PATH.
+        assert_eq!(
+            installed_in(&[&empty, &first], "secret-tool"),
+            empty.join("secret-tool")
+        );
+        assert!(SYSTEM_BIN.iter().all(|folder| folder.starts_with('/')));
+        assert!(!SYSTEM_BIN.iter().any(|folder| folder.starts_with("/home")));
+    }
+
+    #[test]
+    fn the_nix_profile_folders_count_only_when_root_owns_them() {
+        use std::os::unix::fs::MetadataExt as _;
+        // The name comes from the process's own uid, never from `$USER`. A
+        // uid with no name (a container run as a bare uid) has nothing to
+        // compare: `id -un` fails there, and the check is skipped.
+        if cfg!(target_os = "linux") {
+            let id = Command::new("id").arg("-un").output().unwrap();
+            if id.status.success() {
+                let name = String::from_utf8(id.stdout).unwrap();
+                assert_eq!(
+                    own_user_name().as_deref(),
+                    Some(std::ffi::OsStr::new(name.trim()))
+                );
+            }
+        } else {
+            assert_eq!(own_user_name(), None, "no /proc here");
+        }
+        let passwd = b"root:x:0:0::/root:/bin/sh\nbroken\n:x:7:7::/:/bin/sh\n\
+                       alice:x:1000:100::/home/alice:/bin/sh\nbob:x:1001:100::/home/bob:/bin/sh";
+        assert_eq!(
+            user_named(passwd, 1001).as_deref(),
+            Some(std::ffi::OsStr::new("bob"))
+        );
+        assert_eq!(user_named(passwd, 7), None, "a line with no name");
+        assert_eq!(user_named(passwd, 4242), None);
+        // A folder that is root's alone counts: `/usr/bin`, where there is one.
+        let usr_bin = Path::new("/usr/bin").is_dir();
+        if usr_bin {
+            assert_eq!(
+                per_user_bin(Path::new("/"), std::ffi::OsStr::new("usr")),
+                Some(PathBuf::from("/usr/bin"))
+            );
+        }
+        // One the user (or anyone else but root) owns does not; run as root
+        // (a container), the test's own folder is root's, so that half is moot.
+        let mine = octet_testkit::TempDir::new("octet-store-per-user");
+        std::fs::create_dir_all(mine.path().join("me/bin")).unwrap();
+        if std::fs::metadata(mine.path()).unwrap().uid() != 0 {
+            assert_eq!(per_user_bin(mine.path(), std::ffi::OsStr::new("me")), None);
+        }
+        // A name that would leave the folder is refused.
+        for name in ["", ".", "..", "../usr", "a/b", "usr/.", "usr/", "/usr"] {
+            assert_eq!(
+                per_user_bin(Path::new("/"), std::ffi::OsStr::new(name)),
+                None
+            );
+        }
+        // Root's alone: no group or other write bit either. `/tmp` is root's
+        // but anyone may write in it.
+        assert!(!root_owned(Path::new("/tmp")));
+        if usr_bin {
+            assert!(root_owned(Path::new("/usr/bin")));
+        }
+        for (uid, mode, alone) in [
+            (0, 0o40755, true),
+            (0, 0o40555, true),
+            (0, 0o40775, false),
+            (0, 0o40757, false),
+            (0, 0o41777, false),
+            (501, 0o40755, false),
+        ] {
+            assert_eq!(only_root_writes(uid, mode), alone, "{uid} {mode:o}");
+        }
+        let folders = tool_folders();
+        assert_eq!(
+            folders[..SYSTEM_BIN.len()],
+            SYSTEM_BIN.map(PathBuf::from)[..]
+        );
+        for folder in &folders[SYSTEM_BIN.len()..] {
+            assert_eq!(std::fs::metadata(folder).unwrap().uid(), 0, "{folder:?}");
+            assert!(
+                folder.starts_with("/nix/var/nix/profiles/default")
+                    || folder.starts_with("/etc/profiles/per-user"),
+                "{folder:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_chosen_keychain_whose_tool_is_gone_says_so_and_names_the_file_setting() {
+        let folders = [PathBuf::from("/usr/bin"), PathBuf::from("/bin")];
+        match tool_missing(linux_read().program, StoreError::Unavailable, &folders) {
+            StoreError::Failed(text) => assert_eq!(
+                text,
+                "The key is kept in the keychain, but secret-tool is in none of /usr/bin, /bin: \
+                 install it there, or keep the key in a file instead: add \"key_store\": \"file\" \
+                 to settings.json in Octet's data folder, then run octet auth set-key again"
+            ),
+            other => panic!("{other:?}"),
+        }
+        // macOS's tool, and any other failure, are left as they are.
+        assert_eq!(
+            tool_missing(SECURITY, StoreError::Unavailable, &folders),
+            StoreError::Unavailable
+        );
+        assert_eq!(
+            tool_missing(linux_read().program, StoreError::TimedOut, &folders),
+            StoreError::TimedOut
+        );
     }
 
     #[test]
@@ -996,7 +1265,7 @@ mod tests {
     #[test]
     fn the_linux_probe_cannot_read_a_secret() {
         let probe = linux_probe();
-        assert_eq!(probe.program, "secret-tool");
+        assert_eq!(probe.program, secret_tool());
         assert_eq!(
             args(&probe),
             [

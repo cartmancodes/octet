@@ -30,6 +30,9 @@ export type { Ack, AnswerOf, BatchItem, HubState, ReplayedMark, RequestBody, Sen
 export { Refusal };
 export { PING_INTERVAL_MS, PING_TIMEOUT_MS } from "./keepalive";
 
+/** The longest `stopClosed` waits for a socket's close to be over. */
+export const CLOSE_WAIT_MS = 3_000;
+
 export interface HubClientOptions {
   /** The relay the pairing link named, `wss://<authority>/` (`ws://` in development). */
   url: string;
@@ -261,8 +264,9 @@ export class HubClient {
     this.connect();
   }
 
-  /** Goes to the background: delivers what is buffered, closes the socket, cancels every timer. */
-  stop(): void {
+  /** Goes to the background: delivers what is buffered, closes the socket, cancels every timer.
+   * `closed`, when given, is called once that socket's close is over (at once with none). */
+  stop(closed?: () => void): void {
     this.running = false;
     this.cancelReconnect?.();
     this.cancelReconnect = null;
@@ -270,8 +274,25 @@ export class HubClient {
     this.cancelHandshake = null;
     for (const abort of [...this.pairings]) abort();
     this.flush();
-    this.teardown();
+    this.teardown(closed);
     if (this.stateValue !== "unpaired") this.setState("offline");
+  }
+
+  /** Stops as `stop()` does, and resolves once the socket's close is over (the relay has seen the
+   * phone go, and tells the hub), or after `limitMs` at most: a relay that never ends the close
+   * holds nothing up. */
+  stopClosed(limitMs = CLOSE_WAIT_MS): Promise<void> {
+    return new Promise((resolve) => {
+      let over = false;
+      const finish = (): void => {
+        if (over) return;
+        over = true;
+        cancel();
+        resolve();
+      };
+      const cancel = this.schedule(finish, limitMs);
+      this.stop(finish);
+    });
   }
 
   /** Connects now instead of waiting out the backoff (the user pulled to refresh). A link that is
@@ -421,8 +442,9 @@ export class HubClient {
     }, this.backoff.next());
   }
 
-  /** Detaches and closes the socket, and fails every request that waits on it. */
-  private teardown(): void {
+  /** Detaches and closes the socket, and fails every request that waits on it. `closed` is called
+   * once the close is over (at once when there was no socket). */
+  private teardown(closed?: () => void): void {
     this.cancelHandshake?.();
     this.cancelHandshake = null;
     this.keepalive.stop();
@@ -433,10 +455,13 @@ export class HubClient {
     if (socket) {
       socket.onopen = socket.onmessage = socket.onclose = socket.onpong = undefined;
       try {
-        socket.close();
+        socket.close(closed);
       } catch {
         // Already closed.
+        closed?.();
       }
+    } else {
+      closed?.();
     }
     for (const [, entry] of this.pending) {
       entry.cancel();

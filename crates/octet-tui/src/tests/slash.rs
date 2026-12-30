@@ -430,6 +430,13 @@ mod remote_control {
             press(&mut app, KeyCode::Char('x')).await;
             assert_eq!(asking(&app).as_deref(), Some(ASKS), "{code:?}");
             assert_eq!(app.composer.editor.text(), "");
+            // That key was typing: no is one key, yes two in a row, each after a quiet moment.
+            app.pairing.as_mut().unwrap().arm();
+            if pairs {
+                press(&mut app, code).await;
+                assert_eq!(asking(&app).as_deref(), Some(ASKS), "{code:?}");
+                app.pairing.as_mut().unwrap().arm();
+            }
             press(&mut app, code).await;
             assert_eq!(asking(&app), None, "{code:?}");
             told(&mut app).await;
@@ -478,6 +485,12 @@ mod remote_control {
             app.pairing.as_mut().unwrap().arm();
             // Drawn again, it stays armed: nothing covers it.
             screen(&mut app);
+            // Ctrl+P was typing at the question: yes needs Y twice in a row.
+            if code == KeyCode::Char('y') {
+                press(&mut app, code).await;
+                assert_eq!(asking(&app).as_deref(), Some(ASKS));
+                app.pairing.as_mut().unwrap().arm();
+            }
             press(&mut app, code).await;
             assert_eq!(asking(&app), None, "{code:?}");
             told(&mut app).await;
@@ -492,6 +505,241 @@ mod remote_control {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn typing_at_the_pairing_question_never_says_yes() {
+        let quiet = crate::app::APPROVAL_ARM + std::time::Duration::from_millis(50);
+        let hub = Hub::new(vec![question(HELD, false)]);
+        let mut app = app();
+        open(&mut app, &hub).await;
+        told(&mut app).await;
+        screen(&mut app);
+        crate::clock::advance(quiet);
+        // A key straight after typing does not answer.
+        press(&mut app, KeyCode::Char('m')).await;
+        press(&mut app, KeyCode::Char('y')).await;
+        assert_eq!(asking(&app).as_deref(), Some(ASKS));
+        // Typed into, Yes needs Y twice in a row, each after a quiet moment.
+        assert!(screen(&mut app).contains("Yes needs Y twice"));
+        crate::clock::advance(quiet);
+        press(&mut app, KeyCode::Char('y')).await;
+        assert_eq!(asking(&app).as_deref(), Some(ASKS));
+        crate::clock::advance(quiet);
+        press(&mut app, KeyCode::Char('y')).await;
+        assert_eq!(asking(&app), None);
+        told(&mut app).await;
+        assert_eq!(last_said(&app), "Paired \"Pixel\"");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_key_refused_as_too_soon_counts_as_typing_at_the_question() {
+        let quiet = crate::app::APPROVAL_ARM + std::time::Duration::from_millis(50);
+        let hub = Hub::new(vec![question(HELD, false)]);
+        let mut app = app();
+        open(&mut app, &hub).await;
+        told(&mut app).await;
+        screen(&mut app);
+        // "yn" typed as the question appears: both refused as too soon.
+        press(&mut app, KeyCode::Char('y')).await;
+        press(&mut app, KeyCode::Char('n')).await;
+        crate::clock::advance(quiet);
+        press(&mut app, KeyCode::Char('y')).await;
+        assert_eq!(asking(&app).as_deref(), Some(ASKS), "one Y said yes");
+        crate::clock::advance(quiet);
+        press(&mut app, KeyCode::Char('y')).await;
+        assert_eq!(asking(&app), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn typing_just_before_the_question_appears_counts_as_typing_at_it() {
+        let quiet = crate::app::APPROVAL_ARM + std::time::Duration::from_millis(50);
+        let hub = Hub::new(vec![question(HELD, false)]);
+        let mut app = app();
+        open(&mut app, &hub).await;
+        // A word typed into the prompt, the question drawn 0.2 s later.
+        for c in "hey".chars() {
+            press(&mut app, KeyCode::Char(c)).await;
+        }
+        crate::clock::advance(std::time::Duration::from_millis(200));
+        told(&mut app).await;
+        assert!(screen(&mut app).contains("Yes needs Y twice"));
+        crate::clock::advance(quiet);
+        press(&mut app, KeyCode::Char('y')).await;
+        assert_eq!(asking(&app).as_deref(), Some(ASKS), "one Y said yes");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_paste_at_the_pairing_question_counts_as_typing() {
+        let hub = Hub::new(vec![question(HELD, false)]);
+        let mut app = app();
+        open(&mut app, &hub).await;
+        told(&mut app).await;
+        screen(&mut app);
+        crate::clock::advance(std::time::Duration::from_secs(3));
+        crate::input::paste(&mut app, "y");
+        crate::clock::advance(std::time::Duration::from_secs(3));
+        press(&mut app, KeyCode::Char('y')).await;
+        assert_eq!(
+            asking(&app).as_deref(),
+            Some(ASKS),
+            "one Y after a paste said yes"
+        );
+        assert!(screen(&mut app).contains("Yes needs Y twice"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ctrl_y_or_alt_y_at_the_pairing_question_is_typing_not_yes() {
+        for modifiers in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+            let hub = Hub::new(vec![question(HELD, false)]);
+            let mut app = app();
+            open(&mut app, &hub).await;
+            told(&mut app).await;
+            screen(&mut app);
+            crate::clock::advance(std::time::Duration::from_secs(3));
+            let typed = KeyEvent::new(KeyCode::Char('y'), modifiers);
+            key_action(&mut app, &RecordingVendor::default(), typed).await;
+            assert_eq!(asking(&app).as_deref(), Some(ASKS), "{modifiers:?}");
+            crate::clock::advance(std::time::Duration::from_secs(1));
+            press(&mut app, KeyCode::Char('y')).await;
+            assert_eq!(
+                asking(&app).as_deref(),
+                Some(ASKS),
+                "{modifiers:?}: not typing"
+            );
+        }
+    }
+
+    /// The review's sequence: the question seen, an approval drawn over it, prose typed (the
+    /// keys go to the approval), the approval gone 0.1 s after the last key, answered with D or
+    /// closed by itself (a timeout, a cancel, the phone's answer). Shown again, the question is
+    /// a fresh first view: the typing counts, so one Y half a second later does not say yes.
+    #[tokio::test(start_paused = true)]
+    async fn the_question_shown_again_after_an_approval_counts_the_typing_before_it() {
+        use std::time::Duration;
+        for answered in [true, false] {
+            let hub = Hub::new(vec![question(HELD, false)]);
+            let mut app = app();
+            open(&mut app, &hub).await;
+            told(&mut app).await;
+            screen(&mut app);
+            crate::clock::advance(Duration::from_secs(3));
+            app.event(crate::test_support::approval(9, "rm -rf build"));
+            screen(&mut app);
+            crate::clock::advance(Duration::from_secs(3));
+            for c in "please add a cache".chars() {
+                press(&mut app, KeyCode::Char(c)).await;
+            }
+            if answered {
+                crate::clock::advance(Duration::from_secs(1));
+                press(&mut app, KeyCode::Char('d')).await;
+            } else {
+                app.event(octet_core::Event::ApprovalClosed(9));
+            }
+            assert!(app.overlay.approvals.is_empty(), "answered: {answered}");
+            crate::clock::advance(Duration::from_millis(100));
+            let shown = screen(&mut app);
+            assert!(
+                shown.contains("Yes needs Y twice"),
+                "answered: {answered}\n{shown}"
+            );
+            crate::clock::advance(Duration::from_millis(500));
+            press(&mut app, KeyCode::Char('y')).await;
+            assert_eq!(
+                asking(&app).as_deref(),
+                Some(ASKS),
+                "one Y said yes (answered: {answered})"
+            );
+        }
+    }
+
+    /// An approval that arrives and closes between two frames was never drawn over the question,
+    /// but the keys typed meanwhile went to it: the question is covered from the moment the
+    /// approval arrives, so one Y afterwards does not say yes.
+    #[tokio::test(start_paused = true)]
+    async fn an_approval_that_comes_and_goes_between_frames_still_covers_the_question() {
+        use std::time::Duration;
+        let hub = Hub::new(vec![question(HELD, false)]);
+        let mut app = app();
+        open(&mut app, &hub).await;
+        told(&mut app).await;
+        screen(&mut app);
+        crate::clock::advance(Duration::from_secs(3));
+        // No frame from here until the approval has gone.
+        app.event(crate::test_support::approval(9, "rm -rf build"));
+        for c in "please add a cache".chars() {
+            press(&mut app, KeyCode::Char(c)).await;
+        }
+        app.event(octet_core::Event::ApprovalClosed(9));
+        crate::clock::advance(Duration::from_millis(100));
+        screen(&mut app);
+        crate::clock::advance(Duration::from_millis(500));
+        press(&mut app, KeyCode::Char('y')).await;
+        assert_eq!(asking(&app).as_deref(), Some(ASKS), "one Y said yes");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_pairing_question_seen_again_after_focus_returns_is_a_fresh_view() {
+        let quiet = crate::app::APPROVAL_ARM + std::time::Duration::from_millis(50);
+        let hub = Hub::new(vec![question(HELD, false)]);
+        let mut app = app();
+        open(&mut app, &hub).await;
+        told(&mut app).await;
+        screen(&mut app);
+        crate::clock::advance(std::time::Duration::from_secs(3));
+        crate::input::focus(&mut app, false);
+        screen(&mut app);
+        crate::clock::advance(std::time::Duration::from_secs(3));
+        crate::input::focus(&mut app, true);
+        screen(&mut app);
+        press(&mut app, KeyCode::Char('y')).await;
+        assert_eq!(
+            asking(&app).as_deref(),
+            Some(ASKS),
+            "the first key on return said yes"
+        );
+        crate::clock::advance(quiet);
+        press(&mut app, KeyCode::Char('y')).await;
+        assert_eq!(asking(&app).as_deref(), Some(ASKS), "one Y said yes");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_typed_into_pairing_row_is_whole_at_the_narrowest_width() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let hub = Hub::new(vec![question(HELD, false)]);
+        let mut app = app();
+        open(&mut app, &hub).await;
+        told(&mut app).await;
+        screen(&mut app);
+        press(&mut app, KeyCode::Char('x')).await;
+        let (width, height) = (38, 16);
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| crate::view::draw(frame, &mut app))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let rows: Vec<String> = (0..height)
+            .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect();
+        // Borders of the boxes around the dialog are not words.
+        let joined: String = rows
+            .join(" ")
+            .chars()
+            .map(|c| {
+                if "│╭╮╰╯─".contains(c) {
+                    ' '
+                } else {
+                    c
+                }
+            })
+            .collect();
+        let shown = joined.split_whitespace().collect::<Vec<_>>().join(" ");
+        for wanted in [
+            "Keys were typed here: Yes needs Y twice in a row",
+            "Y Y Yes N / Enter / Esc No",
+        ] {
+            assert!(shown.contains(wanted), "{wanted}\n{}", rows.join("\n"));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_pairing_that_replaces_asks_replace() {
         let hub = Hub::new(vec![question(HELD, true)]);
         let mut app = app();
@@ -499,7 +747,10 @@ mod remote_control {
         told(&mut app).await;
         assert_eq!(
             asking(&app).as_deref(),
-            Some("Phone shows 482 913? Replace \"Pixel\" (ios)? [y/N]")
+            Some(
+                "Phone shows 482 913? This REMOVES the paired phone \"Pixel\" and pairs the \
+                 phone showing the code (ios) in its place. Replace \"Pixel\"? [y/N]"
+            )
         );
         app.pairing.as_mut().unwrap().arm();
         press(&mut app, KeyCode::Char('n')).await;

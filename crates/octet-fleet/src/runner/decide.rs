@@ -50,6 +50,19 @@ impl Driver {
                 recover::options(reason).join(", ")
             )));
         }
+        // The ceiling `max_rounds` has at validation.
+        if let Decision::Rounds { n } = decision
+            && n > crate::validate::MAX_ROUNDS
+        {
+            return Err(RunnerError::Refused(
+                crate::validate::ValidationError::LimitTooHigh {
+                    key: "max_rounds",
+                    found: n,
+                    max: crate::validate::MAX_ROUNDS,
+                }
+                .to_string(),
+            ));
+        }
         let decision = match decision {
             Decision::Kill => {
                 if let ProcessCheck::Verified(pids) = &obs.processes {
@@ -92,7 +105,11 @@ impl Driver {
     /// the work tree. The tree is left as it is; the latest attempt's
     /// scratch clone, if one is left, is removed (best effort: the run has
     /// stopped either way).
-    async fn stop_run(&mut self, view: &View, obs: &Observation) -> Result<RunEnd, RunnerError> {
+    pub(super) async fn stop_run(
+        &mut self,
+        view: &View,
+        obs: &Observation,
+    ) -> Result<RunEnd, RunnerError> {
         match &obs.processes {
             ProcessCheck::Verified(pids) if !pids.is_empty() => {
                 return Err(RunnerError::Refused(format!(

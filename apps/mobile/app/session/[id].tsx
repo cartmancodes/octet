@@ -14,7 +14,7 @@ import { clearEdgeBottom, setEdgeBottom, useDrawerOpen } from "../../src/drawer"
 import { FIRST_WAITING } from "../../src/firstPrompt";
 import { useFollow } from "../../src/hooks/useFollow";
 import { useGoBack } from "../../src/hooks/useGoBack";
-import { useMac } from "../../src/fleet";
+import { useMacLabel } from "../../src/fleet";
 import { entriesBefore, type Entry } from "../../src/model/transcript";
 import { useSend } from "../../src/send";
 import { engineModel, headEngine, headMode, headModel, nowLine, type SessionHead } from "../../src/conversationWords";
@@ -153,7 +153,7 @@ export default function Session() {
   // The mascot over the transcript: this session's state, by the same map as the Inbox's.
   const pose = poseOf({ approvals: approvals.length, phase, now: state?.now ?? info?.now, turn });
   // The Mac as the pairing names it (renamed in Settings, or as it was kept when paired again).
-  const mac = useMac(macId ?? "")?.macName ?? "Mac";
+  const mac = useMacLabel(macId ?? "") ?? "Mac";
   const head: SessionHead = { workspace, engine: info?.engine, model: info?.model ?? undefined, mode: info?.mode };
   const mode = headMode(catalog, head);
   const line = engineModel(catalog, head);

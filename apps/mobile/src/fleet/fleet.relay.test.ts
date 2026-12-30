@@ -9,6 +9,8 @@ import * as SecureStore from "expo-secure-store";
 import { channelOf, hubKeyOf, pairLinkTo } from "../testing/fakes";
 import { TOKEN, info } from "../testing/builders";
 import { settle } from "../testing/async";
+import { CLOSE_WAIT_MS } from "../client/HubClient";
+import { HAND_OVER_MS } from "./handOver";
 import { NOT_FROM_THAT_MAC, TOKEN_KEY, tokenKeyOf, unpairedNotice, type Keychain } from ".";
 import { MAC_ID, TOO_MANY_MACS, keyOf } from "../macs";
 import { SETTINGS_KEY, forgetSettings, loadSettings, saveSettings } from "../persist";
@@ -178,6 +180,7 @@ describe("the relay", () => {
     // paired there, and the phone would forget it.
     r.next.key = "ee".repeat(32);
     const pending = r.fleet.pair(linkTo("studio"), "Work iPhone");
+    await settle(30);
     const pairing = r.sockets.last;
     pairing.open();
     const [command] = pairing.commandsOf("pair");
@@ -252,6 +255,159 @@ describe("the relay", () => {
     expect(Buffer.from(next.keys[0]?.device.privateKey ?? []).toString("hex")).toBe("ee".repeat(32));
   });
 
+  // The hub refuses a pairing under the name of a phone connected at that moment, so a phone
+  // pairing a Mac again closes its own link to that Mac first, and waits for the close to be over.
+  it("a_re_pair_closes_the_old_link_first_and_sends_pair_only_once_that_close_is_over", async () => {
+    const r = rig();
+    r.fleet.setForeground(true);
+    await r.fleet.init();
+    const old = await pairWith(r, "studio", "aa".repeat(32));
+    const other = await pairWith(r, "laptop", "bb".repeat(32));
+    old.holdClose = true;
+    r.next.key = "ee".repeat(32);
+    const pending = r.fleet.pair(linkTo("studio"), "iPhone");
+    await settle(30);
+    // The old link is closing; no pairing socket is dialled while its close is not over.
+    expect(old.closed).toBe(true);
+    expect(r.sockets.last).toBe(other);
+    // Another Mac's link is left alone.
+    expect(other.closed).toBe(false);
+    old.finishClose();
+    await settle(30);
+    const pairing = r.sockets.last;
+    expect(pairing).not.toBe(old);
+    expect(pairing.url).toBe(urlOf("studio"));
+    accept(r, "studio");
+    expect(await pending).toEqual({ ok: true, macName: "studio" });
+    expect(await SecureStore.getItemAsync(tokenKeyOf("m00000001"))).toBe("ee".repeat(32));
+  });
+
+  // A background send (a Deny from the Island, a Live Activity's token) holds a connection of its
+  // own to the Mac with the same key: the hub would count the phone connected and refuse.
+  it("a_re_pair_closes_a_background_send_to_that_mac_first_and_dials_none_until_it_ends", async () => {
+    const r = rig();
+    r.fleet.setForeground(true);
+    await r.fleet.init();
+    await pairWith(r, "studio", "aa".repeat(32));
+    const other = await pairWith(r, "laptop", "bb".repeat(32));
+    const body = { type: "answer", session: "101-1790000000", approval: 5, allow: false } as const;
+    for (const end of ["refused", "cancelled"] as const) {
+      const sent = r.fleet.sendInBackground("m00000001", body);
+      const handing = r.sockets.last;
+      expect([end, handing.url]).toEqual([end, urlOf("studio")]);
+      // Another Mac's background send is left alone.
+      const elsewhere = r.fleet.sendInBackground("m00000002", body);
+      const away = r.sockets.last;
+      expect([end, away.url]).toEqual([end, urlOf("laptop")]);
+      handing.holdClose = true;
+      r.next.key = "ee".repeat(32);
+      const pending = r.fleet.pair(linkTo("studio"), "iPhone");
+      await settle(30);
+      // Closed for the pairing (the send comes back lost, which its caller holds for the link),
+      // and no pairing socket is dialled while its close is not over.
+      expect([end, handing.closed]).toEqual([end, true]);
+      expect([end, await sent]).toEqual([end, "lost"]);
+      expect([end, away.closed]).toEqual([end, false]);
+      const before = r.sockets.all.length;
+      // A send to that Mac while it pairs dials nothing.
+      expect([end, await r.fleet.sendInBackground("m00000001", body)]).toEqual([end, "lost"]);
+      expect([end, r.sockets.all.length]).toEqual([end, before]);
+      handing.finishClose();
+      await settle(30);
+      const pairing = r.sockets.last;
+      expect([end, r.sockets.all.length, pairing.url]).toEqual([end, before + 1, urlOf("studio")]);
+      pairing.open();
+      const [command] = pairing.commandsOf("pair");
+      if (end === "refused") pairing.receive({ type: "refused", req: command?.req, code: "unpaired", reason: "Pairing was refused on the Mac" });
+      if (end === "cancelled") r.fleet.cancelPair();
+      expect([end, (await pending).ok]).toEqual([end, false]);
+      await settle(30);
+      // Sends to that Mac are made again once the pairing has ended.
+      const dialled = r.sockets.all.length;
+      const later = r.fleet.sendInBackground("m00000001", body);
+      expect([end, r.sockets.all.length, r.sockets.last.url]).toEqual([end, dialled + 1, urlOf("studio")]);
+      r.clock.advance(HAND_OVER_MS);
+      expect([end, await later, await elsewhere]).toEqual([end, "lost", "lost"]);
+    }
+    expect(other.closed).toBe(false);
+  });
+
+  it("a_re_pair_waits_no_longer_than_the_bound_for_a_close_that_never_ends", async () => {
+    const r = rig();
+    r.fleet.setForeground(true);
+    await r.fleet.init();
+    const old = await pairWith(r, "studio", "aa".repeat(32));
+    old.holdClose = true;
+    r.next.key = "ee".repeat(32);
+    const pending = r.fleet.pair(linkTo("studio"), "iPhone");
+    await settle(30);
+    expect(r.sockets.last).toBe(old);
+    r.clock.advance(CLOSE_WAIT_MS);
+    await settle(30);
+    expect(r.sockets.last).not.toBe(old);
+    accept(r, "studio");
+    expect(await pending).toEqual({ ok: true, macName: "studio" });
+  });
+
+  it("a_re_pair_cancelled_while_the_old_link_closes_dials_nothing_and_connects_the_old_link_again", async () => {
+    const r = rig();
+    r.fleet.setForeground(true);
+    await r.fleet.init();
+    const old = await pairWith(r, "studio", "aa".repeat(32));
+    old.holdClose = true;
+    const dialled = r.sockets.all.length;
+    r.next.key = "ee".repeat(32);
+    const pending = r.fleet.pair(linkTo("studio"), "iPhone");
+    await settle(30);
+    r.fleet.cancelPair();
+    // Back in the foreground meanwhile: the link the pairing holds closed stays closed.
+    r.fleet.setForeground(true);
+    expect(r.sockets.all.length).toBe(dialled);
+    old.finishClose();
+    expect(await pending).toEqual({ ok: false, message: "", clear: false, cancelled: true });
+    await settle(30);
+    // No pairing socket was dialled: the one new socket is the old link's, connecting again.
+    expect(r.sockets.all.length).toBe(dialled + 1);
+    const again = r.sockets.last;
+    again.open();
+    again.receive({ type: "welcome", device: "iPhone" });
+    await settle(30);
+    expect(again.commandsOf("pair")).toEqual([]);
+    expect(linkOf(r, "m00000001").state).toBe("ready");
+  });
+
+  it("a_re_pair_that_fails_or_is_cancelled_connects_the_old_link_again", async () => {
+    const r = rig();
+    r.fleet.setForeground(true);
+    await r.fleet.init();
+    await pairWith(r, "studio", "aa".repeat(32));
+    for (const end of ["refused", "cut", "cancelled"] as const) {
+      const dialled = r.sockets.all.length;
+      r.next.key = "ee".repeat(32);
+      const pending = r.fleet.pair(linkTo("studio"), "iPhone");
+      await settle(30);
+      const pairing = r.sockets.last;
+      pairing.open();
+      const [command] = pairing.commandsOf("pair");
+      pairing.receive({ type: "pair_code", req: command?.req, code: "482913" });
+      if (end === "refused") pairing.receive({ type: "refused", req: command?.req, code: "unpaired", reason: "Pairing was refused on the Mac" });
+      if (end === "cut") pairing.drop(4404);
+      if (end === "cancelled") r.fleet.cancelPair();
+      expect([end, (await pending).ok]).toEqual([end, false]);
+      await settle(30);
+      // The old pairing is kept, and its link dials again on a socket of its own and is ready.
+      const again = r.sockets.last;
+      expect([end, again === pairing, r.sockets.all.length]).toEqual([end, false, dialled + 2]);
+      expect([end, again.url]).toEqual([end, urlOf("studio")]);
+      again.open();
+      again.receive({ type: "welcome", device: "iPhone" });
+      await settle(30);
+      expect([end, linkOf(r, "m00000001").state]).toEqual([end, "ready"]);
+      expect([end, await SecureStore.getItemAsync(tokenKeyOf("m00000001"))]).toEqual([end, "aa".repeat(32)]);
+      expect([end, (await loadSettings()).pairings]).toEqual([end, [saved("m00000001", "studio")]]);
+    }
+  });
+
   it("a_link_that_names_a_held_mac_with_another_hub_key_is_refused_before_any_network_call", async () => {
     const r = rig();
     r.fleet.setForeground(true);
@@ -282,6 +438,7 @@ describe("the relay", () => {
     for (const fail of ["refused", "cut"] as const) {
       r.next.key = "ee".repeat(32);
       const pending = r.fleet.pair(linkTo("studio"), "iPhone");
+      await settle(30);
       const pairing = r.sockets.last;
       pairing.open();
       const [command] = pairing.commandsOf("pair");
@@ -291,7 +448,13 @@ describe("the relay", () => {
       const result = await pending;
       expect([fail, result.ok]).toEqual([fail, false]);
       await settle(30);
-      expect([fail, old.closed]).toEqual([fail, false]);
+      // The old link closed for the pairing, and connects again on a socket of its own.
+      expect([fail, old.closed]).toEqual([fail, true]);
+      const again = socketOf(r, "studio");
+      expect([fail, again === pairing]).toEqual([fail, false]);
+      again.open();
+      again.receive({ type: "welcome", device: "iPhone" });
+      await settle(30);
       expect([fail, r.fleet.links.client("m00000001")?.state]).toEqual([fail, "ready"]);
       expect([fail, await SecureStore.getItemAsync(tokenKeyOf("m00000001"))]).toEqual([fail, "aa".repeat(32)]);
       expect([fail, (await loadSettings()).pairings]).toEqual([fail, [saved("m00000001", "studio")]]);
@@ -556,8 +719,10 @@ describe("cancelling a pairing", () => {
 
   /** Starts pairing with `host`; the Mac holds the phone and sends its code. The pairing's socket,
    * its `pair` command and the pairing's answer to come. */
-  function heldBy(r: Rig, host: string) {
+  async function heldBy(r: Rig, host: string) {
     const pending = r.fleet.pair(linkTo(host), "iPhone");
+    // A Mac paired again first closes its own link; the pairing socket comes once that is over.
+    await settle(30);
     const pairing = r.sockets.last;
     pairing.open();
     const [command] = pairing.commandsOf("pair");
@@ -569,7 +734,7 @@ describe("cancelling a pairing", () => {
     const r = rig();
     r.fleet.setForeground(true);
     await r.fleet.init();
-    const { pending, pairing, req } = heldBy(r, "studio");
+    const { pending, pairing, req } = await heldBy(r, "studio");
     // The Mac's yes and the cancel land together: the cancel wins.
     pairing.receive({ type: "paired", req, device: "iPhone", name: "studio" });
     r.fleet.cancelPair();
@@ -605,7 +770,7 @@ describe("cancelling a pairing", () => {
     const r = rig(keychain);
     r.fleet.setForeground(true);
     await r.fleet.init();
-    const { pending, pairing, req } = heldBy(r, "studio");
+    const { pending, pairing, req } = await heldBy(r, "studio");
     pairing.receive({ type: "paired", req, device: "iPhone", name: "studio" });
     pairing.drop(1000);
     // The phone heard `paired` and is saving the key: the cancel comes too late to stop it.
@@ -628,7 +793,7 @@ describe("cancelling a pairing", () => {
     const old = await pairWith(r, "studio", "aa".repeat(32));
     const before = await loadSettings();
     r.next.key = "ee".repeat(32);
-    const { pending, pairing, req } = heldBy(r, "studio");
+    const { pending, pairing, req } = await heldBy(r, "studio");
     r.fleet.cancelPair();
     expect(await pending).toEqual(CANCELLED);
     expect(pairing.closed).toBe(true);
@@ -638,7 +803,13 @@ describe("cancelling a pairing", () => {
     expect(await loadSettings()).toEqual(before);
     expect(await SecureStore.getItemAsync(tokenKeyOf("m00000001"))).toBe("aa".repeat(32));
     expect(r.fleet.snapshot().macs.map((m) => m.id)).toEqual(["m00000001"]);
-    expect(old.closed).toBe(false);
+    // The old link closed for the pairing, and connects again on a socket of its own.
+    expect(old.closed).toBe(true);
+    const again = socketOf(r, "studio");
+    expect(again).not.toBe(pairing);
+    again.open();
+    again.receive({ type: "welcome", device: "iPhone" });
+    await settle(30);
     expect(linkOf(r, "m00000001").state).toBe("ready");
   });
 });

@@ -4,7 +4,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import type { HubClient } from "../client/HubClient";
-import type { Links } from "../macs";
+import { macLabels, type Links } from "../macs";
 import { useReadyMacs } from "../store";
 import { Fleet, type FleetSnapshot, type HubStatus, type PullKind } from "./fleet";
 import type { MacInfo } from "./macLink";
@@ -45,19 +45,22 @@ export const useMac = (id: string): MacInfo | null => useFleetPart((s) => s.macs
  * that changes. */
 export const useIsPaired = (mac: string | null): boolean => useFleetPart((s) => mac !== null && s.macs.some((m) => m.id === mac));
 
-/** The paired Macs' names by id, in pairing order: the same map until a Mac is paired, unpaired
+/** The paired Macs' names by id, in pairing order, as they are shown: each with its relay while
+ * another paired Mac has the same name (`macLabel`). The same map until a Mac is paired, unpaired
  * or renamed (a link's state changing does not make a new one). */
 export function useMacNames(): ReadonlyMap<string, string> {
-  const key = useFleetPart((s) => s.macs.map((m) => `${m.id}\t${m.macName}`).join("\n"));
+  const key = useFleetPart((s) => s.macs.map((m) => `${m.id}\t${m.relay}\t${m.macName}`).join("\n"));
   return useMemo(() => {
-    const names = new Map<string, string>();
-    for (const line of key === "" ? [] : key.split("\n")) {
-      const at = line.indexOf("\t");
-      names.set(line.slice(0, at), line.slice(at + 1));
-    }
-    return names;
+    const macs = (key === "" ? [] : key.split("\n")).map((line) => {
+      const [id = "", relay = "", ...name] = line.split("\t");
+      return { id, relay, macName: name.join("\t") };
+    });
+    return macLabels(macs);
   }, [key]);
 }
+
+/** How Mac `id` is named where it is shown (`useMacNames`); null for a Mac not paired. */
+export const useMacLabel = (id: string): string | null => useMacNames().get(id) ?? null;
 
 /** The connection by Mac, for code that holds a session key: the Fleet's `links`, one object
  * that resolves each Mac at the call, so nothing that holds it renders again as Macs come or go. */

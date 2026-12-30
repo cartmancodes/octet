@@ -2715,6 +2715,20 @@ fn pair_answer_request(line: &str) -> Option<(String, bool)> {
     ))
 }
 
+/// Why `pair_secret` gives no link when the relay at `host` did not have the hub in time: the
+/// relay's limit of connections from one network address when it refused the last dial for that
+/// (`limited`), else that it can't be reached.
+fn unreachable(host: &str, limited: bool) -> String {
+    if limited {
+        format!(
+            "The relay at {host} refused the hub for its limit of connections from one network \
+             address; the hub keeps trying: run octet pair again later"
+        )
+    } else {
+        format!("Can't reach the relay at {host}")
+    }
+}
+
 /// The answer to one control request: `pair_secret` opens a pairing (which brings the relay link
 /// up) and gives its link and attempt once the relay has the hub, unless a newer opening
 /// replaces it first, which it hears at once; a `pair_wait` that names no attempt is refused;
@@ -2740,7 +2754,18 @@ async fn control_answer(
                     replaced,
                 }) => {
                     let mut relay = relay.clone();
-                    let registered = relay.wait_for(|state| *state == RelayState::Registered);
+                    // Whether the relay refused the last dial for its per-address limit, as last
+                    // seen while dialling (the link passes through `Off` between dials).
+                    let limited = std::sync::atomic::AtomicBool::new(false);
+                    let registered = relay.wait_for(|state| {
+                        if *state != RelayState::Off {
+                            limited.store(
+                                *state == RelayState::Limited,
+                                std::sync::atomic::Ordering::Relaxed,
+                            );
+                        }
+                        *state == RelayState::Registered
+                    });
                     // A newer opening while the relay link comes up: this one's opener hears at
                     // once. A hub that stops drops the word unsent, and only the relay answers.
                     let replaced = async {
@@ -2770,7 +2795,8 @@ async fn control_answer(
                             Err(_) => stopping(),
                         }
                     } else {
-                        json!({"link": null, "reason": format!("Can't reach the relay at {host}")})
+                        let limited = limited.load(std::sync::atomic::Ordering::Relaxed);
+                        json!({"link": null, "reason": unreachable(&host, limited)})
                     }
                 }
                 Ok(Opened::Waiting) => json!({"link": null, "reason": PHONE_WAITS}),
@@ -3071,6 +3097,29 @@ async fn write(channel: &mut Secure<Stream>, frame: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `octet pair` hears the relay's per-address limit in plain words, and an outage as before.
+    #[test]
+    fn a_relay_that_refused_the_hub_for_its_limit_is_named_so() {
+        let limited = unreachable("relay.example.com", true);
+        assert!(
+            limited.starts_with("The relay at relay.example.com refused the hub"),
+            "{limited}"
+        );
+        assert!(
+            limited.contains("limit of connections from one network address"),
+            "{limited}"
+        );
+        assert!(limited.contains("keeps trying"), "{limited}");
+        assert_eq!(
+            unreachable("relay.example.com", false),
+            "Can't reach the relay at relay.example.com"
+        );
+        assert_eq!(
+            unreachable("[::1]:8443", false),
+            "Can't reach the relay at [::1]:8443"
+        );
+    }
 
     /// Buffered events whose frame text is the journal and seq.
     fn buffered(events: &[(&str, u64)]) -> Vec<(String, u64, String)> {

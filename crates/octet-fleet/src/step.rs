@@ -196,6 +196,30 @@ async fn attend(
     if let Err(end) = test_pause(plan, "go").await {
         return Ok(end);
     }
+    // A binary in the work tree or the data directory may have been
+    // rewritten since the workflow was trusted: the changed file is never
+    // launched, and nothing trusts it again here.
+    if let Some(trusted) = &plan.step.profile.binary_hash {
+        let binary = &plan.step.profile.binary;
+        match crate::store::binary_hash(&plan.cwd, binary).await {
+            Ok(now) if now == *trusted => {}
+            Ok(now) => {
+                return Ok(local(format!(
+                    "The vendor binary {} changed since the workflow was trusted (content \
+                     {trusted}, now {now}), so it was not launched. Put it back as it was and \
+                     retry, or start a new run to review and trust the new one.",
+                    binary.display()
+                )));
+            }
+            Err(error) => {
+                return Ok(local(format!(
+                    "Cannot check the vendor binary {} against the trusted one, so it was not \
+                     launched: {error}",
+                    binary.display()
+                )));
+            }
+        }
+    }
     // Only now may the vendor run.
     if let Err(error) = gate::release(&plan.attempt_dir).await {
         return Ok(local(format!("Cannot release the vendor: {error}")));
@@ -243,10 +267,47 @@ fn settings(step: &Step) -> Result<(Engine, Mode), String> {
     Ok((engine, mode))
 }
 
+/// Whether `id`, a vendor session ID that goes on a command line, looks like
+/// one: 1 to 200 ASCII letters, digits, `-`, `_`, `.` or `:`, starting with
+/// a letter or digit (UUIDs). On Claude's command line (`--resume <id>`)
+/// one starting with `-` would be an option.
+fn is_session_id(id: &str) -> bool {
+    id.len() <= 200
+        && id.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+}
+
+/// Whether `id`, a vendor session ID read back from the run's log, may be
+/// resumed on `engine`, by where the ID goes. Codex
+/// (`octet-engine/src/live/codex.rs:582-584`, `threadId` of
+/// `thread/resume`), opencode (`opencode.rs:829-831`, `sessionId` of
+/// `session/resume`) and Antigravity (`antigravity.rs:570-572`, the same)
+/// take it inside a JSON request: any ID of 1 to 200 characters with no
+/// control character. Claude (`claude.rs:128-129`, `--resume <id>`) and any
+/// other engine take the strict form, [`is_session_id`].
+fn resumable(engine: Engine, id: &str) -> bool {
+    let in_a_request = [Engine::CODEX, Engine::OPENCODE, Engine::ANTIGRAVITY].contains(&engine);
+    if in_a_request {
+        !id.is_empty() && id.chars().count() <= 200 && !id.chars().any(char::is_control)
+    } else {
+        is_session_id(id)
+    }
+}
+
 /// Writes the gate and opens the session with the gate as its binary. The
 /// session returns before the vendor's handshake, so the held gate cannot
 /// block it.
 async fn open(plan: &AttemptPlan<'_>, engine: Engine, mode: Mode) -> Result<Session, String> {
+    if let Some(id) = &plan.dispatch.resume_session
+        && !resumable(engine, id)
+    {
+        return Err(format!(
+            "The vendor session {id:?} recorded in the run's log is not a session ID, so it was \
+             not resumed and nothing was launched"
+        ));
+    }
     let dir = &plan.attempt_dir;
     octet_store::create_private_dir(dir)
         .await
@@ -718,6 +779,47 @@ mod tests {
             id,
             detail: String::new(),
             summary: ApprovalSummary::new("Run a shell command"),
+        }
+    }
+
+    /// Each vendor's session IDs, in the forms the repository records for
+    /// it, are resumed; Claude's (on a command line) only in the strict
+    /// form, the others (inside a request) in any form without a control
+    /// character.
+    #[test]
+    fn vendor_session_ids_are_accepted_in_their_real_forms() {
+        let forms: [(Engine, &[&str]); 4] = [
+            // Claude Code's session IDs are UUIDs.
+            (Engine::CLAUDE, &["0b6c4a52-8f0e-4c2e-9a77-1f2d3c4b5a69"]),
+            // Codex thread IDs (UUID v7); the fake's `fixture-thread`.
+            (
+                Engine::CODEX,
+                &["019a3f2e-7c1d-7b8e-9f00-123456789abc", "fixture-thread"],
+            ),
+            // opencode's `ses_…` (the fakes' `ses_a`, `fixture-ses`).
+            (
+                Engine::OPENCODE,
+                &["ses_01JD8ZQ3XK4M5N6P7R8S9T0V1W", "ses_a", "fixture-ses"],
+            ),
+            // Antigravity's conversation UUIDs (octet-gate's recorded
+            // `6a3c2a8f-…`); the fake's `fixture-agy`.
+            (
+                Engine::ANTIGRAVITY,
+                &["6a3c2a8f-36fc-4921-8336-d4f436ea7774", "fixture-agy"],
+            ),
+        ];
+        for (engine, ids) in forms {
+            for id in ids {
+                assert!(super::resumable(engine, id), "{} {id}", engine.as_str());
+            }
+        }
+        // Inside a request, other printable characters pass; on Claude's
+        // command line they do not.
+        for id in ["a b", "x/y", "--flag", "id+1"] {
+            assert!(super::resumable(Engine::CODEX, id), "{id}");
+            assert!(super::resumable(Engine::OPENCODE, id), "{id}");
+            assert!(super::resumable(Engine::ANTIGRAVITY, id), "{id}");
+            assert!(!super::resumable(Engine::CLAUDE, id), "{id}");
         }
     }
 

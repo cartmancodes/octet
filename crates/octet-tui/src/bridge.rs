@@ -1066,15 +1066,13 @@ fn describe(registration: &mut Registration, app: &App) {
     registration.vendor_session.clone_from(&app.conn.session);
 }
 
-/// `text` cut to at most `max` bytes at a character boundary, ending in "…" when cut.
+/// `text` cut to at most `max` bytes at a character boundary, and never inside an escaped token
+/// or a count ([`octet_core::text::cut_at`]), ending in "…" when cut.
 fn clip(text: &str, max: usize) -> String {
     if text.len() <= max {
         return text.to_owned();
     }
-    let mut end = max.saturating_sub('…'.len_utf8());
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = octet_core::text::cut_at(text, max.saturating_sub('…'.len_utf8()));
     format!("{}…", &text[..end])
 }
 
@@ -1265,6 +1263,42 @@ mod tests {
     use tokio::time::timeout;
 
     type Reader = Lines<BufReader<OwnedReadHalf>>;
+
+    /// Whether `shown` (a clip's text before its "…") holds only whole units: each `\u{` opens a
+    /// whole token (hex digits, then `}`), and each `[` is closed (the texts here have brackets
+    /// only for counts).
+    fn whole_units(shown: &str) -> bool {
+        let tokens = shown.match_indices("\\u{").all(|(at, _)| {
+            let rest = &shown[at + 3..];
+            let hex = rest.bytes().take_while(u8::is_ascii_hexdigit).count();
+            hex > 0 && rest[hex..].starts_with('}')
+        });
+        let counts = shown.rfind('[').is_none_or(|at| shown[at..].contains(']'));
+        tokens && counts
+    }
+
+    /// Approval text with tokens and counts in it, as the terminal interface and its desk write
+    /// them.
+    const TOKENED: &str = "rm \u{5c}u{202e}fdp\u{5c}u{200b} [␠×9] x [␠×100 \u{5c}u{a0}×100] \
+                           y\u{5c}u{1f}[\u{5c}u{3164} ␠ \u{5c}u{3164}]z \u{5c}u{10ffff}";
+
+    /// A clip at any byte limit ends in "…" and never cuts a token or a count: the cut moves to
+    /// before it, and what is kept is the text's start.
+    #[test]
+    fn a_clip_never_cuts_inside_a_token_or_a_count() {
+        assert!(TOKENED.contains("\\u{202e}") && TOKENED.contains("[␠×100 \\u{a0}×100]"));
+        for max in 0..=TOKENED.len() + 2 {
+            let clipped = clip(TOKENED, max);
+            if TOKENED.len() <= max {
+                assert_eq!(clipped, TOKENED);
+                continue;
+            }
+            let shown = clipped.strip_suffix('…').expect("ends in …");
+            assert!(clipped.len() <= max.max('…'.len_utf8()), "{max}: {clipped}");
+            assert!(TOKENED.starts_with(shown), "{max}: {clipped}");
+            assert!(whole_units(shown), "{max}: {clipped}");
+        }
+    }
 
     async fn next_line(lines: &mut Reader) -> String {
         timeout(Duration::from_secs(2), lines.next_line())
@@ -1881,6 +1915,42 @@ mod tests {
             catalog["current"],
             json!({"engine": "demo", "selection": "default"})
         );
+    }
+
+    /// The approval text the state frame carries to the hub, and on to the phone, is the text the
+    /// dialog shows: every hidden character a token (`\u{202e}`, `\u{200b}`), in the action, the
+    /// command, each file, the folder and the scope, a command's line break kept, and a run of
+    /// padding sent whole (the terminal and the phone each draw it as a count; it is not sent as
+    /// one).
+    #[test]
+    fn the_state_frame_carries_the_approvals_hidden_characters_as_tokens() {
+        let (mut app, _) = demo();
+        crate::test_support::idle(&mut app);
+        let odd = format!("a\u{202e}b\u{200b}c{}d", " ".repeat(20));
+        let shown = format!("a\\u{{202e}}b\\u{{200b}}c{}d", " ".repeat(20));
+        app.event(octet_core::Event::Approval {
+            id: 7,
+            detail: String::new(),
+            summary: octet_core::ApprovalSummary {
+                action: odd.clone(),
+                command: Some(format!("{odd}\n{odd}")),
+                files: vec![odd.clone(), "plain.txt".into()],
+                cwd: Some(odd.clone()),
+                scope: odd.clone(),
+            },
+        });
+        let state = state_json(&app);
+        let summary = &state["approvals"][0]["summary"];
+        assert_eq!(summary["action"], shown);
+        assert_eq!(summary["command"], format!("{shown}\n{shown}"));
+        assert_eq!(summary["files"], json!([shown, "plain.txt"]));
+        assert_eq!(summary["cwd"], shown);
+        assert_eq!(summary["scope"], shown);
+        conforms("StateInfo", &state);
+        // The line sent to the hub holds no raw hidden character either.
+        let line = state_line(&state);
+        assert!(!line.contains(['\u{202e}', '\u{200b}']), "{line}");
+        assert!(line.contains("a\\\\u{202e}b"), "{line}");
     }
 
     #[test]

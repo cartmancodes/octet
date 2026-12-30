@@ -94,6 +94,9 @@ export interface KeyBarProps {
   sendLabel: string;
   /** The front approval can be answered now (armed, nothing over it, no answer out). */
   canAnswer: boolean;
+  /** It can be allowed: answerable, and not an altered request whose full request is still
+   * closed. Without it, y is off as Allow is. */
+  canAllow?: boolean;
   /** Which key's command is out: esc's cancel, ⇧tab's set_mode, ⏎'s prompt (or its deny), or
    * y n esc's answer. */
   cancelBusy: boolean;
@@ -147,9 +150,10 @@ export const KeyBar = memo(function KeyBar(p: KeyBarProps) {
   const pad = { paddingBottom: keyboard ? GAP : Math.max(p.bottom, GAP) };
   if (p.approval) {
     const answerOff = off || !p.canAnswer;
+    const allowOff = answerOff || p.canAllow === false;
     return (
       <View testID="key-bar" style={[s.bar, pad]}>
-        <Key glyph="y" label="Allow (y)" width="one" tone="accent" disabled={answerOff} busy={p.answerBusy} onPress={p.onAllow} />
+        <Key glyph="y" label="Allow (y)" width="one" tone="accent" disabled={allowOff} busy={p.answerBusy} onPress={p.onAllow} />
         <Key glyph="n" label="Deny (n)" width="one" tone="fg" disabled={answerOff} busy={p.answerBusy} onPress={p.onDeny} />
         <Key glyph="esc" label="Deny (esc)" width="wide" tone="fg" disabled={answerOff} busy={p.answerBusy} onPress={p.onDeny} />
       </View>

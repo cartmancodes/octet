@@ -8,16 +8,16 @@
 //! error, 3 paused (or a `stop` the run refuses), 130 SIGINT, 143 SIGTERM.
 use crate::args::{CliError, FleetAction, TaskSource, check_prompt, workspace};
 use crate::headless::{INTERRUPTED, TERMINATED, denied, invisible, plain, prompt_text, warn};
-use octet_core::{ApprovalSummary, Event, event_json};
+use octet_core::{ApprovalSummary, Event, event_json, write_json_line};
 use octet_fleet::{
     Approver, FleetEvent, RunEnd, RunnerError, RunnerIo, Signals, Start,
-    definition::{self, Workflow},
+    definition::{self, Kind, SessionPolicy, Workflow},
     ownership::OwnershipError,
     record::{AttemptId, CandidateId, Decision, Finding, PauseReason, Record},
     recover, snapshot,
     snapshot::SnapshotError,
     store::{self, StoreError},
-    validate::{CoreHost, Resolved, Step, ValidationError, validate},
+    validate::{CoreHost, Input, Refs, Resolved, Step, ValidationError, validate},
 };
 use serde_json::{Value, json};
 use std::fmt::Write as _;
@@ -331,61 +331,212 @@ async fn validate_command(
 
 // ---- trust -------------------------------------------------------------
 
-/// What the workflow would execute, for the trust prompt: each step's engine,
-/// absolute binary and mode, and every test command.
+/// What the workflow would execute and tell the agents, for the trust
+/// prompt: its limits, and for each step its engine, absolute binary (with
+/// its content hash when pinned), mode and sign-in, its kind, model, effort,
+/// approval timeout and session, what feeds it, every test command, and its
+/// role's instructions in full. It shows every value of the resolved
+/// workflow, whose JSON the trust hash is of, and nothing else.
 ///
 /// Every value is shown whole and as it is: a character that would hide or
 /// reorder text (a control character, a bidirectional or zero-width one) is
-/// shown escaped (`\u{202e}`), a binary path's line break too, and each line
-/// of a multi-line command on a line of its own.
+/// shown escaped (`\u{202e}`), a binary path's line break too, each line of
+/// a multi-line command on a line of its own, and each line of instructions
+/// on a line of its own after `| `, so it reads as quoted text.
 fn trust_summary(resolved: &Resolved) -> String {
-    let mut text = format!("Workflow {} would run:\n", visible(&resolved.name));
+    // Every field named, none behind `..`: a field added to the workflow
+    // fails to compile here until the prompt shows it.
+    let Resolved {
+        name,
+        limits,
+        steps,
+    } = resolved;
+    let octet_fleet::definition::Limits {
+        max_rounds,
+        transient_retries,
+    } = *limits;
+    let mut text = format!("Workflow {} would run:\n", visible(name));
+    let _ = writeln!(
+        text,
+        "  limits: max_rounds {max_rounds} (backward jumps per edge), transient_retries \
+         {transient_retries} (retries of a transient vendor failure)"
+    );
     for Step {
-        id, profile, refs, ..
-    } in &resolved.steps
+        id,
+        kind,
+        instructions,
+        profile,
+        session,
+        refs,
+    } in steps
     {
+        let octet_fleet::validate::ResolvedProfile {
+            engine,
+            binary,
+            model,
+            effort,
+            mode,
+            approval_timeout_secs,
+            auth,
+            binary_hash,
+        } = profile;
         let _ = writeln!(
             text,
-            "  {}: {} {} (mode {}{})",
+            "  {}: {} {}{} (mode {}{})",
             visible(id),
-            visible(&profile.engine),
-            visible(&profile.binary.display().to_string()),
-            visible(&profile.mode),
-            profile
-                .auth
+            visible(engine),
+            visible(&binary.display().to_string()),
+            binary_hash
                 .as_deref()
+                .map_or_else(String::new, |hash| format!(
+                    " (content {}, checked before every launch)",
+                    visible(hash)
+                )),
+            visible(mode),
+            auth.as_deref()
                 .map_or_else(String::new, |auth| format!(", sign-in {}", visible(auth)))
         );
-        if let octet_fleet::validate::Refs::Tests { commands, .. } = refs {
+        let kind = match kind {
+            Kind::Document => "document",
+            Kind::Verdict => "verdict",
+            Kind::Change => "change",
+            Kind::Tests => "tests",
+        };
+        let session = match session {
+            SessionPolicy::Fresh => "a fresh session",
+            SessionPolicy::Continue => "continues the session of the step it revises",
+        };
+        let _ = writeln!(
+            text,
+            "      {kind} step; model {}; effort {}; approval timeout {approval_timeout_secs} s; \
+             {session}",
+            model
+                .as_deref()
+                .map_or_else(|| "the engine's default".to_owned(), visible),
+            effort
+                .as_deref()
+                .map_or_else(|| "the engine's default".to_owned(), visible),
+        );
+        let feeds = feeds(resolved, refs);
+        let _ = writeln!(text, "      {feeds}");
+        if let Refs::Tests {
+            change: _,
+            commands,
+            timeout_secs: _,
+        } = refs
+        {
+            // `change` and `timeout_secs` are shown by `feeds`.
             for command in commands {
                 let lines: Vec<String> = command.split('\n').map(visible).collect();
                 let _ = writeln!(text, "      $ {}", lines.join("\n        "));
             }
         }
+        let _ = writeln!(text, "      instructions:");
+        for line in instructions.split('\n') {
+            let _ = writeln!(text, "        | {}", visible(line));
+        }
     }
     text
 }
 
-/// `text` on one line with every control or invisible formatting character
-/// (a line break too) escaped as `\u{…}`, so what is shown is what is there.
-fn visible(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            if c.is_control() || invisible(c) {
-                format!("\\u{{{:x}}}", u32::from(c))
-            } else {
-                c.to_string()
+/// What feeds a step, by the IDs of the steps `refs` names, for the trust
+/// prompt.
+fn feeds(resolved: &Resolved, refs: &Refs) -> String {
+    let name = |index: usize| {
+        resolved
+            .steps
+            .get(index)
+            .map_or_else(|| format!("step {index}"), |step| visible(&step.id))
+    };
+    match refs {
+        Refs::Document { inputs } | Refs::Change { inputs } if inputs.is_empty() => {
+            "builds on the task alone".to_owned()
+        }
+        Refs::Document { inputs } | Refs::Change { inputs } => {
+            let inputs: Vec<String> = inputs
+                .iter()
+                .map(|Input { document, approval }| {
+                    format!("{}, approved by {}", name(*document), name(*approval))
+                })
+                .collect();
+            format!("builds on {}", inputs.join("; "))
+        }
+        Refs::ReviewDocument { document } => format!("reviews {}", name(*document)),
+        Refs::Tests {
+            change,
+            timeout_secs,
+            // Shown by `trust_summary`, one line per command.
+            commands: _,
+        } => format!(
+            "tests {}; each command may take {timeout_secs} s",
+            name(*change)
+        ),
+        Refs::ReviewChange { change, evidence } => format!(
+            "reviews {}, with the evidence of {}",
+            name(*change),
+            name(*evidence)
+        ),
+    }
+}
+
+/// The line that comes first in the trust prompt of a workflow file inside
+/// the work tree `repo_top`: whoever can commit to the repository wrote it.
+/// Inside means the file really is there, or a folder on the path as given
+/// is really in the work tree (a link in `.octet/workflows/` to a file
+/// elsewhere was still chosen by the repository, however the path to that
+/// folder was typed).
+fn from_the_repository(workflow: &Path, repo_top: &Path) -> Option<String> {
+    let top = std::fs::canonicalize(repo_top).ok()?;
+    let given = std::path::absolute(workflow).ok()?;
+    let real = std::fs::canonicalize(workflow).ok();
+    let really_inside = real.as_ref().is_some_and(|real| real.starts_with(&top));
+    let given_inside = given
+        .ancestors()
+        .any(|folder| std::fs::canonicalize(folder).is_ok_and(|folder| folder.starts_with(&top)));
+    (really_inside || given_inside).then(|| {
+        let link = match &real {
+            Some(real) if *real != given => {
+                format!(" (really {})", visible(&real.display().to_string()))
             }
-        })
-        .collect()
+            _ => String::new(),
+        };
+        format!(
+            "This workflow came with the repository: {}{link} is inside the work tree, so \
+             whoever can change the repository wrote it. Read every step, command and \
+             instruction below before you trust it.",
+            visible(&given.display().to_string())
+        )
+    })
+}
+
+/// `text` on one line with every control or invisible formatting character
+/// (a line break too) and line or paragraph separator escaped as `\u{…}`, so
+/// what is shown is what is there: the consent text rule, shared.
+fn visible(text: &str) -> String {
+    octet_core::text::visible(text)
+}
+
+/// A warning for a data directory inside the work tree `repo_top` (ignored by
+/// git, or under `.git`, or `run` would have refused it): a step that can
+/// write there could change the run's records and state.
+fn data_dir_in_tree(data_dir: &Path, repo_top: &Path) -> Option<String> {
+    let data = std::fs::canonicalize(data_dir).ok()?;
+    let top = std::fs::canonicalize(repo_top).ok()?;
+    data.starts_with(&top).then(|| {
+        format!(
+            "the data directory {} is inside the work tree {}: a step that can write there could \
+             change this run's records, which later decisions trust; keep it outside the work \
+             tree when a write step runs with mode auto or full-access",
+            plain(&data.display().to_string()),
+            plain(&top.display().to_string())
+        )
+    })
 }
 
 /// Where the trust record of workflow `hash` is.
 fn trust_path(data_dir: &Path, hash: &str) -> Result<PathBuf, CliError> {
-    if hash.is_empty() || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(CliError::Run(format!("Unexpected workflow hash {hash:?}")));
-    }
-    Ok(data_dir.join("fleet").join("trusted").join(hash))
+    store::trust_record(data_dir, hash)
+        .ok_or_else(|| CliError::Run(format!("Unexpected workflow hash {hash:?}")))
 }
 
 /// Records that the workflow with `hash` may run, owner-only.
@@ -407,6 +558,103 @@ async fn remember_trust(data_dir: &Path, hash: &str, summary: &str) -> Result<()
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
         Err(e) => Err(fail(e)),
     }
+}
+
+/// The trust hash of `resolved`: the git hash of its JSON, which holds every
+/// value the trust prompt shows.
+async fn trust_hash(repo_top: &Path, resolved: &Resolved) -> Result<String, CliError> {
+    let bytes = serde_json::to_vec(resolved).map_err(|e| CliError::Run(e.to_string()))?;
+    store::workflow_hash(repo_top, &bytes)
+        .await
+        .map_err(|e| CliError::Run(plain(&e.to_string())))
+}
+
+/// The trust hash of `resolved` with no binary's content pinned: the same
+/// for a workflow whose pinned binaries alone changed, so their trusted
+/// content can be found and compared.
+async fn shape_hash(repo_top: &Path, resolved: &Resolved) -> Result<String, CliError> {
+    let mut shape = resolved.clone();
+    for step in &mut shape.steps {
+        step.profile.binary_hash = None;
+    }
+    trust_hash(repo_top, &shape).await
+}
+
+/// Where the content of the pinned binaries of the trusted workflow of
+/// shape `shape` is recorded.
+fn pins_path(data_dir: &Path, shape: &str) -> Result<PathBuf, CliError> {
+    Ok(trust_path(data_dir, shape)?.with_extension("binaries"))
+}
+
+/// Each pinned binary and its content.
+fn pins(resolved: &Resolved) -> std::collections::BTreeMap<String, String> {
+    resolved
+        .steps
+        .iter()
+        .filter_map(|step| {
+            let hash = step.profile.binary_hash.clone()?;
+            Some((step.profile.binary.display().to_string(), hash))
+        })
+        .collect()
+}
+
+/// A line for each pinned binary whose content differs from what was last
+/// trusted for this workflow: why it asks again. None when nothing was
+/// trusted before or nothing is pinned.
+async fn changed_binaries(
+    data_dir: &Path,
+    shape: &str,
+    resolved: &Resolved,
+) -> Result<Vec<String>, CliError> {
+    let now = pins(resolved);
+    if now.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Ok(bytes) = tokio::fs::read(pins_path(data_dir, shape)?).await else {
+        return Ok(Vec::new());
+    };
+    let before: std::collections::BTreeMap<String, String> =
+        serde_json::from_slice(&bytes).unwrap_or_default();
+    Ok(now
+        .iter()
+        .filter_map(|(binary, hash)| {
+            let trusted = before.get(binary)?;
+            (trusted != hash).then(|| {
+                format!(
+                    "The binary {} changed since this workflow was last trusted (content {}, \
+                     now {}).",
+                    visible(binary),
+                    visible(trusted),
+                    visible(hash)
+                )
+            })
+        })
+        .collect())
+}
+
+/// Records the content of the trusted workflow's pinned binaries, owner-only,
+/// replacing an earlier record for the same shape.
+async fn remember_binaries(
+    data_dir: &Path,
+    shape: &str,
+    resolved: &Resolved,
+) -> Result<(), CliError> {
+    let pins = pins(resolved);
+    if pins.is_empty() {
+        return Ok(());
+    }
+    let path = pins_path(data_dir, shape)?;
+    let fail = |e: std::io::Error| CliError::Run(format!("Cannot record the trust decision: {e}"));
+    let bytes = serde_json::to_vec(&pins).map_err(|e| CliError::Run(e.to_string()))?;
+    match tokio::fs::remove_file(&path).await {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(fail(e)),
+        _ => {}
+    }
+    let mut file = octet_store::create_private(&path).await.map_err(fail)?;
+    tokio::io::AsyncWriteExt::write_all(&mut file, &bytes)
+        .await
+        .map_err(fail)?;
+    file.sync_all().await.map_err(fail)
 }
 
 // ---- reading the user --------------------------------------------------
@@ -554,27 +802,37 @@ impl Approver for Terminal {
                 ));
                 return false;
             }
-            let mut text = format!("\napproval: {}\n", plain(&summary.action));
-            if let Some(command) = &summary.command {
-                let _ = writeln!(text, "  command: {}", block(command, "           "));
-            }
-            for file in &summary.files {
-                let _ = writeln!(text, "  file: {}", plain(file));
-            }
-            if let Some(cwd) = &summary.cwd {
-                let _ = writeln!(text, "  in: {}", plain(cwd));
-            }
-            let _ = write!(
-                text,
-                "  allowing grants: {}\nAllow? [y/N] ",
-                plain(&summary.scope)
-            );
             self.prompter
-                .ask(&text)
+                .ask(&question(summary))
                 .await
                 .is_some_and(|answer| yes(&answer))
         })
     }
+}
+
+/// The y/n question for `summary`, by the consent rule of every approval:
+/// no character is dropped, each hidden one (line breaks included) shows as
+/// its token (`\u{9}`), and only a command's line breaks stay line breaks,
+/// indented under it.
+fn question(summary: &ApprovalSummary) -> String {
+    use octet_core::text::{visible, visible_lines};
+    let mut text = format!("\napproval: {}\n", visible(&summary.action));
+    if let Some(command) = &summary.command {
+        let command = visible_lines(command).replace('\n', "\n           ");
+        let _ = writeln!(text, "  command: {command}");
+    }
+    for file in &summary.files {
+        let _ = writeln!(text, "  file: {}", visible(file));
+    }
+    if let Some(cwd) = &summary.cwd {
+        let _ = writeln!(text, "  in: {}", visible(cwd));
+    }
+    let _ = write!(
+        text,
+        "  allowing grants: {}\nAllow? [y/N] ",
+        visible(&summary.scope)
+    );
+    text
 }
 
 // ---- showing events ----------------------------------------------------
@@ -770,7 +1028,10 @@ impl Renderer {
             {
                 value["step"] = json!(step);
             }
-            self.line(&value.to_string());
+            let mut line = Vec::new();
+            write_json_line(&value, &mut line);
+            self.end_line();
+            self.out(&String::from_utf8_lossy(&line));
         } else {
             self.show_text(event);
         }
@@ -1171,12 +1432,23 @@ fn completed_text(
         {
             let _ = write!(
                 text,
-                "  candidate {}\n  tree {tree}\n  evidence artifact {}\n  approval artifact {}\n  observed tree {observed_tree}\n",
-                candidate.0, evidence.0, approval.0
+                "  candidate {}\n  tree {}\n  evidence artifact {}\n  approval artifact {}\n  observed tree {}\n",
+                candidate.0,
+                plain(tree),
+                evidence.0,
+                approval.0,
+                plain(observed_tree)
             );
-            let diff =
-                diff_command.map_or_else(|| format!("git diff {base_tree} {tree}"), str::to_owned);
-            let _ = writeln!(text, "  {}", plain(&diff));
+            // Trees read back from the run's records become a command only
+            // when they are object IDs.
+            let ids = snapshot::is_object_id(base_tree) && snapshot::is_object_id(tree);
+            let diff = diff_command.map_or_else(
+                || ids.then(|| format!("git diff {base_tree} {tree}")),
+                |command| Some(command.to_owned()),
+            );
+            if let Some(diff) = diff {
+                let _ = writeln!(text, "  {}", plain(&diff));
+            }
         }
     }
     open_findings_text(&mut text, open);
@@ -1224,6 +1496,19 @@ async fn stopped(front: &Front, run: &str) {
     let Ok((_, file)) = store::open(&front.data_dir, run).await else {
         return;
     };
+    // A command that empties a work tree is built only from a record the
+    // binding record written at the run's start vouches for.
+    if !matches!(
+        store::check_binding(&front.data_dir, run, &file).await,
+        Ok(store::Bound::Same)
+    ) {
+        outln!(
+            "the run's record could not be checked against the binding record written when it \
+             started, so Octet suggests no command built from it to discard the run's changes; \
+             look at the work tree with git status"
+        );
+        return;
+    }
     match discard_command(&file.top.display().to_string(), &file.base_tree) {
         Some(command) => outln!("{DISCARD}:\n  {command}"),
         None => outln!(
@@ -1274,7 +1559,7 @@ async fn run_command(
         }
     };
     let workflow = load_workflow(&spec, &cwd).await?;
-    let resolved = match validated(&workflow, &cwd, &data_dir) {
+    let mut resolved = match validated(&workflow, &cwd, &data_dir) {
         Ok(resolved) => resolved,
         Err(errors) => return Ok(report_errors(&errors)),
     };
@@ -1291,42 +1576,29 @@ async fn run_command(
         .await
         .map_err(snapshot_error)?;
     let data_dir = crate::make_data_dir(&data_dir)?;
+    if let Some(warning) = data_dir_in_tree(&data_dir, &repo.top) {
+        warn(&warning);
+    }
     let journal_dir = journal_dir.map(|_| data_dir.clone());
-    let bytes = serde_json::to_vec(&resolved).map_err(|e| CliError::Run(e.to_string()))?;
-    let hash = store::workflow_hash(&repo.top, &bytes)
+    // A binary a step could rewrite is trusted by its content too.
+    store::pin_binaries(&mut resolved, &repo.top, &data_dir)
         .await
         .map_err(|e| CliError::Run(plain(&e.to_string())))?;
+    let hash = trust_hash(&repo.top, &resolved).await?;
     // The terminal answers questions unless stdin carried the task.
     let interactive = terminal() && !from_stdin;
     let signals = watch_signals()?;
     let prompter = Prompter::new();
-    let known = tokio::fs::try_exists(trust_path(&data_dir, &hash)?)
-        .await
-        .unwrap_or(false);
-    if !known {
-        let summary = trust_summary(&resolved);
-        say(&format!("{summary}\n"));
-        let allowed = if trust {
-            true
-        } else if interactive {
-            let mut signals = signals.clone();
-            let answer = tokio::select! {
-                answer = prompter.ask("Trust this workflow and run it? [y/N] ") => answer,
-                name = next_signal(&mut signals) => return Ok(signal_code(name)),
-            };
-            answer.is_some_and(|answer| yes(&answer))
-        } else {
-            return Err(CliError::Usage(
-                "Running a workflow is a trust decision, and nothing here can ask. \
-                 Review the above and pass --trust."
-                    .into(),
-            ));
-        };
-        if !allowed {
-            say("Not trusted; nothing was started.\n");
-            return Ok(2);
-        }
-        remember_trust(&data_dir, &hash, &summary).await?;
+    let notice = from_the_repository(&workflow_path(&spec, &cwd), &repo.top);
+    let asked = Asked {
+        notice,
+        trust,
+        interactive,
+        signals: &signals,
+        prompter: &prompter,
+    };
+    if let Some(code) = decide_trust(&data_dir, &repo.top, &resolved, &hash, &asked).await? {
+        return Ok(code);
     }
     let start = Start {
         workflow: resolved,
@@ -1346,6 +1618,67 @@ async fn run_command(
         console: Console::new(),
     };
     drive(&front, Call::Start(Box::new(start))).await
+}
+
+/// How the trust question may be answered: `--trust`, or a terminal.
+struct Asked<'a> {
+    /// A line said before anything else, when the workflow came with the
+    /// repository.
+    notice: Option<String>,
+    trust: bool,
+    interactive: bool,
+    signals: &'a Signals,
+    prompter: &'a Prompter,
+}
+
+/// Shows what an untrusted workflow would run and asks whether to trust it,
+/// recording a yes. `Some(code)` when the run must not start: not trusted,
+/// or a signal came first.
+async fn decide_trust(
+    data_dir: &Path,
+    repo_top: &Path,
+    resolved: &Resolved,
+    hash: &str,
+    asked: &Asked<'_>,
+) -> Result<Option<i32>, CliError> {
+    let known = tokio::fs::try_exists(trust_path(data_dir, hash)?)
+        .await
+        .unwrap_or(false);
+    if known {
+        return Ok(None);
+    }
+    let shape = shape_hash(repo_top, resolved).await?;
+    if let Some(notice) = &asked.notice {
+        say(&format!("{notice}\n"));
+    }
+    for line in changed_binaries(data_dir, &shape, resolved).await? {
+        say(&format!("{line}\n"));
+    }
+    let summary = trust_summary(resolved);
+    say(&format!("{summary}\n"));
+    let allowed = if asked.trust {
+        true
+    } else if asked.interactive {
+        let mut signals = asked.signals.clone();
+        let answer = tokio::select! {
+            answer = asked.prompter.ask("Trust this workflow and run it? [y/N] ") => answer,
+            name = next_signal(&mut signals) => return Ok(Some(signal_code(name))),
+        };
+        answer.is_some_and(|answer| yes(&answer))
+    } else {
+        return Err(CliError::Usage(
+            "Running a workflow is a trust decision, and nothing here can ask. \
+             Review the above and pass --trust."
+                .into(),
+        ));
+    };
+    if !allowed {
+        say("Not trusted; nothing was started.\n");
+        return Ok(Some(2));
+    }
+    remember_trust(data_dir, hash, &summary).await?;
+    remember_binaries(data_dir, &shape, resolved).await?;
+    Ok(None)
 }
 
 /// `status`: every run in a table, or one run in detail.
@@ -1429,6 +1762,44 @@ mod tests {
     use super::*;
     use crate::args::DECISIONS;
     use octet_fleet::ownership::OwnershipError;
+
+    /// A workflow file is said to come with the repository when it is in
+    /// the work tree as given (a link there to a file outside was still
+    /// chosen by the repository) or really (a link outside to a file
+    /// inside); a file outside reached by no path in the tree is not.
+    #[test]
+    fn a_workflow_linked_from_the_work_tree_came_with_the_repository() {
+        let temp = octet_testkit::TempDir::new("octet-fleet-workflow-origin");
+        let top = temp.path().join("work");
+        let workflows = top.join(".octet").join("workflows");
+        std::fs::create_dir_all(&workflows).unwrap();
+        let outside = temp.path().join("outside.yaml");
+        std::fs::write(&outside, "name: x\n").unwrap();
+        let inside = workflows.join("inside.yaml");
+        std::fs::write(&inside, "name: y\n").unwrap();
+        let link_in = workflows.join("linked.yaml");
+        std::os::unix::fs::symlink(&outside, &link_in).unwrap();
+        let link_out = temp.path().join("to-inside.yaml");
+        std::os::unix::fs::symlink(&inside, &link_out).unwrap();
+        let linked_folder = top.join("flows");
+        std::os::unix::fs::symlink(temp.path(), &linked_folder).unwrap();
+        for came in [&inside, &link_in, &link_out] {
+            assert!(
+                from_the_repository(came, &top).is_some(),
+                "{}",
+                came.display()
+            );
+        }
+        // A folder link in the tree is still a path in the tree.
+        assert!(from_the_repository(&linked_folder.join("outside.yaml"), &top).is_some());
+        // So is a path typed through a link outside the tree to a folder
+        // inside it (`~/flows` -> `<top>/.octet/workflows`), to a committed
+        // link there to a file outside.
+        let flows = temp.path().join("flows");
+        std::os::unix::fs::symlink(&workflows, &flows).unwrap();
+        assert!(from_the_repository(&flows.join("linked.yaml"), &top).is_some());
+        assert_eq!(from_the_repository(&outside, &top), None);
+    }
 
     #[test]
     fn an_ownership_refusal_after_progress_is_a_failure() {
@@ -1528,6 +1899,108 @@ mod tests {
         assert_eq!(shell_word("/work/\u{202e}x"), None);
     }
 
+    /// Every value the trust hash covers is shown: changing any one value of
+    /// the resolved workflow (its JSON, which is what is hashed) changes the
+    /// prompt. Instructions are shown whole, line by line, as data.
+    #[test]
+    fn the_trust_prompt_shows_every_value_the_trust_hash_covers() {
+        struct Anywhere;
+        impl octet_fleet::validate::Host for Anywhere {
+            fn engine_known(&self, _: &str) -> bool {
+                true
+            }
+            fn check_effort(&self, _: &str, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn resolve_binary(&self, engine: &str, _: Option<&Path>) -> Option<PathBuf> {
+                Some(PathBuf::from(format!("/bin/{engine}")))
+            }
+            fn default_claude_auth(&self) -> Result<String, String> {
+                Ok("subscription".into())
+            }
+        }
+        let shipped = include_str!("../../../docs/fleet/research-plan-build.yaml");
+        let workflow = definition::parse(shipped).unwrap();
+        let mut resolved = validate(&workflow, &Anywhere).unwrap();
+        // Every optional value present, so it is in the JSON to change.
+        for step in &mut resolved.steps {
+            step.profile.model = Some("a-model".into());
+            step.profile.effort = Some("high".into());
+            step.profile.binary_hash = Some("0123abcd".into());
+        }
+        resolved.steps[0].instructions = "Line one.\n  research: claude /bin/x (mode ask)".into();
+        let text = trust_summary(&resolved);
+        assert!(text.contains("Line one."), "{text}");
+        assert!(text.contains("| Line one.\n"), "{text}");
+        assert!(
+            text.contains("|   research: claude /bin/x (mode ask)\n"),
+            "{text}"
+        );
+        let json = serde_json::to_value(&resolved).unwrap();
+        let mut leaves = Vec::new();
+        collect_leaves(&json, String::new(), &mut leaves);
+        assert!(leaves.len() > 50, "{leaves:?}");
+        for pointer in leaves {
+            let mut changed = json.clone();
+            let leaf = changed.pointer_mut(&pointer).unwrap();
+            let other = alternative(leaf);
+            *leaf = other.clone();
+            let other_workflow: Resolved = serde_json::from_value(changed)
+                .unwrap_or_else(|e| panic!("{pointer} as {other}: {e}"));
+            assert_ne!(
+                trust_summary(&other_workflow),
+                text,
+                "changing {pointer} to {other} is not shown"
+            );
+        }
+    }
+
+    /// The JSON pointer of every leaf of `value`.
+    fn collect_leaves(value: &serde_json::Value, at: String, out: &mut Vec<String>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for (key, value) in map {
+                    collect_leaves(value, format!("{at}/{key}"), out);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for (n, value) in items.iter().enumerate() {
+                    collect_leaves(value, format!("{at}/{n}"), out);
+                }
+            }
+            _ => out.push(at),
+        }
+    }
+
+    /// Another value for a leaf: another label for an enum's, else a changed
+    /// text or number.
+    fn alternative(leaf: &serde_json::Value) -> serde_json::Value {
+        use serde_json::Value;
+        const LABELS: [[&str; 2]; 6] = [
+            ["document", "change"],
+            ["verdict", "tests"],
+            ["change", "document"],
+            ["tests", "verdict"],
+            ["fresh", "continue"],
+            ["continue", "fresh"],
+        ];
+        match leaf {
+            Value::String(text) => {
+                if let Some([_, other]) = LABELS.iter().find(|[label, _]| label == text) {
+                    return Value::from(*other);
+                }
+                Value::from(format!("{text}x"))
+            }
+            Value::Number(n) => {
+                let n = n.as_u64().unwrap();
+                Value::from(if n > 0 { n - 1 } else { n + 1 })
+            }
+            Value::Null => Value::from("x"),
+            Value::Bool(b) => Value::from(!b),
+            _ => unreachable!("not a leaf"),
+        }
+    }
+
     #[test]
     fn shell_words_are_quoted_only_when_they_need_it() {
         assert_eq!(shell_word("/work/repo").as_deref(), Some("/work/repo"));
@@ -1618,15 +2091,26 @@ mod tests {
                 file: None,
             },
         ];
-        let records = [Record::Completed {
-            candidate: CandidateId(3),
-            tree: "t3".into(),
-            evidence: octet_fleet::record::ArtifactId(5),
-            approval: octet_fleet::record::ArtifactId(6),
-            observed_tree: "t3".into(),
-        }];
-        let text = completed_text("f1-0001", "t0", &records, None, &open);
-        assert!(text.contains("  git diff t0 t3\n"), "{text}");
+        let (t0, t3) = ("0".repeat(40), "3".repeat(40));
+        let completed = |tree: &str| {
+            [Record::Completed {
+                candidate: CandidateId(3),
+                tree: tree.into(),
+                evidence: octet_fleet::record::ArtifactId(5),
+                approval: octet_fleet::record::ArtifactId(6),
+                observed_tree: tree.into(),
+            }]
+        };
+        let records = completed(&t3);
+        let text = completed_text("f1-0001", &t0, &records, None, &open);
+        assert!(text.contains(&format!("  git diff {t0} {t3}\n")), "{text}");
+        // A tree read back that is not an object ID never becomes a command.
+        for tree in ["--output=/x", "t3", "HEAD"] {
+            let text = completed_text("f1-0001", &t0, &completed(tree), None, &[]);
+            assert!(!text.contains("git diff"), "{text}");
+        }
+        let bad_base = completed_text("f1-0001", "--x", &records, None, &[]);
+        assert!(!bad_base.contains("git diff"), "{bad_base}");
         assert!(
             text.ends_with(
                 "open findings (2):\n  review_change/F2 [minor] Name the constant.\n    \
@@ -1634,7 +2118,7 @@ mod tests {
             ),
             "{text}"
         );
-        assert!(!completed_text("f1-0001", "t0", &records, None, &[]).contains("open findings"));
+        assert!(!completed_text("f1-0001", &t0, &records, None, &[]).contains("open findings"));
         let event = FleetEvent::Completed {
             tree: "t3".into(),
             diff_command: "git diff t0 t3".into(),
@@ -1701,6 +2185,115 @@ mod tests {
         assert_eq!(
             shown,
             "It may not exist.\noctet: It may not exist.\nNext\noctet: a notice\n"
+        );
+    }
+
+    /// Every JSON line fleet prints carries a C1 control, a bidirectional
+    /// control or a line separator from a task, an agent or a finding only
+    /// as a `\uXXXX` escape, and parses back to the very value.
+    #[test]
+    fn json_lines_carry_no_raw_control_or_bidi_characters() {
+        use octet_fleet::record::Severity;
+        let hostile = "a\u{9b}31m b\u{202e}c\u{85}d\u{2028}e\u{2067}f\u{61c}g\u{200f}h";
+        let session = |event| FleetEvent::Session {
+            attempt: AttemptId(1),
+            event,
+        };
+        let events = [
+            FleetEvent::RunStarted {
+                run: "f1-0001".into(),
+            },
+            FleetEvent::AttemptStarted {
+                attempt: AttemptId(1),
+                step: format!("implement {hostile}"),
+                round: 1,
+                engine: "claude".into(),
+                model: Some(hostile.into()),
+            },
+            session(Event::Text(format!("The task: {hostile}"))),
+            session(Event::Error(hostile.into())),
+            FleetEvent::EvidenceCommand {
+                index: 0,
+                command: format!("echo {hostile}"),
+            },
+            FleetEvent::Paused {
+                reason: PauseReason::Reconcile,
+                detail: hostile.into(),
+            },
+            FleetEvent::NeedsDecision {
+                reason: PauseReason::Reconcile,
+                options: vec!["keep", "stop"],
+            },
+            FleetEvent::Completed {
+                tree: "t".into(),
+                diff_command: "git diff".into(),
+                open_findings: vec![Finding {
+                    id: "review/F1".into(),
+                    severity: Severity::Minor,
+                    summary: format!("Finding {hostile}"),
+                    file: Some(hostile.into()),
+                }],
+            },
+        ];
+        let screen = Screen::default();
+        let mut renderer = Renderer::new(
+            true,
+            Console::with_output(Box::new(screen.clone()), Box::new(std::io::sink())),
+        );
+        for event in &events {
+            renderer.show(event);
+        }
+        let shown = String::from_utf8(screen.0.lock().unwrap().clone()).unwrap();
+        let lines: Vec<&str> = shown.lines().collect();
+        assert_eq!(lines.len(), events.len(), "{shown}");
+        let raw = |c: char| {
+            matches!(c, '\u{80}'..='\u{9f}' | '\u{61c}' | '\u{200e}' | '\u{200f}'
+                | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
+        };
+        for (line, event) in lines.iter().zip(&events) {
+            assert!(!line.chars().any(raw), "{line:?}");
+            let mut want = fleet_event_json(event);
+            if matches!(event, FleetEvent::Session { .. }) {
+                want["step"] = json!(format!("implement {hostile}"));
+            }
+            let parsed: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(parsed, want, "{line}");
+        }
+        for (line, field) in [(2, "event"), (5, "detail"), (7, "open_findings")] {
+            assert!(lines[line].contains("\\u009b"), "{field}: {}", lines[line]);
+            assert!(lines[line].contains("\\u202e"), "{field}: {}", lines[line]);
+        }
+    }
+
+    /// The approval question shows every character of what it asks to
+    /// allow: nothing is dropped, each hidden one is its token, and only a
+    /// command's line breaks stay line breaks (indented under it).
+    #[test]
+    fn the_approval_question_shows_every_character() {
+        let odd = "a\tb\rc\u{200b}d\u{fe0f}e\u{2028}f\u{202e}g\nsecond";
+        let shown = "a\\u{9}b\\u{d}c\\u{200b}d\\u{fe0f}e\\u{2028}f\\u{202e}g";
+        let mut summary = ApprovalSummary::new(odd);
+        summary.command = Some(odd.into());
+        summary.files = vec![odd.into(), "plain.txt".into()];
+        summary.cwd = Some(odd.into());
+        summary.scope = odd.into();
+        let want = format!(
+            "\napproval: {shown}\\u{{a}}second\n\
+             \x20 command: {shown}\n           second\n\
+             \x20 file: {shown}\\u{{a}}second\n\
+             \x20 file: plain.txt\n\
+             \x20 in: {shown}\\u{{a}}second\n\
+             \x20 allowing grants: {shown}\\u{{a}}second\nAllow? [y/N] "
+        );
+        assert_eq!(question(&summary), want);
+        let mut plain_summary = ApprovalSummary::new("Run a shell command");
+        plain_summary.command = Some("make test".into());
+        assert_eq!(
+            question(&plain_summary),
+            format!(
+                "\napproval: Run a shell command\n  command: make test\n  allowing grants: {}\nAllow? [y/N] ",
+                plain_summary.scope
+            )
         );
     }
 

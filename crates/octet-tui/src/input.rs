@@ -416,6 +416,15 @@ pub(crate) fn size_label(bytes: usize) -> String {
 /// Pasted text goes into the draft, tabs and all, unless a dialog has
 /// focus; then it is dropped with a hint.
 pub(crate) fn paste(app: &mut App, value: &str) {
+    focus_back(app);
+    // A paste is typing: at an approval or the pairing question it restarts the quiet period and
+    // marks the dialog typed-into, as a stray key does.
+    app.last_key = Some(crate::clock::now());
+    if !app.overlay.approvals.is_empty() {
+        app.overlay.approval_guard.press(crate::app::Press::Stray);
+    } else if let Some(wait) = app.pairing.as_mut().filter(|wait| wait.question.is_some()) {
+        wait.guard.press(crate::app::Press::Stray);
+    }
     let dialog = !app.overlay.approvals.is_empty()
         || app.overlay.help
         || app.overlay.palette
@@ -439,9 +448,31 @@ pub(crate) fn paste(app: &mut App, value: &str) {
     }
     refresh_completion(app);
 }
+/// A key or a paste while the terminal says the window is out of focus: the window has focus
+/// after all (the report of its return was lost, or never sent), so it counts as regained.
+fn focus_back(app: &mut App) {
+    if !app.focused {
+        focus(app, true);
+    }
+}
+/// The terminal window lost (`gained` false) or regained focus.
+/// Out of focus, a dialog counts as hidden; back in focus, its next draw is a fresh first view.
+pub(crate) fn focus(app: &mut App, gained: bool) {
+    app.focused = gained;
+    let pairing = app.pairing.as_mut().map(|wait| &mut wait.guard);
+    for guard in std::iter::once(&mut app.overlay.approval_guard).chain(pairing) {
+        if gained {
+            guard.focus_gained();
+        } else {
+            guard.hidden();
+        }
+    }
+}
 /// One key. Dialogs take keys first (help, an approval, the pairing question,
 /// the palette, a popup); otherwise the key edits or sends the draft.
 pub(crate) async fn key_action(app: &mut App, vendor: &dyn Vendor, key: KeyEvent) -> Action {
+    focus_back(app);
+    app.last_key = Some(crate::clock::now());
     // Any key ends a pending quit; only a second Ctrl+C in time completes it.
     let quit_armed = app.quit_armed.take();
     if quit_armed.is_some() {
@@ -516,25 +547,58 @@ pub(crate) fn answer_approval(
     Ok(())
 }
 async fn approval_key(app: &mut App, vendor: &dyn Vendor, key: KeyEvent, id: u64) {
+    use crate::app::{Guarded, Press};
     let ctrl_c = ctrl(key, 'c');
-    let answer = match key.code {
-        KeyCode::Char('a' | 'A') => Some(true),
-        KeyCode::Char('d' | 'D') | KeyCode::Esc => Some(false),
-        _ => None,
-    };
-    if answer.is_some() && !app.overlay.approval_armed() {
-        // Typed as the dialog opened: never an answer.
-        app.hint("The approval just opened; press A or D again to answer");
-    } else if let Some(allow) = answer {
-        if let Err(error) = answer_approval(app, vendor, id, allow) {
-            app.error(error);
+    // An answer key carries no Control or Alt: Ctrl+A or Alt+A is typing, not an answer.
+    let plain = !key
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+    let press = match key.code {
+        _ if ctrl_c => Press::Neutral,
+        _ if !plain => Press::Stray,
+        KeyCode::Char('a' | 'A') if app.overlay.approval_read => Press::Allow,
+        // What Allow runs must have been on screen, to its last line: until then `A` only
+        // restarts the quiet period, and while the keyboard is not quiet it is typing, as an
+        // answer key refused as too soon is.
+        KeyCode::Char('a' | 'A') => {
+            app.hint(
+                "Read the whole request first: PgDn to its end (a larger window shows more), then A",
+            );
+            if app.overlay.approval_guard.armed() {
+                Press::Neutral
+            } else {
+                Press::Stray
+            }
         }
-    } else if key.code == KeyCode::PageDown {
-        app.overlay.approval_scroll = app.overlay.approval_scroll.saturating_add(8);
-    } else if key.code == KeyCode::PageUp {
-        app.overlay.approval_scroll = app.overlay.approval_scroll.saturating_sub(8);
-    } else if ctrl_c {
-        cancel_turn(app, vendor).await;
+        KeyCode::Char('d' | 'D') | KeyCode::Esc => Press::Deny,
+        KeyCode::PageDown | KeyCode::PageUp => Press::Neutral,
+        _ => Press::Stray,
+    };
+    let page = app
+        .overlay
+        .approval_page
+        .clamp(1, crate::app::APPROVAL_PAGE);
+    match app.overlay.approval_guard.press(press) {
+        Guarded::Allow | Guarded::Deny => {
+            if let Err(error) = answer_approval(app, vendor, id, press == Press::Allow) {
+                app.error(error);
+            }
+        }
+        // Typed as the dialog opened, or while typing: never an answer.
+        Guarded::TooSoon => {
+            app.hint("Keys count once you stop typing: pause, then press A or D to answer");
+        }
+        Guarded::AgainToAllow => {
+            app.hint("Keys were typed into this approval: press A again to allow");
+        }
+        Guarded::Nothing if key.code == KeyCode::PageDown => {
+            app.overlay.approval_scroll = app.overlay.approval_scroll.saturating_add(page);
+        }
+        Guarded::Nothing if key.code == KeyCode::PageUp => {
+            app.overlay.approval_scroll = app.overlay.approval_scroll.saturating_sub(page);
+        }
+        Guarded::Nothing if ctrl_c => cancel_turn(app, vendor).await,
+        Guarded::Nothing => {}
     }
 }
 async fn palette_press(app: &mut App, vendor: &dyn Vendor, key: KeyEvent) -> Action {

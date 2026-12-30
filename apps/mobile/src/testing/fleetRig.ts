@@ -224,6 +224,8 @@ export function acceptFrom(r: MacsRig, host: string): void {
 export async function pairWith(r: MacsRig, host: string, key = TOKEN): Promise<FakeSocket> {
   r.next.key = key;
   const pending = r.fleet.pair(linkTo(host), "iPhone");
+  // A Mac paired again first closes its own link; the pairing socket is dialled once that is over.
+  await settle(30);
   acceptFrom(r, host);
   expect(await pending).toEqual({ ok: true, macName: expect.any(String) });
   r.fleet.finishOffer();

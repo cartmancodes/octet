@@ -42,8 +42,21 @@ export class FakeSocket implements Socket {
     this.onpong?.();
   }
 
-  close(): void {
+  /** When true, a close is not over until `finishClose()`: the transport's close handshake. */
+  holdClose = false;
+  private closeDone: (() => void) | null = null;
+
+  close(done?: () => void): void {
     this.closed = true;
+    if (this.holdClose) this.closeDone = done ?? null;
+    else done?.();
+  }
+
+  /** The held close is over. */
+  finishClose(): void {
+    const done = this.closeDone;
+    this.closeDone = null;
+    done?.();
   }
 
   /** The commands the client sent, parsed. */

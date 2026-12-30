@@ -1,6 +1,6 @@
 // Background sends: what each way a send can end comes to. Only the Mac's own no is `refused`; a
 // refusal for now, or one whose outcome is unknown, is `lost`, so a Deny is held for the link.
-import { Refusal, type HubClient, type HubState, type RequestBody } from "../client/HubClient";
+import { CLOSE_WAIT_MS, Refusal, type HubClient, type HubState, type RequestBody } from "../client/HubClient";
 import type { RefusalCode } from "../protocol";
 import { createOctetStore } from "../store";
 import { settle } from "../testing/async";
@@ -124,6 +124,28 @@ describe("a background send", () => {
     ack({ type: "ack" });
     expect(await r.outcome()).toBe("lost");
     expect(r.clock.pending).toBe(0);
+  });
+
+  it("stopped closed (the Mac is paired again), is lost, and the stop resolves once its socket has closed, or at CLOSE_WAIT_MS", async () => {
+    for (const close of ["closes", "never closes"] as const) {
+      const r = rig();
+      let closed: (() => void) | undefined;
+      r.client.stop = (done?: () => void) => {
+        r.client.stopped = true;
+        closed = done;
+      };
+      r.client.turn("ready");
+      let over = false;
+      void r.handOvers.stopClosed(MAC).then(() => (over = true));
+      expect([close, await r.outcome(), r.client.stopped, over]).toEqual([close, "lost", true, false]);
+      if (close === "closes") closed?.();
+      else r.clock.advance(CLOSE_WAIT_MS);
+      await settle();
+      expect([close, over]).toEqual([close, true]);
+    }
+    // With no send under way, at once.
+    const idle = new HandOvers(new FakeClock().schedule);
+    await expect(idle.stopClosed(MAC)).resolves.toBeUndefined();
   });
 
   it("is lost when the ack comes after its pairing is gone", async () => {

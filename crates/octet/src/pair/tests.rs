@@ -209,14 +209,19 @@ impl Run {
     }
 }
 
-/// The prompt for a phone called `name` that `held` the code it was sent.
+/// The prompt for a phone called `name` that `held` the code it was sent: `Pair`, or `Replace`
+/// a device of its name last seen just now.
 fn prompt(held: &Held, verb: &str, name: &str) -> String {
     let code = held.code["code"].as_str().unwrap();
-    format!(
-        "Phone shows {} {}? {verb} \"{name}\" (ios)? [y/N]",
-        &code[..3],
-        &code[3..]
-    )
+    let code = format!("{} {}", &code[..3], &code[3..]);
+    if verb == "Replace" {
+        format!(
+            "Phone shows {code}? This REMOVES the paired phone \"{name}\" (last seen just now) \
+             and pairs the phone showing the code (ios) in its place. Replace \"{name}\"? [y/N]"
+        )
+    } else {
+        format!("Phone shows {code}? {verb} \"{name}\" (ios)? [y/N]")
+    }
 }
 
 /// The names of the devices paired in `directory`.
@@ -361,6 +366,41 @@ async fn yes_pairs_and_no_does_not() {
     }
 }
 
+/// Input typed before the question is on screen (while waiting for a phone) never answers it:
+/// only what is typed after it does. A whole line, several, or a line's start whose Enter comes
+/// after the question.
+#[tokio::test]
+async fn input_typed_before_the_question_does_not_answer_it() {
+    let rig = Rig::running().await;
+    let cases = [
+        ("y\n", "n\n", false),
+        ("yes\ny\n", "\n", false),
+        ("y", "\n", false),
+        ("n\n", "y\n", true),
+    ];
+    let mut paired = Vec::new();
+    for (n, (before, after, pairs)) in cases.into_iter().enumerate() {
+        let name = format!("Early {n}");
+        let mut run = rig.pair(never());
+        let link = run.link().await;
+        run.wait_for("Waiting for a phone").await;
+        run.type_in(before).await;
+        let held = hold_with(&link, &name).await;
+        run.wait_for(&prompt(&held, "Pair", &name)).await;
+        // What was typed before is not taken: nothing is paired yet.
+        sleep(Duration::from_millis(200)).await;
+        assert_eq!(device_names(rig.dir.path()).await, paired, "{before:?}");
+        run.type_in(after).await;
+        let (code, written) = run.finish().await;
+        assert_eq!(code, i32::from(!pairs), "{before:?} {after:?}: {written}");
+        if pairs {
+            paired.push(name);
+        }
+        assert_eq!(device_names(rig.dir.path()).await, paired, "{before:?}");
+        drop(held);
+    }
+}
+
 /// The opening the scripted hub's `pair_secret` names: an id as the hub makes them.
 const ATTEMPT: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
 /// The pairing the scripted hub holds.
@@ -469,7 +509,8 @@ async fn the_prompt_times_out_with_pairing_timed_out() {
 #[tokio::test]
 async fn a_pairing_that_replaces_asks_replace() {
     let rig = Rig::running().await;
-    for (typed, verb) in [("y\n", "Pair"), ("n\n", "Replace")] {
+    // No is the default: Enter alone keeps the device too.
+    for (typed, verb) in [("y\n", "Pair"), ("n\n", "Replace"), ("\n", "Replace")] {
         let mut run = rig.pair(never());
         let link = run.link().await;
         let held = hold_with(&link, "Pixel").await;

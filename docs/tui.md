@@ -32,14 +32,18 @@ scripts/rust-env.sh cargo install --locked --path crates/octet --root "$HOME/.lo
 "$HOME/.local/bin/octet" --engine demo
 ```
 
-The install command deliberately omits `--force`: resolve any existing `octet`
-binary before replacing it. The optimized executable can also be run directly.
-A pushed `v*` tag builds archives for `aarch64-apple-darwin`,
+The install command deliberately omits `--force`: resolve any existing
+`octet` binary before replacing it. The optimized executable can also be run
+directly. A pushed `v*` tag builds archives for `aarch64-apple-darwin`,
 `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`, each with a
 SHA-256 file, and attaches them to a GitHub release
 (`.github/workflows/release.yml`). The tag must name `crates/octet`'s
-version, the full checks run first, a tag with a `-` (`v0.2.0-rc1`) is
-published as a pre-release, and re-running replaces the archives.
+version and its commit must be on `origin/master`
+(`scripts/release-tag-check.sh`), the full checks run first, and a tag with
+a `-` (`v0.2.0-rc1`) is published as a pre-release. A re-run never replaces
+an archive: `scripts/release-publish.sh` stops at the first archive name the
+release already has, before uploading anything, so a release left
+half-uploaded is completed by hand.
 
 `--effort LEVEL` sets the reasoning effort (see below). `--no-plugins` and
 `--no-plugin-hooks` turn the vendors' plugins, or only their hooks, off (see
@@ -61,7 +65,11 @@ octet --rpc                                              # JSON-line commands on
 ```
 
 - **`--print PROMPT` (`-p`)** runs one turn and writes the reply text to
-  stdout; notices and errors go to stderr. `-` reads the prompt from stdin.
+  stdout; notices and errors go to stderr. The reply, every notice and every
+  error go through the interface's cleaner, whether or not stdout is a
+  terminal: escape sequences are removed (even split across chunks of the
+  reply), and so are control and invisible formatting characters; tabs and
+  line breaks stay. `--output json` is the raw form. `-` reads the prompt from stdin.
   The prompt is taken as given, so it may start with dashes
   (`-p "--help me"`); `--print=TEXT` works too.
   The exit code is 0 when the turn completes, 1 when it fails (or stdin
@@ -76,6 +84,10 @@ octet --rpc                                              # JSON-line commands on
 - **`--output json`** writes every event as one JSON line in the journal's
   shape, `{"type": …, "data": …}`. A turn that runs ends with
   `{"type":"finished",…}`; a session that stops ends with `stopped`.
+  In every JSON line (here and in `--rpc`), U+0080–U+009F, the bidirectional
+  controls and U+2028/U+2029 are written as `\uXXXX` escapes, so a line shown
+  raw in a terminal has no control for it to act on; a JSON parser reads the
+  same string.
 - **Approvals in print mode are denied**, with a note on stderr. For
   unattended runs choose the policy up front with `--mode auto` (the
   vendor's reviewer decides) or `--mode full-access`.
@@ -102,7 +114,10 @@ octet --rpc                                              # JSON-line commands on
   and Antigravity may run it as their own command, Codex reads it as a
   message, and none of them gets the notice. An approval arrives
   as an `approval` event with its `id`; unanswered, it is denied when the
-  approval window ends. A command that cannot be read gets an `error` line.
+  approval window ends. An `id` is never reused within one Octet process,
+  across reconnects too, so an `answer` to an approval that is gone gets the
+  notice `That approval is no longer active` and allows nothing else. A
+  command that cannot be read gets an `error` line.
   Commands sent before the `ready` event, and prompts sent while a turn
   runs, wait their turn in order (up to 64), so a script can be piped in.
   An `answer` is sent at once (once `ready`), ahead of any prompt waiting
@@ -153,15 +168,43 @@ respected. The minimum usable size is 38 columns by 12 rows.
 | F1 | Help |
 | Ctrl+C twice | Quit, as in Claude Code: on an idle, empty prompt the first press shows "Press Ctrl+C again to quit", and a second within 1.5 seconds stops vendor children, finishes journal writes and exits |
 | Ctrl+Z | Restore terminal and suspend; use the shell's `fg` to return |
-| A / D / Esc in an approval | Allow once / deny / deny, from 0.4 s after the dialog appears (PgUp/PgDn read the full request) |
+| A / D / Esc in an approval | Allow once / deny / deny, once the keyboard has been quiet for 0.4 s with the dialog on screen; after other keys reached the dialog, Allow is `A` twice in a row (PgUp/PgDn read the full request; `A` waits until its last line has been shown) |
 
 Bracketed paste preserves newlines and tabs without submitting them (a tab
 shows as spaces to the next stop of four, and is sent as a tab). A rejected
 oversized paste leaves the draft intact; a paste while a dialog is open is
-dropped, with a hint. Approval requests are never answered by pasted text, and
-answer keys wait 0.4 seconds after the dialog appears on screen (again, after
-help, the palette or Ctrl+G's editor covered it), so a letter typed as it appears
-cannot answer it. Approval expiration (120 seconds by default; `--approval-timeout SECONDS`
+dropped, with a hint. Approval requests are never answered by pasted text (a paste at
+an approval or the pairing question counts as typing at it, below), and
+answer keys count only once the keyboard has been quiet for 0.4 seconds with the
+dialog on screen: the wait starts when it appears (again, after help, the palette,
+an approval over the pairing question, Ctrl+G's editor, Ctrl+Z or a terminal too
+small to draw it hid it), and every key that reaches it, a refused answer key
+or a scroll key too, starts the wait again, so a sentence you were typing for the
+prompt cannot answer it. An answer key carries no Control or Alt (Ctrl+A, Alt+A or
+Ctrl+Y is typing). Once any key other than an answer key, PgUp/PgDn or Ctrl+C,
+or an answer key refused because the keyboard was not quiet (an `A` at a request
+not yet read to its end among them), has reached the dialog, it says "Keys were
+typed here: Allow needs A twice in a row", and Allow then takes `A` twice with no
+other key between, each after the quiet wait. With the keyboard quiet, an `A` at
+a request not yet read to its end only shows "Read the whole request first"; it
+does not mark the dialog typed into, so one `A` allows once you have read to its
+end. Octet asks the terminal for focus reports: while the window is out
+of focus a dialog counts as unseen, and when focus returns its next draw is a
+fresh first view. Octet draws a frame at most one frame time (33 ms) after losing focus, and a dialog
+drawn while the window is away is typed into once focus returns, so every dialog
+open across a focus loss (longer than that frame) needs `A` twice (`Y` twice to
+pair), as does one that first appeared while the window was away or one that gets
+a key within 0.4 seconds of the return. A key or a paste while the
+window is reported away counts as its return (a lost report never locks the
+dialog). A terminal that sends no
+focus reports (tmux forwards them only with `set -g focus-events on`) works as
+if the window always had focus. A key of any kind in the two seconds before a dialog is shown,
+first or again after it was hidden (a prompt you were typing, the key that answered the
+approval before it, prose typed at an approval drawn over the pairing question, the key
+that closed help, or the editor or shell Octet has just come back from), counts the same way, and so does typing at the approval it replaces in its last
+two seconds; `D` and Esc still deny with one key. The pairing question asks the
+same way: `Y` twice after typing, `N`, Enter or Esc once. Answers from the phone
+keep their own guard. Approval expiration (120 seconds by default; `--approval-timeout SECONDS`
 sets 10–3600), cancellation and unknown request types fail closed; requests too large to display completely are denied explicitly.
 At most eight approvals wait at once; a ninth is denied with a notice. Claude
 receives the reason with each denial (your refusal, the timeout, the cap), so it
@@ -205,7 +248,10 @@ removes them. `cd` and `export` do not carry over between commands.
 The file list comes from `git ls-files` (tracked and untracked, not
 ignored) or, outside git, a walk that skips hidden folders, `target` and
 `node_modules`, up to 50,000 files and folders. A `git` that hangs is
-stopped after 10 seconds and the walk used instead. Ctrl+G's draft is written
+stopped after 10 seconds and the walk used instead. That `git ls-files` runs
+no program the workspace's `.git/config` names (`core.fsmonitor=false`),
+takes no optional lock, and gets none of Octet's own `GIT_*` variables, as
+the hub's git calls do. Ctrl+G's draft is written
 to a file in a private (0700) folder of its own, removed with it. While the
 editor is open, Octet keeps receiving the vendor's output and repaints when
 you return; an approval that arrives meanwhile rings the bell and its timer
@@ -239,7 +285,8 @@ asks a running `octet hub` for a pairing link and shows it as a QR code and a
 link for the phone app (it works once and expires after 10 minutes). When a
 phone uses it, the screen asks `Phone shows 482 913? Pair "NAME" (ios)? [y/N]`:
 check the code matches the one on the phone, then press `Y` (`N`, Enter or Esc
-refuse). It never starts or installs the hub; with no hub running it says to run
+refuse). Its keys wait for a quiet keyboard as an approval's do, and after typing
+at it, yes is `Y` twice in a row. It never starts or installs the hub; with no hub running it says to run
 `octet pair` in a terminal, which does both. See
 [Use Octet from your phone](remote-control.md).
 The preview also supports persistent multi-turn goals through `/goal`.
@@ -401,8 +448,32 @@ and `Allows: This request only, once`. A Codex command approval names the
 folder Codex sends with it. Codex's file-change request names no folder, so
 its approval names the session's folder, as Claude's approvals do. Below
 that, under the heading "Full request · PgUp/PgDn", is the complete request as
-the vendor sent it, then the keys row. Headless, the denial warning names the
-action and the command's first line.
+the vendor sent it, then the keys row. A run of more than eight characters that
+draw as blank or as nothing (any whitespace, the Braille blank U+2800, the
+Hangul fillers, escaped tokens) shows as a count, in the command and in the full
+request, each stretch of one kind in order so nothing is lost, always in brackets
+so where a count ends never depends on the text after it: `[␠×6000]` for one
+kind, `[␠×100 \u{a0}×100]` for a hundred of each, `[␠ \u{a0} ␠ \u{a0}]` for the two
+alternating. Text that only looks like a token (`\u{65}`, written by the agent) is
+text and never counted. In the full request an indentation of up to 40 spaces
+stays as it is, and three or more lines in a row that are empty or hold only
+whitespace show as one `(N blank lines)` row; a line with anything else, an
+escaped token included, is always drawn. A command of more
+than three lines ends with `… N more lines in the full request`; a lead cut to
+fit a small window says so. When the full request does not fit, its heading
+says how many lines are below (`Full request · 67 more lines · PgDn`), the box
+keeps eight rows where the window has room, PgUp/PgDn move by the rows shown (eight
+at most, so none is skipped), and `A` does not allow until the request's last line
+has been on screen, with a hint saying so; `D` and Esc always deny. No character of what you are asked
+to allow is dropped: in the action, the command, the files, the folder and the
+full request, every control character (C0, DEL, C1, ESC), U+2028/U+2029 and every
+Unicode default-ignorable character (zero-width and bidirectional controls,
+variation selectors such as U+FE0F, Hangul fillers, tag characters and the like)
+and every other format character (such as the interlinear annotation marks
+U+FFF9-FFFB and the Arabic number signs U+0600-0605) shows as an escaped token such as `\u{9d}`, the form fleet's trust prompt uses; a
+line break in a command stays a line break. Headless, the denial warning names the
+action and the whole command on one line, shown the same way (a line break as
+`\u{a}`).
 
 **Scrollback.** Scrolling up with PageUp/PageDown stops following: the text
 stays where you put it, and when new rows arrive below, the conversation's
@@ -630,7 +701,25 @@ Antigravity loads a workspace's `.agents/` configuration: `hooks.json`,
 `mcp_config.json` and the files under `plugins/`. A hook runs a command with
 no approval request, so Octet starts Antigravity in a workspace with such files
 only once you trust them. Without that, the session does not start and names
-the files. `/trust` records the workspace (its path and a fingerprint of the
+the files. Octet checks the folder it starts in and every folder above it up
+to the repository's top (the nearest folder with a `.git`), or up to the
+filesystem root outside a repository, since Antigravity may load a parent's
+`.agents/` too (not verified with a real `agy`). A `.git` entry of any kind,
+folder or file, ends the walk, so a submodule's or a linked worktree's top
+is its own top. Outside a repository, a folder inside your home folder is
+checked up to, but not including, the home folder, whose own `.agents/` is
+yours, as long as the home folder is your own: owned by you, with no write
+permission for its group or others (with `HOME=/tmp`, say, the walk goes
+on to the root). Starting in the home folder itself checks it and walks on
+to the root. A folder above whose configuration Octet cannot check (a
+file it cannot read, or past the limits below) cannot be trusted, so
+Antigravity does not start below it: the refusal names the folder and the
+reason, and you start Octet in a folder outside it or bring that folder's
+`.agents/` within the limits. Each folder is trusted on its own: a refusal
+for a folder above names it, and you trust it by starting Octet in that
+folder and typing `/trust` there; `--trust-workspace-config` covers every
+checked folder as it was at the start. `/trust` records the workspace (its
+path and a fingerprint of the
 files) as trusted, in `antigravity/trusted-workspaces.json` beside the
 journals, and reconnects; it is refused during a turn and for another
 provider. `--trust-workspace-config` trusts, for one run (`--print` too), the
@@ -845,7 +934,17 @@ octet auth clear-key             # remove the stored key
   back to the key's default workspace; a key scoped to a workspace needs none.
 - **Where it lives.** The key is kept in the OS keychain (the macOS Keychain,
   or the Linux Secret Service). Only when a machine has no keychain service
-  does it go in an owner-only (0600) file in the data folder. It is shown
+  does it go in an owner-only (0600) file in the data folder. Octet runs the
+  keychain tool by its absolute path, never through `PATH`: macOS's
+  `/usr/bin/security`, and Linux's `secret-tool` from the first of `/usr/bin`,
+  `/bin`, `/usr/local/bin`, `/run/current-system/sw/bin`, then
+  `/etc/profiles/per-user/<you>/bin` (your name looked up from your user id,
+  not `$USER`) and `/nix/var/nix/profiles/default/bin`, those two only when
+  root owns them and neither their group nor others may write in them. A
+  `secret-tool` found in none of them counts as no keychain when the store
+  is chosen; if the keychain was chosen before, Octet says `secret-tool` is
+  in none of those folders and points to the
+  `"key_store": "file"` setting below. It is shown
   only redacted, such as `sk-ant-usr…abcd`, and is masked in everything a
   session journals or sends. Octet hands it only to the `claude` process, in
   its environment. The commands, hooks and MCP servers Claude runs inherit
@@ -943,8 +1042,12 @@ bring, and runs them.
   `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`),
   `<workspace>/.claude/settings.json` and
   `<workspace>/.claude/settings.local.json`, the later file winning for a
-  name, as Claude reads them. Only that map is read. A file that cannot be
-  read is skipped with a one-line notice at connect.
+  name, as Claude reads them, except that the workspace's files can only turn
+  a plugin off. A plugin's hooks run code, and a repository is not yours to
+  vouch for, so a plugin that only the workspace turns on is not loaded: one
+  notice at connect names those plugins and says to enable them in your own
+  settings file. Only that map is read. A file that cannot be read is skipped
+  with a one-line notice at connect.
 - **What stays off on Claude:** the rest of your Claude settings (permission
   rules, settings hooks, default mode) and your MCP servers. Octet still
   answers the approvals a vendor asks for: in `ask` and `accept-edits` its
@@ -1109,7 +1212,10 @@ session; an interface or output reader stalled for more than 2 seconds still sto
 it, and the journal says why. A reply shows at most 2 MiB, and ends with a note where it is cut; the
 journal holds the same cut text. A Claude subagent's messages (the Task tool) show
 as tool activity, not as the reply. Escape sequences in vendor and command output
-are removed, including unterminated ones, which end at the line.
+are removed (in the interface and in print mode's text output), including unterminated ones, which end at the line, and so are
+invisible formatting characters (bidirectional controls, zero-width and tag
+characters, the soft hyphen, the byte-order mark) except the joiners U+200C and
+U+200D, which shape emoji and scripts; U+2028 and U+2029 break the line.
 
 A turn may run for any length of time. The session is stopped only if the vendor
 sends nothing for this session for 10 minutes inside a turn (time spent waiting on

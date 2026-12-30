@@ -452,6 +452,7 @@ export const PromptLine = memo(function PromptLine({
           canSend={canSend}
           sendLabel={sendLabelOf({ command: target?.cmd ?? null, steers, running })}
           canAnswer={canAnswer}
+          canAllow={canAnswer && !permission.held}
           cancelBusy={control.busy && controlKind === "cancel"}
           modeBusy={control.busy && controlKind === "mode"}
           sendBusy={prompt.busy || denying}

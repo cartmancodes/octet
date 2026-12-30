@@ -196,6 +196,19 @@ pub(crate) fn git_with(dir: &Path, args: &[&str], env: &[(&str, &OsStr)]) -> Str
     String::from_utf8(output.stdout).unwrap()
 }
 
+/// `git init` in `dir`, with a commit identity and no signing of its own: with no global
+/// config (as every test runs git), git on Linux finds no identity to commit with.
+pub(crate) fn init_repo(dir: &Path) {
+    for args in [
+        &["init", "--quiet"][..],
+        &["config", "user.name", "Tester"],
+        &["config", "user.email", "tester@example.com"],
+        &["config", "commit.gpgsign", "false"],
+    ] {
+        git(dir, args);
+    }
+}
+
 // ---- the bench ---------------------------------------------------------
 
 /// One test's directory: a git work tree with a tracked `fixture.txt`
@@ -213,14 +226,7 @@ impl Bench {
         let dir = TempDir::new(name);
         let work = dir.path().join("work");
         std::fs::create_dir_all(&work).unwrap();
-        for args in [
-            &["init", "--quiet"][..],
-            &["config", "user.name", "Tester"],
-            &["config", "user.email", "tester@example.com"],
-            &["config", "commit.gpgsign", "false"],
-        ] {
-            git(&work, args);
-        }
+        init_repo(&work);
         std::fs::write(work.join("README"), "a repository\n").unwrap();
         std::fs::write(work.join("fixture.txt"), "v1\n").unwrap();
         git(&work, &["add", "-A"]);

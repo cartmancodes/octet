@@ -230,6 +230,19 @@ describe("secureSocketFactory", () => {
     r.socket.close();
   });
 
+  it("a close says when it is over: once, at the relay socket's own close, and never as onclose", () => {
+    const r = rig();
+    r.handshake();
+    const over: string[] = [];
+    r.socket.close(() => over.push("over"));
+    expect(r.raw().closed).toBe(true);
+    expect(over).toEqual([]);
+    r.raw().onclose?.(1000);
+    r.raw().onclose?.(1006);
+    expect(over).toEqual(["over"]);
+    expect(r.seen).toEqual(["open"]);
+  });
+
   it("frames_cross_whole_in_both_directions", () => {
     const r = rig();
     const { end } = r.handshake();

@@ -146,7 +146,8 @@ where
 }
 
 /// Asks the owner about `question` on `input` until a line, the end of the input, two minutes,
-/// or the phone leaving, and answers the hub.
+/// or the phone leaving, and answers the hub. Input already waiting when the question is shown
+/// (typed while waiting for a phone) is dropped first, so only a line typed after it answers.
 async fn ask(
     control: &impl Control,
     attempt: &str,
@@ -154,6 +155,7 @@ async fn ask(
     out: &mut impl Write,
     question: &octet_tui::pairing::Question,
 ) -> Result<i32, CliError> {
+    drain(input).await;
     write!(out, "{} ", question.prompt())
         .and_then(|()| out.flush())
         .map_err(|e| terminal(&e))?;
@@ -186,6 +188,29 @@ async fn ask(
             say(out, said)?;
             Ok(1)
         }
+    }
+}
+
+/// Drops every byte `input` holds or has ready now, without waiting for more, as fleet's prompter
+/// drops the lines typed for a prompt that is gone: an answer typed before a question is not an
+/// answer to it. The end of the input, or an error, ends the drain (the read that follows sees
+/// it).
+async fn drain(input: &mut (impl AsyncBufRead + Unpin)) {
+    loop {
+        let ready =
+            std::future::poll_fn(
+                |cx| match std::pin::Pin::new(&mut *input).poll_fill_buf(cx) {
+                    std::task::Poll::Ready(Ok(waiting)) => std::task::Poll::Ready(waiting.len()),
+                    std::task::Poll::Ready(Err(_)) | std::task::Poll::Pending => {
+                        std::task::Poll::Ready(0)
+                    }
+                },
+            )
+            .await;
+        if ready == 0 {
+            return;
+        }
+        std::pin::Pin::new(&mut *input).consume(ready);
     }
 }
 
