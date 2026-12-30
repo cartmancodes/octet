@@ -511,6 +511,20 @@ agents turn subagents (its `task` tool) off: opencode runs a subagent under
 an agent of its own that would not ask, and opencode 1.18.25 never passes a
 subagent's approval requests on to Octet.
 
+On opencode 2.x both agents also turn off every tool whose one approval sets
+more running than you are asked about, or that acts without asking: scripts
+(Code Mode's `execute`; the tools a script would call are then offered one by
+one, each asking under its own name), starting, prompting or moving another
+session, opencode's own API, copying to or forwarding ports between machines,
+Console watches, and creating, changing, pausing, resuming or deleting an
+automation (listing them too needs no approval and still works). Creating a
+git worktree can run the project's start command, so Octet refuses that
+request itself in both modes, with a notice. In `accept-edits` on 2.x an edit
+outside the workspace asks, and so does removing a worktree outside it. `auto`
+and `full-access` keep all of these. Without asking, both agents may still read
+files, load a skill, list models, MCP resources, worktrees and automations, and
+have a text classified by a model.
+
 opencode's slash commands and skills run in ways those agents cannot see,
 so in `ask` and `accept-edits` Octet checks each one before it sends it,
 against the definition opencode would run. opencode 1.18.25 loads its

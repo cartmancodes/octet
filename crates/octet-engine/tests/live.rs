@@ -8655,6 +8655,36 @@ async fn opencode_asked(
     (shown, notices, outcome, text)
 }
 #[tokio::test]
+async fn octet_refuses_what_would_go_on_without_asking_again() {
+    // `opencode_worktree_create` runs the project's start command, and goes
+    // by the `edit` permission, so no agent can deny it by name. The rest
+    // are denied by the agents: a request for one means they were not.
+    for tool in ["opencode_worktree_create", "execute", "automation_create"] {
+        for mode in [Mode::Ask, Mode::AcceptEdits] {
+            let prompt = format!("{}{tool}", scenario::OPENCODE_TOOL_ASKS);
+            let (shown, notices, outcome, text) =
+                opencode_asked("2.7.0", mode, &prompt, true).await;
+            assert_eq!((shown, text.as_str()), (0, ""), "{tool}");
+            assert_eq!(
+                notices,
+                [format!(
+                    "opencode asked to use {tool}, which can go on to run things without asking \
+                     again; in {} Octet refused it",
+                    mode.label()
+                )]
+            );
+            assert_eq!(outcome, Outcome::Completed, "{tool}");
+        }
+    }
+    // Any other tool is the user's to decide, and so is every one in auto.
+    for (tool, mode) in [("websearch", Mode::Ask), ("execute", Mode::Auto)] {
+        let prompt = format!("{}{tool}", scenario::OPENCODE_TOOL_ASKS);
+        let (shown, _, outcome, text) = opencode_asked("2.7.0", mode, &prompt, true).await;
+        assert_eq!((shown, text.as_str()), (1, "once"), "{tool}");
+        assert_eq!(outcome, Outcome::Completed);
+    }
+}
+#[tokio::test]
 async fn a_rejected_approval_is_a_denial_on_every_opencode() {
     // 1.18.25 ends such a prompt `end_turn`, 2.7.0 `cancelled`.
     for version in ["1.18.25", "2.7.0"] {

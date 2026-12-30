@@ -335,7 +335,7 @@ impl Protocol for OpencodeProtocol {
         if let Some(notice) = unreadable {
             core.emit(Event::Notice(notice.to_owned()))?;
         }
-        if let Some(notice) = launch_env_from(&core.config, user.as_deref()).1 {
+        if let Some(notice) = user_objects(user.as_deref()).2 {
             core.emit(Event::Notice(notice))?;
         }
         let params = json!({"protocolVersion": 1, "clientCapabilities": {}});
@@ -509,7 +509,8 @@ impl Protocol for OpencodeProtocol {
                 .map(|(_, target)| target.clone())
                 .filter(|target| !target.is_empty());
             let folder = id.and_then(|id| self.folders.get(&id).cloned());
-            return server_request(core, v, known.as_deref(), folder.as_deref()).await;
+            let mode = self.turn_mode.unwrap_or(core.mode);
+            return server_request(core, v, mode, known.as_deref(), folder.as_deref()).await;
         }
         if method != "session/update" || !acp::names_session(&v, &core.session) {
             return Ok(());
@@ -1266,10 +1267,12 @@ enum Refusal {
 /// reply, with a notice, except a client capability's, which is refused
 /// quietly. `known` and `folder` are the target and the folder the
 /// request's tool call named earlier this turn; the folder is the one the
-/// approval names when the request itself names none.
+/// approval names when the request itself names none. A request for one of
+/// [`GOES_ON_UNASKED`] while the turn's `mode` asks is refused, saying why.
 async fn server_request(
     core: &mut Core,
     v: Value,
+    mode: Mode,
     known: Option<&str>,
     folder: Option<&str>,
 ) -> Result<(), DriverError> {
@@ -1277,6 +1280,19 @@ async fn server_request(
     let this_session = acp::names_session(&v, &core.session);
     if method == "session/request_permission" && this_session && core.phase == Phase::InTurn {
         let tool_call = &v["params"]["toolCall"];
+        if let Some(tool) = tool_call["name"].as_str()
+            && asks(mode)
+            && GOES_ON_UNASKED.contains(&tool)
+        {
+            let notice = format!(
+                "opencode asked to use {tool}, which can go on to run things without asking again; \
+                 in {} Octet refused it",
+                mode.label()
+            );
+            core.rejected = true;
+            core.send(core.deny(&v, &notice)).await?;
+            return core.emit(Event::Notice(notice));
+        }
         let (detail, mut summary) =
             acp::approval(tool_call, known, PROVIDER.title, &core.config.cwd);
         if acp::input_folder(&tool_call["rawInput"]).is_none() && folder.is_some() {
@@ -1348,6 +1364,11 @@ pub(super) fn agent(mode: Mode) -> &'static str {
     }
 }
 
+/// Whether `mode` is one in which opencode must ask before it acts.
+fn asks(mode: Mode) -> bool {
+    matches!(mode, Mode::Ask | Mode::AcceptEdits)
+}
+
 /// The mode `agent` carries; `None` for `plan` or an agent of the user's.
 pub(super) fn mode_of(agent_name: &str) -> Option<Mode> {
     Mode::ALL
@@ -1379,7 +1400,7 @@ fn launch_args_for(generation: Generation, config: &Config) -> Vec<OsString> {
 /// the caller that can show one; this one drops it.
 pub(super) fn launch_env(config: &Config) -> Vec<(OsString, OsString)> {
     let (user, _) = user_content();
-    launch_env_from(config, user.as_deref()).0
+    launch_env_for(version::of(config), config, user.as_deref()).0
 }
 
 /// The variables that start opencode, given the user's
@@ -1387,11 +1408,28 @@ pub(super) fn launch_env(config: &Config) -> Vec<(OsString, OsString)> {
 /// its `agent`, was not a JSON object and was replaced. Octet's three agents are set over the
 /// user's `agent` object; everything else the user wrote is kept, including
 /// a top-level `permission`, which `build` uses.
-pub(super) fn launch_env_from(
+///
+/// On 2.x, `octet-accept-edits` asks for an edit outside the workspace (see
+/// [`edits_in`]).
+fn launch_env_for(
+    generation: Generation,
     config: &Config,
     user: Option<&str>,
 ) -> (Vec<(OsString, OsString)>, Option<String>) {
-    let (content, notice) = merged_content(user);
+    let (mut content, mut agents, notice) = user_objects(user);
+    for (name, definition) in OCTET_AGENTS {
+        let definition = match generation {
+            Generation::One => (*definition).to_owned(),
+            Generation::Two => definition.replacen(
+                r#""edit":"allow""#,
+                &format!(r#""edit":{}"#, edits_in(&config.cwd)),
+                1,
+            ),
+        };
+        agents.set((*name).to_owned(), raw(definition));
+    }
+    content.set("agent".to_owned(), agents.into_raw());
+    let content = content.to_json();
     let mut env: Vec<(OsString, OsString)> = vec![
         ("OPENCODE_CONFIG_CONTENT".into(), content.into()),
         ("OPENCODE_DISABLE_PROJECT_CONFIG".into(), "1".into()),
@@ -1484,16 +1522,16 @@ fn raw(json: String) -> Box<RawValue> {
     RawValue::from_string(json).expect("the text was built from valid JSON")
 }
 
-/// The `OPENCODE_CONFIG_CONTENT` text: the user's object with Octet's agents
-/// set in its `agent` object, and the notice when `user`, or its `agent`,
-/// was not an object.
-fn merged_content(user: Option<&str>) -> (String, Option<String>) {
-    let (mut content, mut notice) = match user.map(Ordered::parse) {
+/// The user's `OPENCODE_CONFIG_CONTENT` and its `agent` object, for Octet's
+/// agents to be set in, and the notice when `user`, or its `agent`, was not
+/// an object and is replaced.
+fn user_objects(user: Option<&str>) -> (Ordered, Ordered, Option<String>) {
+    let (content, mut notice) = match user.map(Ordered::parse) {
         None => (Ordered(Vec::new()), None),
         Some(Some(object)) => (object, None),
         Some(None) => (Ordered(Vec::new()), Some(AGENT_NOTICE.to_owned())),
     };
-    let mut agents = match content
+    let agents = match content
         .get("agent")
         .map(|agents| Ordered::parse(agents.get()))
     {
@@ -1504,12 +1542,44 @@ fn merged_content(user: Option<&str>) -> (String, Option<String>) {
             Ordered(Vec::new())
         }
     };
-    for (name, definition) in OCTET_AGENTS {
-        agents.set((*name).to_owned(), raw((*definition).to_owned()));
-    }
-    content.set("agent".to_owned(), agents.into_raw());
-    (content.to_json(), notice)
+    (content, agents, notice)
 }
+
+/// `octet-accept-edits`' rule for `edit` on opencode 2.x, as JSON text: a
+/// path under `cwd` proceeds and any other asks. 2.x makes and removes git
+/// worktrees under that permission too, naming the folder's whole path; an
+/// edit in the workspace matches by its whole path as well as by the one
+/// relative to it. A workspace whose path is itself a pattern gets no rule
+/// of its own, so there every edit asks.
+fn edits_in(cwd: &Path) -> String {
+    let mut rules = String::from(r#"{"*":"allow","/*":"ask""#);
+    if let Some(cwd) = cwd.to_str().filter(|cwd| !cwd.contains(['*', '?'])) {
+        let inside = Value::String(format!("{}/*", cwd.trim_end_matches('/')));
+        rules.push_str(&format!(r#",{inside}:"allow""#));
+    }
+    rules.push('}');
+    rules
+}
+
+/// opencode 2.x's tools that go on to act without asking Octet again once
+/// one request is allowed: a script, another session (prompted or moved),
+/// opencode's own API, a forwarded port, an automation, and a worktree,
+/// whose creation runs the project's start command. The asking agents deny
+/// all but the last, which goes by the `edit` permission, so denying it
+/// would deny edits; Octet refuses a request for any of them (see
+/// `server_request`).
+const GOES_ON_UNASKED: &[&str] = &[
+    "execute",
+    "opencode_session_create",
+    "opencode_session_prompt",
+    "opencode_session_move",
+    "opencode_api",
+    "machine_forward",
+    "automation_create",
+    "automation_update",
+    "automation_resume",
+    "opencode_worktree_create",
+];
 
 /// The agents Octet defines for its `ask`, `accept-edits` and `full-access`
 /// modes, as JSON text. Reads are allowed everywhere, since they change
@@ -1520,6 +1590,14 @@ fn merged_content(user: Option<&str>) -> (String, Option<String>) {
 /// refine it. The asking agents deny `task`: opencode
 /// builds a subagent's permissions from the parent session's deny rules, not
 /// from the agent's `"*":"ask"`, so a subagent would act without asking.
+/// They deny opencode 2.x's tools whose one approval sets more running than
+/// Octet is asked about ([`GOES_ON_UNASKED`]), and those that act and never
+/// ask (`automation_pause` and `automation_delete`, `machine_copy` and
+/// `machine_move` between machines, `console_watch_watch`, which wakes the
+/// session later). With `execute` (a script that calls the other tools)
+/// denied, 2.7.0 offers those tools by themselves, each asking under its own
+/// name. A denied tool is not offered to the model at all. opencode 1.18.25
+/// has none of these tools.
 const OCTET_AGENTS: &[(&str, &str)] = &[
     (
         "octet-ask",
@@ -1528,7 +1606,12 @@ const OCTET_AGENTS: &[(&str, &str)] = &[
         "read":{"*":"allow","*.env":"ask","*.env.*":"ask","*.env.example":"allow"},
         "glob":"allow","grep":"allow","list":"allow","lsp":"allow","todoread":"allow",
         "todowrite":"allow","skill":"allow","task":"deny",
-        "question":"deny","plan_enter":"deny","plan_exit":"deny"}}"#,
+        "question":"deny","plan_enter":"deny","plan_exit":"deny",
+        "execute":"deny","opencode_session_create":"deny","opencode_session_prompt":"deny",
+        "opencode_session_move":"deny","opencode_api":"deny","machine_forward":"deny",
+        "machine_copy":"deny","machine_move":"deny","automation_create":"deny",
+        "automation_update":"deny","automation_resume":"deny","automation_pause":"deny",
+        "automation_delete":"deny","console_watch_watch":"deny"}}"#,
     ),
     (
         "octet-accept-edits",
@@ -1537,7 +1620,12 @@ const OCTET_AGENTS: &[(&str, &str)] = &[
         "read":{"*":"allow","*.env":"ask","*.env.*":"ask","*.env.example":"allow"},
         "glob":"allow","grep":"allow","list":"allow","lsp":"allow","todoread":"allow",
         "todowrite":"allow","skill":"allow","task":"deny",
-        "question":"deny","plan_enter":"deny","plan_exit":"deny"}}"#,
+        "question":"deny","plan_enter":"deny","plan_exit":"deny",
+        "execute":"deny","opencode_session_create":"deny","opencode_session_prompt":"deny",
+        "opencode_session_move":"deny","opencode_api":"deny","machine_forward":"deny",
+        "machine_copy":"deny","machine_move":"deny","automation_create":"deny",
+        "automation_update":"deny","automation_resume":"deny","automation_pause":"deny",
+        "automation_delete":"deny","console_watch_watch":"deny"}}"#,
     ),
     (
         "octet-full-access",
@@ -1552,6 +1640,14 @@ mod tests {
     use crate::live::{Config, Engine, Mode, Plugins};
     use serde_json::{Value, json};
     use std::ffi::OsString;
+
+    /// The variables that start opencode 1.x (see [`launch_env_for`]).
+    fn launch_env_from(
+        config: &Config,
+        user: Option<&str>,
+    ) -> (Vec<(OsString, OsString)>, Option<String>) {
+        launch_env_for(Generation::One, config, user)
+    }
 
     /// A configuration in `/w` with the default switches.
     fn config() -> Config {
@@ -1919,7 +2015,12 @@ mod tests {
     /// The permission map of Octet's agent `name`, as launched, with its
     /// keys in order.
     fn permission_map(name: &str) -> Vec<(String, Value)> {
-        let (env, _) = launch_env_from(&config(), None);
+        permission_map_for(Generation::One, name)
+    }
+
+    /// As [`permission_map`], for `generation`'s launch.
+    fn permission_map_for(generation: Generation, name: &str) -> Vec<(String, Value)> {
+        let (env, _) = launch_env_for(generation, &config(), None);
         let text = var(&env, "OPENCODE_CONFIG_CONTENT").unwrap();
         let agents = Ordered::parse(&text).unwrap();
         let agent = Ordered::parse(agents.get("agent").unwrap().get()).unwrap();
@@ -1952,6 +2053,65 @@ mod tests {
             PROVIDER.modes[1],
             "Edits proceed; commands and other actions ask; subagents are off (agent octet-accept-edits)"
         );
+    }
+
+    #[test]
+    fn the_asking_agents_deny_what_one_approval_would_set_running_unasked() {
+        // opencode 2.x: a script, another session, an automation, a moved
+        // session or a forwarded port goes on without asking Octet again.
+        for generation in [Generation::One, Generation::Two] {
+            for name in ["octet-ask", "octet-accept-edits"] {
+                let map = permission_map_for(generation, name);
+                for tool in [
+                    "execute",
+                    "opencode_session_create",
+                    "opencode_session_prompt",
+                    "opencode_session_move",
+                    "opencode_api",
+                    "machine_forward",
+                    "automation_create",
+                    "automation_update",
+                    "automation_resume",
+                    // These two never ask.
+                    "automation_pause",
+                    "automation_delete",
+                ] {
+                    assert!(
+                        map.contains(&(tool.to_owned(), json!("deny"))),
+                        "{generation:?} {name} {tool}: {map:?}"
+                    );
+                }
+            }
+            let full = permission_map_for(generation, "octet-full-access");
+            assert_eq!(full, [("*".to_owned(), json!("allow"))]);
+        }
+    }
+
+    #[test]
+    fn on_opencode_2_accept_edits_asks_for_an_edit_outside_the_workspace() {
+        // 2.x makes and removes worktrees under the `edit` permission, with
+        // the folder's whole path as the resource; the last match decides.
+        let map = |generation| {
+            let map = permission_map_for(generation, "octet-accept-edits");
+            let edit = map.iter().find(|(key, _)| key == "edit").unwrap();
+            serde_json::to_string(&edit.1).unwrap()
+        };
+        assert_eq!(map(Generation::One), r#""allow""#);
+        assert_eq!(
+            map(Generation::Two),
+            r#"{"*":"allow","/*":"ask","/w/*":"allow"}"#
+        );
+        // A folder whose name is a pattern would allow more than itself.
+        for cwd in ["/w*", "/w?"] {
+            let mut config = config();
+            config.cwd = cwd.into();
+            let (env, _) = launch_env_for(Generation::Two, &config, None);
+            let text = var(&env, "OPENCODE_CONFIG_CONTENT").unwrap();
+            assert!(
+                text.contains(r#""edit":{"*":"allow","/*":"ask"}"#),
+                "{text}"
+            );
+        }
     }
 
     #[test]
