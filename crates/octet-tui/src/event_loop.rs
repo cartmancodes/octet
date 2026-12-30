@@ -495,6 +495,9 @@ impl Vendor for Stopped {
         Err(SendError::Busy)
     }
     fn interrupt(&self) {}
+    fn tools_ran(&self) -> u64 {
+        0
+    }
 }
 
 /// Keeps the screen and keys alive while an ended session's CLI exits, until

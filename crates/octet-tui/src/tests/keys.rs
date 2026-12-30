@@ -277,7 +277,7 @@ async fn ctrl_c_in_approval_dialog_pauses_the_active_goal() {
     app.goals.set_goal(Some(
         octet_core::goal::Goal::new("Ship the project").unwrap(),
     ));
-    app.goals.goal_prompt_sent();
+    app.goals.goal_prompt_sent(0);
     app.conn.start_turn();
     app.overlay
         .approvals
@@ -565,6 +565,9 @@ async fn cancel_interrupts_before_saving_the_goal() {
         seen: std::cell::RefCell<String>,
     }
     impl crate::vendor::Vendor for Watching {
+        fn tools_ran(&self) -> u64 {
+            0
+        }
         fn send(&self, _: Command) -> Result<(), octet_core::SendError> {
             Ok(())
         }
@@ -577,7 +580,7 @@ async fn cancel_interrupts_before_saving_the_goal() {
     let store = octet_core::goal::GoalStore::new(temp.path(), std::path::Path::new("/w"));
     app.goals.attach(store).await.unwrap();
     app.goals.start("Ship it").await.unwrap();
-    app.goals.goal_prompt_sent();
+    app.goals.goal_prompt_sent(0);
     let file = std::fs::read_dir(temp.path())
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -1836,6 +1839,97 @@ async fn typing_at_the_dialog_never_allows_it() {
         vendor.sent.borrow().as_slice(),
         [Command::Answer { id: 7, allow: true }]
     ));
+}
+/// An interface whose front approval, 7, shows a guard hint; 8 waits behind it when `two`.
+async fn hinted(
+    detail: &str,
+    typed: bool,
+    two: bool,
+) -> (crate::app::App, RecordingVendor, String) {
+    let mut app = app();
+    let vendor = RecordingVendor::default();
+    app.conn.start_turn();
+    app.event(crate::test_support::approval(7, detail));
+    if two {
+        app.event(crate::test_support::approval(8, "ls"));
+    }
+    drawn(&mut app);
+    if typed {
+        key_action(&mut app, &vendor, key(KeyCode::Char('x'))).await;
+    }
+    app.overlay.approval_guard.age();
+    key_action(&mut app, &vendor, key(KeyCode::Char('a'))).await;
+    assert_eq!(app.overlay.approvals.front().unwrap().id, 7);
+    let hint = app.status_line.clone();
+    assert!(!hint.is_empty());
+    (app, vendor, hint)
+}
+#[tokio::test]
+async fn a_guard_hint_goes_when_its_dialog_closes() {
+    use octet_core::Event;
+    type Close = fn(&mut crate::app::App, &RecordingVendor);
+    let closings: [(&str, Close); 6] = [
+        ("allowed", |app, vendor| {
+            crate::input::answer_approval(app, vendor, 7, true).unwrap();
+        }),
+        ("denied", |app, vendor| {
+            crate::input::answer_approval(app, vendor, 7, false).unwrap();
+        }),
+        // It timed out, the vendor withdrew it, or the turn ended, failed or was cancelled: the
+        // session closes each waiting approval before it says so.
+        ("closed by the session", |app, _| {
+            app.event(Event::ApprovalClosed(7));
+        }),
+        ("the turn ended", |app, _| {
+            app.event(Event::ApprovalClosed(7));
+            app.event(Event::Finished {
+                outcome: octet_core::Outcome::Failed,
+            });
+        }),
+        ("the session stopped", |app, _| app.event(Event::Stopped)),
+        ("the session reconnected", |app, _| {
+            let config = octet_core::Config::new(octet_core::Engine::CODEX, "codex", "/tmp");
+            app.connection(&config, "journal-2".into());
+        }),
+    ];
+    let long = "line\n".repeat(60);
+    for (how, close) in closings {
+        for (detail, typed) in [("rm -rf build", true), (long.as_str(), false)] {
+            for two in [false, true] {
+                let (mut app, vendor, hint) = hinted(detail, typed, two).await;
+                close(&mut app, &vendor);
+                assert_eq!(app.status_line, "", "{how}, {two}: {hint}");
+            }
+        }
+    }
+}
+#[tokio::test]
+async fn answering_with_the_key_clears_the_too_soon_hint() {
+    let mut app = app();
+    let vendor = RecordingVendor::default();
+    app.event(crate::test_support::approval(7, "rm -rf build"));
+    drawn(&mut app);
+    key_action(&mut app, &vendor, key(KeyCode::Char('d'))).await;
+    assert!(
+        app.status_line.contains("stop typing"),
+        "{}",
+        app.status_line
+    );
+    app.overlay.approval_guard.age();
+    key_action(&mut app, &vendor, key(KeyCode::Char('d'))).await;
+    assert!(app.overlay.approvals.is_empty());
+    assert_eq!(app.status_line, "");
+}
+#[tokio::test]
+async fn a_guard_hint_stays_while_its_dialog_does_and_other_messages_outlive_it() {
+    // Another approval, waiting behind it, closes.
+    let (mut app, _, hint) = hinted("rm -rf build", true, true).await;
+    app.event(octet_core::Event::ApprovalClosed(8));
+    assert_eq!(app.status_line, hint);
+    // A later message is not the dialog's.
+    app.note("Something else");
+    app.event(octet_core::Event::ApprovalClosed(7));
+    assert_eq!(app.status_line, "Something else");
 }
 #[tokio::test]
 async fn every_key_at_the_dialog_restarts_its_quiet_period() {

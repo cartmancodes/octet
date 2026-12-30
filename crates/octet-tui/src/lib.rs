@@ -490,7 +490,7 @@ async fn session_event(app: &mut App, vendor: &dyn Vendor, event: octet_core::Ev
         return;
     };
     let not_sent = std::mem::take(&mut app.turn_not_sent);
-    match app.goals.turn_finished(&outcome).await {
+    match app.goals.turn_finished(&outcome, vendor.tools_ran()).await {
         Ok(Next::Idle) => after_turn(app, vendor, not_sent),
         Ok(Next::Stopped(summary)) => {
             app.note(summary);

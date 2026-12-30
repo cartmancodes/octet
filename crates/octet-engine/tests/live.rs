@@ -6699,6 +6699,88 @@ async fn agy_answered(c: Config, answer: Option<bool>) -> (String, Vec<ToolCall>
     stop(&handle, task).await;
     (text, tools, notices)
 }
+/// The turn `prompt` starts in a session of `c`, each approval answered with
+/// `allow`: how its tool calls ended, as the vendor reported it, and how many
+/// of them the session counts as run.
+async fn calls_answered(c: Config, prompt: &str, allow: bool) -> (Vec<ToolPhase>, u64) {
+    let (handle, mut events, task) = spawn(c);
+    wait_for(&mut events, |e| matches!(e, Event::Ready { .. })).await;
+    handle.send(Command::Prompt(prompt.into())).unwrap();
+    let mut ended = Vec::new();
+    loop {
+        match next(&mut events).await {
+            Event::Approval { id, .. } => handle.send(Command::Answer { id, allow }).unwrap(),
+            Event::Tool(call) if call.phase != ToolPhase::Running => ended.push(call.phase),
+            Event::Finished { .. } => break,
+            Event::Error(error) => panic!("{error}"),
+            _ => {}
+        }
+    }
+    let ran = handle.tools_ran();
+    stop(&handle, task).await;
+    (ended, ran)
+}
+/// The first prompt of a goal for `objective`.
+fn goal_prompt(objective: &str) -> String {
+    let prefix = scenario::GOAL_PROMPT_PREFIX;
+    format!("{prefix}{objective}\n\nBegin the objective.")
+}
+#[tokio::test]
+async fn a_call_the_user_denied_does_not_count_as_run_however_it_ends() {
+    use ToolPhase::{Done, Failed};
+    let asked = scenario::TOOL_ASKED;
+    assert_eq!(
+        calls_answered(claude(), asked, false).await,
+        (vec![Failed], 0)
+    );
+    assert_eq!(
+        calls_answered(claude(), asked, true).await,
+        (vec![Failed], 1),
+        "it ran, badly"
+    );
+    // opencode ends the rejected call as completed, and that is what is told.
+    let rejected = goal_prompt(scenario::GOAL_STALL_REJECTED);
+    assert_eq!(
+        calls_answered(opencode(), &rejected, false).await,
+        (vec![Done], 0)
+    );
+    assert_eq!(
+        calls_answered(opencode(), &rejected, true).await,
+        (vec![Done], 1)
+    );
+    for (allow, ended, ran) in [(false, Failed, 0), (true, Done, 1)] {
+        let (_dir, c) = antigravity(serde_json::Value::Null);
+        assert_eq!(
+            calls_answered(c, scenario::APPROVAL, allow).await,
+            (vec![ended], ran)
+        );
+    }
+}
+#[tokio::test]
+async fn a_codex_call_that_was_declined_does_not_count_as_run() {
+    use ToolPhase::Failed;
+    let declined = goal_prompt(scenario::GOAL_STALL_DECLINED);
+    assert_eq!(
+        calls_answered(config(), &declined, false).await,
+        (vec![Failed; 3], 0)
+    );
+    assert_eq!(
+        calls_answered(config(), scenario::TOOL_FAIL, false).await,
+        (vec![Failed], 1)
+    );
+}
+#[tokio::test]
+async fn a_codex_decline_is_charged_to_the_call_that_asked_and_to_no_later_one() {
+    use ToolPhase::{Done, Failed};
+    assert_eq!(
+        calls_answered(config(), scenario::MCP_DECLINED_DONE, false).await,
+        (vec![Done], 0)
+    );
+    assert_eq!(
+        calls_answered(config(), scenario::MCP_DECLINED_DONE_THEN_FAILED, false).await,
+        (vec![Done, Failed], 1)
+    );
+}
 #[tokio::test]
 async fn antigravity_approval_allowed_sends_allow() {
     let (_dir, c) = antigravity(serde_json::Value::Null);
