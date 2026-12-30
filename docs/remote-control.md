@@ -838,13 +838,14 @@ It then creates no socket and no file, and the hub and the phone never see it.
   the desk first.
 - On opencode 2.x a session that has been in `auto` goes back to `ask` or
   `accept-edits` by reconnecting to the same session, once no turn is
-  running; the phone's mode change does that by itself. If a notice says
-  opencode did not switch (a change sent while the session was still
-  connecting), change the mode again. One opencode 2.x refusal reaches the
-  phone's transcript with advice for the desk, since it names `octet`
-  options: a session with permissions of its own is not opened in a mode
-  that asks, so the phone cannot resume it at all: start a new session, or
-  resume it at the desk with `--mode auto`.
+  running; the phone's mode change does that by itself. If a notice says to
+  wait for the connection, or that opencode did not switch, change the mode
+  again. One opencode 2.x refusal reaches the phone's transcript with advice
+  for the desk, since it names `octet` options: a session with permissions
+  of its own is not opened in a mode that asks, so the phone cannot resume
+  it from Recent. If the session is still open after the refusal, change it
+  back to `auto`; otherwise start a new session, or resume it at the desk
+  with `--mode auto`.
 - The phone runs exactly these desk commands and no others: `/model`,
   `/mode`, `/new`, `/session`, `/help` and `/export`. The last four go as one
   `command` request naming one of `new`, `session`, `help` or `export`, with
