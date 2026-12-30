@@ -672,10 +672,7 @@ impl OpencodeFixture {
             .find(|block| block["type"] == "text")
             .and_then(|block| block["text"].as_str())
             .unwrap_or("");
-        if self.fleet_turn(&sid, id, text) {
-            return;
-        }
-        if echo_images(&sid, id, blocks) {
+        if self.fleet_turn(&sid, id, text) || echo_images(&sid, id, blocks) {
             return;
         }
         let subtask = format!("/{}", scenario::OPENCODE_SUBTASK);
