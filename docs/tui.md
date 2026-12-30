@@ -523,10 +523,14 @@ Console watches, and creating, changing, pausing, resuming or deleting an
 automation (listing them too needs no approval and still works). Creating a
 git worktree can run the project's start command, so Octet refuses that
 request itself in both modes, with a notice. In `accept-edits` on 2.x an edit
-outside the workspace asks, and so does removing a worktree outside it. `auto`
-and `full-access` keep all of these. Without asking, both agents may still read
-files, load a skill, list models, MCP resources, worktrees and automations, and
-have a text classified by a model.
+outside the workspace asks, and so does removing a worktree outside it. A
+worktree inside the workspace (`.worktrees/x`, say) can be removed in
+`accept-edits` without asking, the uncommitted work in it included: opencode
+counts its removal as an edit there and has no rule for it alone. In `ask` it
+asks. `auto` and `full-access` keep all of these. Without asking, both agents
+may still read files, load a skill, list models, worktrees and automations, and
+have a text classified by a model. They may also list MCP resources without
+asking; reading one asks.
 
 opencode 2.x keeps the approvals you answer "always" in opencode itself, per
 project, and applies them to every agent: `touch *` after one `touch`, any

@@ -1692,8 +1692,11 @@ fn user_objects(user: Option<&str>) -> (Ordered, Ordered, Option<String>) {
 /// path under `cwd` proceeds and any other asks. 2.x makes and removes git
 /// worktrees under that permission too, naming the folder's whole path; an
 /// edit in the workspace matches by its whole path as well as by the one
-/// relative to it. A workspace whose path is itself a pattern gets no rule
-/// of its own, so there every edit asks.
+/// relative to it. So a worktree inside the workspace is removed unasked:
+/// the request names its folder as it would a file, and 2.7.0 offers the
+/// tool by the `edit` permission alone, so a rule under the tool's own name
+/// does nothing. A workspace whose path is itself a pattern gets no rule of
+/// its own, so there every edit asks.
 fn edits_in(cwd: &Path) -> String {
     let inside = cwd
         .to_str()
