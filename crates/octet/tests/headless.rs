@@ -188,6 +188,46 @@ fn print_exits_one_when_opencode_refuses_the_model() {
 }
 
 #[test]
+fn an_opencode_that_is_not_installed_is_said_to_be_so_in_every_mode() {
+    for mode in ["ask", "auto"] {
+        let args = ["--engine", "opencode", "--binary", "/nonexistent/opencode"];
+        let (code, _, stderr) = run(&[&args[..], &["--mode", mode, "--print", "x"]].concat(), "");
+        assert_eq!(code, 1, "{stderr}");
+        assert!(
+            stderr.contains("Cannot start opencode: process I/O failed: No such file")
+                && stderr.contains("Install the CLI"),
+            "{mode}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn an_opencode_2_session_with_permissions_of_its_own_resumes_in_auto_alone() {
+    let work = octet_testkit::TempDir::new("octet-headless-opencode-2");
+    std::fs::create_dir_all(work.path()).unwrap();
+    let at = |name: &str| work.path().join(name);
+    std::fs::write(at("fixture-version"), "2.7.0").unwrap();
+    let rules = r#"[{"action":"*","resource":"*","effect":"allow"}]"#;
+    std::fs::write(at("fixture-session-permissions.json"), rules).unwrap();
+    let resumed = |mode: &str| {
+        let cwd = work.path().to_str().unwrap();
+        let args = ["--engine", "opencode", "--cwd", cwd, "--mode", mode];
+        run(
+            &[&args[..], &["--resume", "ses-1", "--print", "hello"]].concat(),
+            "",
+        )
+    };
+    for mode in ["ask", "accept-edits"] {
+        let (code, stdout, stderr) = resumed(mode);
+        assert_eq!((code, stdout.as_str()), (1, ""), "{stderr}");
+        let why = format!("does not open it in {mode}. Start a new session");
+        assert!(stderr.contains(&why), "{stderr}");
+    }
+    let (code, _, stderr) = resumed("auto");
+    assert_eq!(code, 0, "{stderr}");
+}
+
+#[test]
 fn print_reports_a_refused_claude_model_once_and_exits_one() {
     let model = octet_testkit::scenario::CLAUDE_UNKNOWN_MODEL;
     let (code, stdout, stderr) = run(

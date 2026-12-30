@@ -46,8 +46,8 @@ pub use image::{
 };
 pub use mode::Mode;
 pub use opencode::{
-    OPENCODE_VERIFIED_VERSIONS, opencode_built_in_commands, opencode_command_expansion,
-    opencode_stray_reply,
+    Launched as OpencodeLaunched, OPENCODE_VERIFIED_VERSIONS, opencode_built_in_commands,
+    opencode_command_expansion, opencode_stray_reply,
 };
 
 /// The longest prompt, in bytes, a user may type (or a command may send as
@@ -484,6 +484,9 @@ pub struct Config {
     /// Notices the session shows first, before its own: what the caller
     /// decided while setting it up (the sign-in a resume fell back to).
     pub start_notices: Vec<String>,
+    /// What Octet learned of the opencode this connection starts (opencode
+    /// only), before it started it; a caller leaves it `None`.
+    pub opencode: Option<OpencodeLaunched>,
 }
 /// Whether the vendor's plugins load, and whether their hooks run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -520,6 +523,7 @@ impl Config {
             trust_workspace: None,
             auth: Auth::Subscription,
             start_notices: Vec::new(),
+            opencode: None,
         }
     }
 }

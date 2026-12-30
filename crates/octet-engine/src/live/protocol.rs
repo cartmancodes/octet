@@ -143,6 +143,8 @@ pub(crate) struct Core {
     /// The running turn is a compaction: its completion is announced, as
     /// vendors compact without a word.
     pub(super) compacting: bool,
+    /// An approval of this turn was rejected, by the user or by Octet.
+    pub(super) rejected: bool,
     /// The protocol's approval reply, for approvals denied here. `Core`
     /// keeps the protocol's functions as pointers rather than being generic
     /// over it, so the driver, `Core` and every protocol share one
@@ -180,6 +182,7 @@ impl Core {
             deadline: deadline_after(limits.connect),
             pending: HashMap::new(),
             compacting: false,
+            rejected: false,
             answer: P::answer,
             deny: P::deny,
             declined: Mutex::default(),
@@ -316,6 +319,7 @@ impl Core {
             None
         };
         if let Some((notice, reason)) = refusal {
+            self.rejected = true;
             self.send(self.deny(&wire, reason)).await?;
             return self.emit(Event::Notice(notice));
         }
@@ -354,6 +358,7 @@ impl Core {
     pub(super) fn begin_vendor_turn(&mut self, notice: &str) -> Result<(), DriverError> {
         self.phase = Phase::InTurn;
         self.compacting = false;
+        self.rejected = false;
         self.deadline = deadline_after(self.limits.turn_idle);
         self.emit(Event::Notice(notice.into()))?;
         self.emit(Event::Started)
@@ -519,7 +524,9 @@ pub(crate) trait Protocol: Default + Send {
     fn turn_started(&mut self) {}
     /// The session is ending, for whatever reason, and the vendor process
     /// is about to be stopped: the last chance to clean up after it.
-    fn stopping(&mut self, _core: &Core) {}
+    fn stopping(&mut self, _core: &mut Core) -> impl Future<Output = ()> + Send {
+        std::future::ready(())
+    }
     /// Sets the reasoning effort (`None`: the vendor's default) on a
     /// provider that takes it live. `Ok(false)` means the protocol has no
     /// request for it: the driver records the level for the next turn and

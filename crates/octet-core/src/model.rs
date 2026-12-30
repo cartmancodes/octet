@@ -82,6 +82,8 @@ impl Selection {
             trust_workspace: current.trust_workspace.clone(),
             auth: current.auth,
             start_notices: Vec::new(),
+            // The next connection reads it again.
+            opencode: None,
             engine: self.provider,
             model: self.model.clone(),
             cwd: current.cwd.clone(),

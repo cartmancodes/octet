@@ -10,7 +10,7 @@
 //! 1.18.25 loads its commands once per process and never reloads them, so
 //! Octet reads them once too, when opencode lists them, and not again after
 //! a turn that may have changed their files unasked.
-use super::{SHELL_MARK, agent, shell_refusal, subtask_refusal};
+use super::{SHELL_MARK, agent, shell_refusal, subtask_refusal, version::Generation};
 use crate::live::{Config, Mode, short};
 use serde_json::Value;
 use std::{
@@ -35,6 +35,15 @@ use tokio::{sync::oneshot, task::JoinHandle};
 /// `ACP.prompt` against this file; run the protocol gate's opencode
 /// `command-expansion`, `lockdown` and `subagent` scenarios against it
 /// (`docs/rust/protocol-gate.md`), which must all pass; then add it here.
+///
+/// On a 2.x Octet sends no command in any mode and reads no definition
+/// (`Commands::reported`), so nothing here is emulated for it and its
+/// `command-expansion` and `subagent` runs show nothing. What a 2.x must pass
+/// instead is every scenario on its asking agents: approvals, denials and
+/// `lockdown`, with the tools they deny gone from what the model is offered,
+/// every other action asking under its own name, a saved approval ignored,
+/// and a command refused. While a 2.x is not listed here it runs the same
+/// way: being unlisted turns off nothing that its version does not.
 pub const VERIFIED_VERSIONS: &[&str] = &["1.18.25"];
 
 /// The most characters of a reported version Octet shows.
@@ -501,7 +510,7 @@ pub(super) async fn read(launch: Launch) -> Result<Book, String> {
 /// provider keys included) must be neither found by another program nor
 /// left behind, even when Octet is killed. The file is made `O_EXCL` and
 /// 0600, and its name removed at once; Octet and the child keep it open.
-fn unnamed_output(what: &str) -> std::io::Result<std::fs::File> {
+pub(super) fn unnamed_output(what: &str) -> std::io::Result<std::fs::File> {
     /// Tells this process's output files apart.
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -519,20 +528,30 @@ fn unnamed_output(what: &str) -> std::io::Result<std::fs::File> {
     Ok(file)
 }
 
-/// `opencode debug what`'s output, as JSON. It runs in a process group of
-/// its own: it starts opencode, plugins included, and whatever those start
-/// is killed with it, whether it ends or is stopped (see
-/// [`octet_proc::GroupLeader`]).
-async fn debug_json(launch: &Launch, what: &str) -> Result<Value, String> {
-    let mut file = unnamed_output(what).map_err(|error| {
-        format!("Octet could not make a file for opencode debug {what}: {error}")
-    })?;
-    let stdout = file.try_clone().map_err(|error| {
-        format!("Octet could not make a file for opencode debug {what}: {error}")
-    })?;
-    let mut debug = octet_proc::GroupLeader::new(
+/// `opencode debug what`'s output, as JSON; `what` may have flags (see
+/// [`printed_json`]).
+pub(super) async fn debug_json(launch: &Launch, what: &str) -> Result<Value, String> {
+    let args: Vec<&str> = std::iter::once("debug").chain(what.split(' ')).collect();
+    printed_json(launch, &format!("debug {what}"), &args).await
+}
+
+/// What `opencode args` prints, as JSON; errors call it `opencode what`. It
+/// runs in a process group of its own: it starts opencode, plugins included,
+/// and whatever those start is killed with it, whether it ends or is stopped
+/// (see [`octet_proc::GroupLeader`]).
+pub(super) async fn printed_json(
+    launch: &Launch,
+    what: &str,
+    args: &[&str],
+) -> Result<Value, String> {
+    let mut file = unnamed_output(what)
+        .map_err(|error| format!("Octet could not make a file for opencode {what}: {error}"))?;
+    let stdout = file
+        .try_clone()
+        .map_err(|error| format!("Octet could not make a file for opencode {what}: {error}"))?;
+    let mut child = octet_proc::GroupLeader::new(
         tokio::process::Command::new(&launch.binary)
-            .args(["debug", what])
+            .args(args)
             .envs(launch.env.iter().cloned())
             .current_dir(&launch.cwd)
             .stdin(Stdio::null())
@@ -541,17 +560,12 @@ async fn debug_json(launch: &Launch, what: &str) -> Result<Value, String> {
             .kill_on_drop(true)
             .process_group(0)
             .spawn()
-            .map_err(|error| format!("opencode debug {what} did not start: {error}"))?,
+            .map_err(|error| format!("opencode {what} did not start: {error}"))?,
     );
-    let too_much = || {
-        format!(
-            "opencode debug {what} printed more than {} MiB",
-            MAX_OUTPUT >> 20
-        )
-    };
+    let too_much = || format!("opencode {what} printed more than {} MiB", MAX_OUTPUT >> 20);
     // The bound holds while it runs: one that goes on printing is stopped
-    // (dropping `debug` kills its group).
-    while !debug.exited_within(OUTPUT_POLL).await {
+    // (dropping `child` kills its group).
+    while !child.exited_within(OUTPUT_POLL).await {
         if file
             .metadata()
             .is_ok_and(|output| output.len() > MAX_OUTPUT)
@@ -561,24 +575,24 @@ async fn debug_json(launch: &Launch, what: &str) -> Result<Value, String> {
     }
     // Exited and not yet reaped, so its group's id is still its own: what it
     // left running goes before it is reaped.
-    debug.kill_group();
-    let status = debug
+    child.kill_group();
+    let status = child
         .child()
         .wait()
         .await
-        .map_err(|error| format!("opencode debug {what} could not be waited for: {error}"))?;
+        .map_err(|error| format!("opencode {what} could not be waited for: {error}"))?;
     if !status.success() {
-        return Err(format!("opencode debug {what} {status}"));
+        return Err(format!("opencode {what} {status}"));
     }
     let mut text = String::new();
     file.seek(std::io::SeekFrom::Start(0))
         .and_then(|_| file.take(MAX_OUTPUT + 1).read_to_string(&mut text))
-        .map_err(|error| format!("opencode debug {what}'s output could not be read: {error}"))?;
+        .map_err(|error| format!("opencode {what}'s output could not be read: {error}"))?;
     if text.len() as u64 > MAX_OUTPUT {
         return Err(too_much());
     }
     serde_json::from_str(&text)
-        .map_err(|error| format!("opencode debug {what} printed no JSON ({error})"))
+        .map_err(|error| format!("opencode {what} printed no JSON ({error})"))
 }
 
 /// What a command's check decided.
@@ -633,6 +647,9 @@ pub(super) struct Commands {
     /// What Octet says when opencode reported a version not in
     /// [`VERIFIED_VERSIONS`]: then no command is sent while the mode asks.
     unverified: Option<String>,
+    /// What Octet says when opencode is 2.x, whose commands it cannot follow:
+    /// then no command is sent in any mode, and none is read.
+    unfollowed: Option<String>,
     /// Since when changed lists have restarted the reading, until one
     /// lands with the list unchanged meanwhile (see [`SETTLE_BOUND`]).
     restarting_since: Option<tokio::time::Instant>,
@@ -653,9 +670,16 @@ impl Drop for Commands {
 }
 
 impl Commands {
-    /// opencode's `initialize` reply reported `version` (`None`: none). The
-    /// notice to show when it is not one Octet's check is verified against.
-    pub(super) fn reported(&mut self, version: Option<&str>) -> Option<String> {
+    /// opencode's `initialize` reply reported `version` (`None`: none), one
+    /// of `generation`. The notice to show when it is not one Octet's check
+    /// is verified against, or when it is 2.x: that replies to a command's
+    /// `session/prompt` at once and runs the command's turn afterwards, with
+    /// nothing in the protocol to mark where it ends.
+    pub(super) fn reported(
+        &mut self,
+        version: Option<&str>,
+        generation: Generation,
+    ) -> Option<String> {
         if version.is_some_and(|version| VERIFIED_VERSIONS.contains(&version)) {
             self.unverified = None;
             return None;
@@ -670,6 +694,13 @@ impl Commands {
                     .collect()
             },
         );
+        if generation == Generation::Two {
+            self.unfollowed = Some(format!(
+                "opencode {shown}: Octet cannot yet follow a command's turn on opencode 2, so commands \
+                 and skills, /compact included, are off in every mode; plain prompts work"
+            ));
+            return self.unfollowed.clone();
+        }
         self.unverified = Some(format!(
             "opencode {shown} is not verified for Octet's command check; commands are off in ask and \
              accept-edits — plain prompts work; /mode auto runs them under opencode's own settings"
@@ -681,7 +712,8 @@ impl Commands {
     /// from the last drops what was read, and a reading of the new list
     /// starts with `launch`, for at most `limit`. `running` is the mode of
     /// the turn running meanwhile, if any: one that edits unasked leaves
-    /// the reading untrusted.
+    /// the reading untrusted. Nothing is read of opencode 2.x, which runs no
+    /// command (and whose `debug` prints something else).
     pub(super) fn listed(
         &mut self,
         list: &Value,
@@ -689,6 +721,9 @@ impl Commands {
         limit: Duration,
         running: Option<Mode>,
     ) {
+        if self.unfollowed.is_some() {
+            return;
+        }
         let listed: Vec<(String, String)> = list
             .as_array()
             .into_iter()
@@ -745,7 +780,7 @@ impl Commands {
     /// of a version the check is not verified against sends none (see
     /// [`Commands::reported`]). `compact`, when
     /// opencode lists no command of that name, is its own summary and
-    /// needs none.
+    /// needs none. opencode 2.x is sent no command in any mode.
     pub(super) fn verdict(
         &mut self,
         launch: Launch,
@@ -754,6 +789,9 @@ impl Commands {
         args: &str,
         mode: Mode,
     ) -> Verdict {
+        if let Some(unfollowed) = &self.unfollowed {
+            return Verdict::Refuse(format!("Octet did not send /{}: {unfollowed}", short(name)));
+        }
         if !matches!(mode, Mode::Ask | Mode::AcceptEdits) {
             return Verdict::Send;
         }

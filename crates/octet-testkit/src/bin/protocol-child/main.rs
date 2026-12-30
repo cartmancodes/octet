@@ -23,8 +23,12 @@ use std::{
 use wire::emit;
 
 fn main() {
-    fleet::record_start();
     let mode = env::args().nth(1).expect("mode");
+    if mode == "--version" {
+        // Not a session's start, so not one the script records.
+        return opencode::version_command();
+    }
+    fleet::record_start();
     match mode.as_str() {
         "app-server" => codex::run(),
         "--print" => claude::run(),
@@ -40,6 +44,7 @@ fn main() {
             thread::sleep(Duration::from_secs(secs));
         }
         "debug" => opencode::debug_command(),
+        "api" => opencode::api_command(),
         "split" => {
             let mut stdout = io::stdout().lock();
             stdout.write_all(b"{\"part\":").unwrap();

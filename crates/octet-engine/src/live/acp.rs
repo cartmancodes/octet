@@ -240,6 +240,14 @@ impl Levels {
             return Some(format!("{model} has no effort levels"));
         };
         let current = match (option.current.as_deref(), set) {
+            // The vendor's own name for the default (opencode 2.x).
+            (Some(current), _)
+                if current == "default"
+                    && option.current == option.default
+                    && !option.values.iter().any(|value| value == current) =>
+            {
+                "the model's default".to_owned()
+            }
             (Some(current), None) if option.current == option.default => {
                 format!("{current}, the model's default")
             }

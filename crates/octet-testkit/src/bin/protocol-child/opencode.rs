@@ -20,6 +20,21 @@ const MODE_BUILD: &str = "build";
 /// variants; the first is its default. Other models offer none.
 const FREE_EFFORTS: [&str; 3] = ["low", "high", "max"];
 
+/// The effort levels the fake lists for a model that has some: 2.7.0 adds
+/// `default`, last, and a session starts at it.
+fn free_efforts() -> Vec<&'static str> {
+    let mut efforts = FREE_EFFORTS.to_vec();
+    if two() {
+        efforts.push("default");
+    }
+    efforts
+}
+
+/// The level a model that has some starts at.
+fn first_effort() -> String {
+    if two() { "default" } else { FREE_EFFORTS[0] }.to_owned()
+}
+
 /// One opencode session's state; the fake serves one session per process.
 struct OpencodeFixture {
     /// The session ID every notification names.
@@ -50,8 +65,9 @@ struct OpencodeFixture {
     awaiting: usize,
     /// The pending permission requests are `APPROVALS_9`'s.
     approvals_9: bool,
-    /// The pending permission request is `GOAL_STALL_REJECTED`'s.
-    completes_rejected: bool,
+    /// The call that ends as completed once its permission request is
+    /// answered, even rejected (`GOAL_STALL_REJECTED`, `OPENCODE_TOOL_ASKS`).
+    completes_rejected: Option<&'static str>,
     /// A cancel asks for a permission before it ends the held prompt
     /// (`OPENCODE_PERMISSION_ON_CANCEL`).
     asks_on_cancel: bool,
@@ -61,7 +77,44 @@ struct OpencodeFixture {
     fs_pending: bool,
 }
 
+/// The version the fake reports: 1.18.25, or the one `fixture-version` in
+/// the working directory holds.
+fn version() -> String {
+    fs::read_to_string("fixture-version")
+        .map_or_else(|_| "1.18.25".to_owned(), |text| text.trim().to_owned())
+}
+
+/// Whether the fake is to behave as opencode 2.7.0 does (`fixture-version`
+/// names a 2.x).
+fn two() -> bool {
+    version().starts_with("2.")
+}
+
+/// `protocol-child --version`: 1.18.25 prints the version alone, 2.7.0 with
+/// its name. `none` hides the version from `initialize` alone.
+/// `fixture-cli-version` holds what to print instead; with `version-hangs`
+/// it waits a minute first.
+pub(crate) fn version_command() {
+    if fs::exists("version-hangs").unwrap_or(false) {
+        thread::sleep(Duration::from_secs(60));
+    }
+    let version = version();
+    if let Ok(text) = fs::read_to_string("fixture-cli-version") {
+        print!("{text}");
+    } else if two() {
+        println!("opencode v{version}");
+    } else if version == "none" {
+        println!("1.18.25");
+    } else {
+        println!("{version}");
+    }
+}
+
 pub(crate) fn run() {
+    if two() && env::args().any(|arg| arg == "--cwd") {
+        eprintln!("Unrecognized flag: --cwd in command opencode acp");
+        process::exit(1);
+    }
     let mut fixture = OpencodeFixture {
         session: String::new(),
         opened: String::new(),
@@ -69,14 +122,14 @@ pub(crate) fn run() {
         mode: MODE_BUILD.to_owned(),
         modes: Vec::new(),
         agents: Vec::new(),
-        effort: Some(FREE_EFFORTS[0].to_owned()),
+        effort: Some(first_effort()),
         efforts: Vec::new(),
         rejects_modes: false,
         free_mode_switch: false,
         held: None,
         awaiting: 0,
         approvals_9: false,
-        completes_rejected: false,
+        completes_rejected: None,
         asks_on_cancel: false,
         writes_on_allow: false,
         fs_pending: false,
@@ -91,6 +144,11 @@ pub(crate) fn run() {
             Some("session/set_config_option") => fixture.set_config_option(&v),
             Some("session/prompt") => fixture.prompt(&v),
             Some("session/cancel") => fixture.cancel(),
+            Some("session/delete") if two() => {
+                let id = v["params"]["sessionId"].as_str().unwrap();
+                fs::write(format!("acp-deleted-{id}"), "").unwrap();
+                emit(&acp_result(&v["id"], &json!({})));
+            }
             Some("session/close") => emit(&acp_result(&v["id"], &json!({}))),
             Some(_) if v.get("id").is_some() => {
                 emit(&acp_error(&v["id"], -32601, "Method not found"));
@@ -103,11 +161,14 @@ pub(crate) fn run() {
 
 /// The reply to `initialize`, as opencode 1.18.25 gives it, naming that
 /// version, or the one `fixture-version` in the working directory holds
-/// (`none`: no `agentInfo` at all).
+/// (`none`: no `agentInfo` at all). A 2.x can delete a session over the
+/// protocol, unless `no-session-delete` is there.
 fn initialized() -> Value {
-    let version = fs::read_to_string("fixture-version")
-        .map_or_else(|_| "1.18.25".to_owned(), |text| text.trim().to_owned());
+    let version = version();
     let mut reply = json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true},"sessionCapabilities":{"resume":{},"fork":{},"close":{}}}});
+    if two() && !fs::exists("no-session-delete").unwrap_or(false) {
+        reply["agentCapabilities"]["sessionCapabilities"]["delete"] = json!({});
+    }
     if version != "none" {
         reply["agentInfo"] = json!({"name":"OpenCode","version":version});
     }
@@ -124,6 +185,41 @@ pub(crate) fn session_command() {
     }
 }
 
+/// `protocol-child api --standalone session.get --param sessionID=<id>`: what
+/// 2.7.0 answers for a session, with the rules of its own that
+/// `fixture-session-permissions.json` in the working directory holds, or
+/// none. `fixture-session.json` there is printed instead of an answer. Each
+/// run appends the ID to `api-calls`. With `api-fails` it exits 1, and with
+/// `api-hangs` it waits a minute first.
+pub(crate) fn api_command() {
+    let args: Vec<String> = env::args().skip(2).collect();
+    let id = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["--standalone", "session.get", "--param", param] => param.strip_prefix("sessionID="),
+        _ => None,
+    };
+    let Some(id) = id else { process::exit(2) };
+    let mut calls = fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open("api-calls")
+        .unwrap();
+    writeln!(calls, "{id}").unwrap();
+    if fs::exists("api-hangs").unwrap_or(false) {
+        thread::sleep(Duration::from_secs(60));
+    }
+    if fs::exists("api-fails").unwrap_or(false) {
+        process::exit(1);
+    }
+    if let Ok(text) = fs::read_to_string("fixture-session.json") {
+        return print!("{text}");
+    }
+    let mut session = json!({"id":id,"title":"fixture"});
+    if let Ok(text) = fs::read_to_string("fixture-session-permissions.json") {
+        session["permissions"] = serde_json::from_str(&text).unwrap();
+    }
+    print!("{}", json!({"data":session}));
+}
+
 /// `protocol-child debug config|skill`: the stand-in for `opencode debug
 /// config` and `opencode debug skill`, run in the session's working
 /// directory. Each run appends its subcommand to `debug-calls` there, when
@@ -136,9 +232,14 @@ pub(crate) fn session_command() {
 /// exit 1; with `debug-grandchild`, each first starts a `sleep 30` (as a
 /// plugin's process would be) and appends its pid to `debug-grandchildren`;
 /// with `debug-hangs`, both wait a minute first, and with
-/// `debug-delay-ms`, the milliseconds it holds.
+/// `debug-delay-ms`, the milliseconds it holds. As 2.7.0, `config` prints
+/// its sources instead (see [`sources`]), and without `--standalone`, which
+/// would ask the user's background service, exits 2.
 pub(crate) fn debug_command() {
     let what = env::args().nth(2).unwrap_or_default();
+    if two() && env::args().nth(3).as_deref() != Some("--standalone") {
+        process::exit(2);
+    }
     // Appended in one write: runs side by side must not lose each other's.
     if let Ok(mut calls) = fs::OpenOptions::new().append(true).open("debug-calls") {
         calls.write_all(format!("{what}\n").as_bytes()).unwrap();
@@ -175,6 +276,7 @@ pub(crate) fn debug_command() {
             .map(|text| serde_json::from_str::<Value>(&text).unwrap())
     };
     let output = match what.as_str() {
+        "config" if two() => sources(file("fixture-global.json")),
         "config" => {
             let mut commands = json!({
                 scenario::OPENCODE_SKILL: {"description":"An opencode fixture skill","template":"Fixture: $ARGUMENTS"},
@@ -191,6 +293,32 @@ pub(crate) fn debug_command() {
         _ => process::exit(2),
     };
     println!("{output:#}");
+}
+
+/// What 2.7.0's `opencode debug config` prints: its configurations in the
+/// order it loads them, `global` (when there is one) as the user's own file,
+/// then `OPENCODE_CONFIG_CONTENT`, which has no path. The policies of
+/// `experimental` come before the top-level ones, as one list.
+fn sources(global: Option<Value>) -> Value {
+    let document = |path: Option<&str>, config: &Value| {
+        let mut policies = Vec::new();
+        for list in [&config["experimental"]["policies"], &config["policies"]] {
+            policies.extend(list.as_array().into_iter().flatten().cloned());
+        }
+        let mut document = json!({"type":"document","info":{"policies":policies}});
+        if let Some(path) = path {
+            document["path"] = json!(path);
+        }
+        document
+    };
+    let content = env::var("OPENCODE_CONFIG_CONTENT").unwrap_or_else(|_| "{}".to_owned());
+    let mut sources = Vec::new();
+    if let Some(global) = global {
+        sources.push(document(Some("/fixture/opencode.json"), &global));
+    }
+    sources.push(json!({"type":"directory","path":"/fixture"}));
+    sources.push(document(None, &serde_json::from_str(&content).unwrap()));
+    Value::Array(sources)
 }
 
 /// `OPENCODE_GATED`'s gate: says the request for `option` came, then waits
@@ -256,6 +384,16 @@ fn list_commands(sid: &str, late: bool) {
     ));
 }
 
+/// 2.7.0's `available_commands_update` for `sid`: `/compact` is listed.
+fn list_commands_two(sid: &str) {
+    emit(&acp_update(
+        sid,
+        &json!({"sessionUpdate":"available_commands_update","availableCommands":[
+            {"name":"compact","description":"Compact the session"},
+            {"name":scenario::OPENCODE_SKILL,"description":"An opencode fixture skill"}]}),
+    ));
+}
+
 /// Echoes the images of the prompt `id`, so tests can check what was sent,
 /// and ends it; whether it had any.
 fn echo_images(sid: &str, id: &Value, blocks: &[Value]) -> bool {
@@ -296,6 +434,15 @@ fn end_turn(id: &Value) {
     ));
 }
 
+/// The end of a turn that was cancelled, or, on opencode 2.7.0, one in which
+/// an approval was rejected.
+fn end_cancelled(id: &Value) {
+    emit(&acp_result(
+        id,
+        &json!({"stopReason":"cancelled","usage":{"inputTokens":0,"outputTokens":0,"totalTokens":0},"_meta":{}}),
+    ));
+}
+
 impl OpencodeFixture {
     /// The `model`, `mode` and (for a model with levels) `effort`
     /// selectors, with their current values.
@@ -313,7 +460,7 @@ impl OpencodeFixture {
                 mode("octet-full-access", "Allow every tool")]}
         ]);
         if let (Some(current), Some(list)) = (&self.effort, options.as_array_mut()) {
-            let levels: Vec<Value> = FREE_EFFORTS
+            let levels: Vec<Value> = free_efforts()
                 .iter()
                 .map(|level| json!({"value":level,"name":level}))
                 .collect();
@@ -350,7 +497,11 @@ impl OpencodeFixture {
             emit(&acp_text(sid, "REPLAYED"));
             emit(&tool_call(sid, "replayed-call"));
         }
-        list_commands(sid, false);
+        if two() {
+            list_commands_two(sid);
+        } else {
+            list_commands(sid, false);
+        }
         if fs::exists("ticks").unwrap_or(false) {
             // Frames that keep coming whatever Octet does: the same list,
             // every 100 ms for ten seconds.
@@ -406,9 +557,13 @@ impl OpencodeFixture {
             }
             Some("model") => {
                 value.clone_into(&mut self.model);
+                if two() {
+                    // 2.7.0 starts the user's next session with it.
+                    fs::write("next-default-model", value).unwrap();
+                }
                 // A model's effort starts at its default, as in opencode.
-                self.effort = (value == MODEL_FREE || value == scenario::OPENCODE_GATED)
-                    .then(|| FREE_EFFORTS[0].to_owned());
+                self.effort =
+                    (value == MODEL_FREE || value == scenario::OPENCODE_GATED).then(first_effort);
                 if value == scenario::OPENCODE_REJECT_MODE && !self.rejects_modes {
                     self.rejects_modes = true;
                     self.free_mode_switch = true;
@@ -416,7 +571,7 @@ impl OpencodeFixture {
             }
             Some("effort") => {
                 self.efforts.push(value.to_owned());
-                if self.effort.is_none() || !FREE_EFFORTS.contains(&value) {
+                if self.effort.is_none() || !free_efforts().contains(&value) {
                     emit(&acp_error(
                         &v["id"],
                         -32602,
@@ -497,6 +652,36 @@ impl OpencodeFixture {
         );
     }
 
+    /// Runs the script of opencode 2.7.0's that the prompt `id`'s `text`
+    /// names, if it names one.
+    fn two_turn(&mut self, id: &Value, text: &str) -> bool {
+        if let Some(tool) = text.strip_prefix(scenario::OPENCODE_TOOL_ASKS) {
+            self.tool_asks(id, tool);
+        } else if text == scenario::OPENCODE_ENDS_CANCELLED {
+            end_cancelled(id);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// `OPENCODE_TOOL_ASKS`, for the prompt `id`: `tool`'s call and its
+    /// permission request, as opencode 2.7.0 sends them.
+    fn tool_asks(&mut self, id: &Value, tool: &str) {
+        self.completes_rejected = Some("tool-0");
+        self.held = Some(id.clone());
+        self.awaiting = 1;
+        self.approvals_9 = false;
+        let sid = &self.session;
+        emit(&acp_update(
+            sid,
+            &json!({"sessionUpdate":"tool_call","toolCallId":"tool-0","name":tool,"title":tool,"kind":"other","status":"pending","locations":[],"rawInput":{}}),
+        ));
+        emit(
+            &json!({"jsonrpc":"2.0","id":0,"method":"session/request_permission","params":{"sessionId":sid,"toolCall":{"toolCallId":"tool-0","name":tool,"title":tool,"kind":"other","status":"pending","locations":[],"rawInput":{"name":"x"}},"options":[{"optionId":"once","kind":"allow_once","name":"Allow once"},{"optionId":"always","kind":"allow_always","name":"Always allow"},{"optionId":"reject","kind":"reject_once","name":"Reject"}]}}),
+        );
+    }
+
     /// `OPENCODE_EDIT`, for the prompt `id`: asks to edit `fixture.txt`.
     fn edit(&mut self, id: &Value) {
         self.held = Some(id.clone());
@@ -526,10 +711,7 @@ impl OpencodeFixture {
             .find(|block| block["type"] == "text")
             .and_then(|block| block["text"].as_str())
             .unwrap_or("");
-        if self.fleet_turn(&sid, id, text) {
-            return;
-        }
-        if echo_images(&sid, id, blocks) {
+        if self.fleet_turn(&sid, id, text) || echo_images(&sid, id, blocks) {
             return;
         }
         let subtask = format!("/{}", scenario::OPENCODE_SUBTASK);
@@ -537,11 +719,15 @@ impl OpencodeFixture {
             self.start_subtask(id);
             return;
         }
+        if self.two_turn(id, text) {
+            return;
+        }
         if text.starts_with('/') {
             echo_command(&sid, id, blocks);
             return;
         }
-        self.completes_rejected = scenario::is_goal_prompt(text, scenario::GOAL_STALL_REJECTED);
+        self.completes_rejected =
+            scenario::is_goal_prompt(text, scenario::GOAL_STALL_REJECTED).then_some("call-0");
         match text {
             scenario::HOLD => self.held = Some(id.clone()),
             scenario::OPENCODE_OTHER_PERMISSION => {
@@ -569,7 +755,7 @@ impl OpencodeFixture {
                     emit(&tool_call("other-session", "other-call"));
                 }
             }
-            _ if text == scenario::APPROVAL || self.completes_rejected => {
+            _ if text == scenario::APPROVAL || self.completes_rejected.is_some() => {
                 self.held = Some(id.clone());
                 self.awaiting = 1;
                 self.approvals_9 = false;
@@ -658,7 +844,8 @@ impl OpencodeFixture {
         .to_string()
     }
 
-    /// Ends a held prompt, as opencode 1.18.25 does: with `end_turn`; or,
+    /// Ends a held prompt, as opencode 1.18.25 does: with `end_turn` (2.7.0
+    /// says `cancelled`); or,
     /// for `OPENCODE_PERMISSION_ON_CANCEL`, asks for a permission first and
     /// ends it once that is answered.
     fn cancel(&mut self) {
@@ -670,7 +857,11 @@ impl OpencodeFixture {
         }
         self.awaiting = 0;
         if let Some(id) = self.held.take() {
-            end_turn(&id);
+            if two() {
+                end_cancelled(&id);
+            } else {
+                end_turn(&id);
+            }
         }
     }
 
@@ -696,17 +887,25 @@ impl OpencodeFixture {
             .as_str()
             .or_else(|| outcome["outcome"].as_str())
             .unwrap_or("bad response");
+        if let Some(call) = self.completes_rejected.take() {
+            emit(&acp_update(
+                &self.session,
+                &json!({"sessionUpdate":"tool_call_update","toolCallId":call,"status":"completed","content":[{"type":"content","content":{"type":"text","text":"Error: Permission.DeclinedError"}}]}),
+            ));
+        }
+        if two() && choice == "reject" {
+            // The prompt ends at once, with whatever else it asked for.
+            self.awaiting = 0;
+            if let Some(id) = self.held.take() {
+                end_cancelled(&id);
+            }
+            return;
+        }
         let reply = if self.approvals_9 {
             format!("answered {}:{choice}", v["id"])
         } else {
             choice.to_owned()
         };
-        if self.completes_rejected {
-            emit(&acp_update(
-                &self.session,
-                &json!({"sessionUpdate":"tool_call_update","toolCallId":"call-0","status":"completed","content":[{"type":"content","content":{"type":"text","text":"Error: Permission.DeclinedError"}}]}),
-            ));
-        }
         emit(&acp_text(&self.session, &reply));
         self.awaiting -= 1;
         if std::mem::take(&mut self.writes_on_allow) && choice == "once" {

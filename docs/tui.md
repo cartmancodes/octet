@@ -370,6 +370,9 @@ sets the level in force on the thread (`thread/settings/update`) when the
 thread may run at another. If Codex refuses that, the compaction goes on
 anyway and a notice says so ("Codex did not set reasoning effort high for the
 compaction (…); it runs at the thread's level").
+opencode 2.x lists `default` among a model's levels; Octet takes it as the
+model's default, which `/effort default` sends, and never shows or offers it as a
+level.
 opencode sets it in the open session: `--effort` once the session opens,
 after the model and before the first prompt (a level the model does not
 list is dropped with a notice and the session goes on), and `/effort` at
@@ -504,10 +507,62 @@ it also shows the running mode when a change is waiting for the next turn.
 | `full-access` | `bypassPermissions` | danger-full-access · never · user | `octet-full-access` | `default` with `toolPermission` set to `always-proceed` |
 
 `auto` hands approval decisions to the vendor's own reviewer; Octet never
-answers a vendor approval by itself. opencode's `ask` and `accept-edits`
+allows a vendor approval by itself (on opencode 2.x it refuses a few; see below). When you deny an opencode 2.x approval,
+opencode stops the turn there; Octet shows it finished, as on 1.x, not
+interrupted. opencode's `ask` and `accept-edits`
 agents turn subagents (its `task` tool) off: opencode runs a subagent under
 an agent of its own that would not ask, and opencode 1.18.25 never passes a
 subagent's approval requests on to Octet.
+
+On opencode 2.x both agents also turn off every tool whose one approval sets
+more running than you are asked about, or that acts without asking: scripts
+(Code Mode's `execute`; the tools a script would call are then offered one by
+one, each asking under its own name), starting, prompting, moving or stopping
+another session, opencode's own API, copying to or forwarding ports between machines,
+Console watches, and creating, changing, pausing, resuming or deleting an
+automation (listing them too needs no approval and still works). Creating a
+git worktree can run the project's start command, so Octet refuses that
+request itself in both modes, with a notice. In `accept-edits` on 2.x an edit
+outside the workspace asks, and so does removing a worktree. opencode counts
+that as an edit and has no rule for it alone, so Octet lists the worktrees
+inside the workspace (`.worktrees/x`, say) with git as the session starts, and
+has opencode ask for each. One that appears inside the workspace after the
+session started, or that belongs to another repository there, is removed in
+`accept-edits` without asking, the uncommitted work in it included; so are all
+of them when git cannot list them, which Octet then says. In `ask` every
+removal asks. `auto` and `full-access` keep all of these. Without asking, both agents
+may still read files, load a skill, list models, worktrees and automations, and
+have a text classified by a model. They may also list MCP resources without
+asking; reading one asks.
+
+opencode 2.x keeps the approvals you answer "always" in opencode itself, per
+project, and applies them to every agent: `touch *` after one `touch`, any
+file after one edit. A session Octet starts in `ask` or `accept-edits` ignores
+them, for as long as it runs (so also after a switch to `auto`, where opencode
+then asks for whatever your own settings ask for). One started in `auto` keeps
+them.
+
+A setting of yours can undo that: a policy in your own opencode configuration
+that allows `experimental.permission.save` (in `policies`, or in
+`experimental.policies`) wins over Octet's. So before a 2.x session starts in
+`ask` or `accept-edits`, Octet has opencode print the configuration it loads
+(`opencode debug config --standalone`), and does not start it when such a
+policy is there, naming its file, or when opencode gives no answer.
+
+An opencode 2.x session can also carry permissions of its own, given through
+opencode's API or by `opencode session import`, and those win over any agent's.
+So before Octet opens an existing 2.x session in `ask` or `accept-edits`
+(`--resume`, `/resume`, a fork, a reconnect, or from the phone), it has
+opencode print the session (`opencode api --standalone session.get`, about
+half a second, 20 s at most) and does not open one that has any, whatever they
+say, or that opencode does not print. Start a new session instead, or resume
+it with `--mode auto`, where opencode's own rules apply.
+
+Octet looks once, as opencode starts: a policy or a session's permissions
+added while it runs are not seen. In `auto` the model could add either without
+asking, so on 2.x a session that started in `auto`, or that you switched to it,
+does not switch back to `ask` or `accept-edits`: Octet says so and names the
+options that resume it in that mode, with those checks made again.
 
 opencode's slash commands and skills run in ways those agents cannot see,
 so in `ask` and `accept-edits` Octet checks each one before it sends it,
@@ -536,6 +591,22 @@ settings. The one exception is `/compact` while opencode lists no command of
 that name: opencode then runs its own summary, with no expansion and no
 shell, so Octet still sends it. `docs/rust/protocol-gate.md` says how a new
 version is verified.
+
+opencode 1.x and 2.x start and behave differently, so at every connection
+Octet first asks the CLI for its version (`opencode --version`, for at most
+10 s). A version it cannot read counts as 2.x. opencode 2.x serves the folder
+it starts in, the workspace, and takes no `--cwd`.
+
+On opencode 2.x Octet sends no command or skill in any mode, `/compact`
+included (2.x lists it as a command): 2.x answers a command at once and runs its
+turn afterwards, and nothing in the protocol marks where that turn ends, so
+Octet could neither show it, cancel it nor hold the next prompt for it. It says
+so once at connect ("Octet cannot yet follow a command's turn on opencode 2") and
+again, in place of the turn, for each one you send; plain prompts work. A prompt
+that starts with `/` and a word counts as a command. The checks described here
+are 1.x's: Octet does not read a 2.x's commands and skills. The one `opencode
+debug` it runs there is `opencode debug config --standalone`, for the policies,
+before a session starts in `ask` or `accept-edits`.
 
 Under Octet's launch settings opencode takes commands from your own
 configuration (`~/.config/opencode` and `~/.opencode`: `opencode.json`,
@@ -845,6 +916,13 @@ still used, since Codex may take a model it does not list. Models Codex marks
 hidden count as listed but, as in Codex's own picker, stay out of the model
 picker.
 
+On opencode 2.x, a model set in a session becomes the one opencode starts its
+next new session with, in opencode itself too; opencode 1.x kept it to the
+session. Octet sets one only when you chose it (`--model`, `/model`, the
+phone's choice, a fleet step's `model`, or the model you had chosen for a
+session you reopen with `/resume`) and the session is not on it already, never
+to connect or to read the model list.
+
 `/model` alone, or typing `/model ` (with the space), opens the model picker
 above the prompt box: every provider's models, the current provider's first,
 each as `name · provider · display name`, with the model in use marked `●`
@@ -1050,6 +1128,12 @@ bring, and runs them.
   notice at connect names those plugins and says to enable them in your own
   settings file. Only that map is read. A file that cannot be read is skipped
   with a one-line notice at connect.
+- **opencode:** its plugins load by default. On 1.x both switches start it
+  with none (`OPENCODE_PURE=1`). opencode 2.x has no such start (its
+  `"plugins": ["-*"]` setting still runs each plugin's module), so with either
+  switch Octet does not start a 2.x session, nor one whose version it cannot
+  read, and the error names the switch. The model list Octet reads by itself,
+  which sends no prompt, is plugin-free on 1.x and loads your plugins on 2.x.
 - **What stays off on Claude:** the rest of your Claude settings (permission
   rules, settings hooks, default mode) and your MCP servers. Octet still
   answers the approvals a vendor asks for: in `ask` and `accept-edits` its
