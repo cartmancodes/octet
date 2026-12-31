@@ -13,9 +13,11 @@ import type { Mode } from "./protocol";
 import { octetStore, useReplying, useSent } from "./store";
 
 /**
- * ⇧tab and /mode: the session's next mode (`nextMode`), sent with `run`. `current` is the mode
- * the last acked change set, until the session's `mode` moves; while a change is out, or after
- * the Mac refused one, it is `mode`. Nothing goes while `blocked`; `cycle` is true if it sent.
+ * ⇧tab and /mode: the session's next mode (`nextMode`), sent with `run`. The step starts at the
+ * mode the last acked change asked for, until the session's `mode` moves, so that two presses go
+ * two steps. That is no mode to show: the Mac acks a change before the vendor has made it, and a
+ * vendor that then refuses says so only in the transcript, the session's `mode` unmoved. What is
+ * drawn is `mode`. Nothing goes while `blocked`; `cycle` is true if it sent.
  */
 export function useModeCycle({
   session,
@@ -29,23 +31,24 @@ export function useModeCycle({
   modes: readonly Mode[] | null;
   run: Action["run"];
   blocked: boolean;
-}): { current: Mode; canCycle: boolean; cycle: () => boolean } {
-  // The mode ⇧tab last set, until the Mac's catalog says what it is.
+}): { canCycle: boolean; cycle: () => boolean } {
+  // The mode the last acked change asked for, until the session's moves. A change the Mac itself
+  // refused is never one.
   const [assumed, setAssumed] = useState<Mode | null>(null);
   const [seenMode, setSeenMode] = useState(mode);
   if (seenMode !== mode) {
     setSeenMode(mode);
     setAssumed(null);
   }
-  const current = assumed ?? mode;
-  const canCycle = !blocked && nextMode(current, modes) !== null;
+  const from = assumed ?? mode;
+  const canCycle = !blocked && nextMode(from, modes) !== null;
   const cycle = useCallback((): boolean => {
     if (blocked) return false;
-    const next = nextMode(current, modes);
+    const next = nextMode(from, modes);
     if (next === null) return false;
     return run({ type: "set_mode", session, mode: next }, () => setAssumed(next));
-  }, [blocked, current, modes, run, session]);
-  return { current, canCycle, cycle };
+  }, [blocked, from, modes, run, session]);
+  return { canCycle, cycle };
 }
 
 /**

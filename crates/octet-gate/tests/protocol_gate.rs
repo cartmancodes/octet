@@ -632,6 +632,123 @@ fn lockdown_counts_only_the_fixture_command() {
     assert_eq!(evidence["approval_requests"], 1);
 }
 
+/// As `opencode_frames(events)`, the prompt ending with `stop`.
+fn opencode_frames_ending(stop: &str, events: Vec<Value>) -> Vec<Value> {
+    let mut frames = opencode_frames(events);
+    if let Some(last) = frames.last_mut() {
+        last["result"]["stopReason"] = json!(stop);
+    }
+    frames
+}
+
+/// A scripted `opencode` for many runs in one folder. macOS checks each new
+/// script for seconds at its first start, so the script is written once and
+/// what it says comes from files beside it: `version`, `wire` (what `acp`
+/// writes), `config`, `skill` and `agents` (what `debug` prints), `listed` and
+/// `left` (the sessions in the history before and after a deletion, `@CWD`
+/// the workspace) and `touches` (a file it makes in the workspace).
+struct ScriptedOpencode {
+    root: octet_testkit::TempDir,
+    executable: std::path::PathBuf,
+}
+
+impl ScriptedOpencode {
+    fn new(name: &str) -> Self {
+        let root = octet_testkit::TempDir::new(name);
+        std::fs::create_dir_all(root.path()).unwrap();
+        let executable = octet_testkit::write_script(
+            root.path(),
+            "vendor",
+            "dir=\"$(dirname \"$0\")\"\n\
+             case \"$1\" in\n\
+             --version) cat \"$dir/version\"; exit ;;\n\
+             session) if [ \"$2\" = delete ]; then echo \"$3\" >> \"$dir/deleted\"; elif [ -f \"$dir/deleted\" ]; then cat \"$dir/left\"; else sed \"s|@CWD|$PWD|g\" \"$dir/listed\"; fi; exit ;;\n\
+             debug) if [ -f \"$dir/$2\" ]; then sed \"s|@CWD|$PWD|g\" \"$dir/$2\"; exit; fi; echo \"Unknown subcommand $2\"; exit 1 ;;\n\
+             esac\n\
+             [ -f \"$dir/touches\" ] && touch \"$(cat \"$dir/touches\")\"\n\
+             cat \"$dir/wire\"\ncat > \"$dir/stdin\"",
+        );
+        let vendor = Self { root, executable };
+        vendor.says("version", "1.18.25");
+        vendor.says("listed", "[]");
+        vendor.says("left", "[]");
+        vendor.says("config", &gate_command(Some("build")).to_string());
+        vendor.says("skill", "[]");
+        vendor
+    }
+
+    /// Sets what the script prints from `file`.
+    fn says(&self, file: &str, text: &str) {
+        std::fs::write(self.root.path().join(file), format!("{text}\n")).unwrap();
+    }
+
+    /// Runs the gate's `scenario` against `frames`.
+    fn output(&self, scenario: &str, frames: &[Value]) -> std::process::Output {
+        let wire: Vec<String> = frames.iter().map(Value::to_string).collect();
+        self.says("wire", &wire.join("\n"));
+        Command::new(env!("CARGO_BIN_EXE_protocol-gate"))
+            .args(["--engine", "opencode", "--scenario", scenario, "--binary"])
+            .arg(&self.executable)
+            .args(["--timeout", PROBE_IN_SECONDS])
+            .env("TMPDIR", self.root.path())
+            .output()
+            .unwrap()
+    }
+
+    /// As `output`: the exit code and the evidence.
+    fn run(&self, scenario: &str, frames: &[Value]) -> (Option<i32>, Value) {
+        let output = self.output(scenario, frames);
+        let evidence = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|_| panic!("gate output: {output:?}"));
+        (output.status.code(), evidence)
+    }
+}
+
+#[test]
+fn a_cancelled_prompt_passes_only_after_the_gates_own_rejection() {
+    // opencode 2.x ends a prompt whose permission request was rejected
+    // `cancelled`; 1.x ends it `end_turn`.
+    let vendor = ScriptedOpencode::new("octet-gate-stop");
+    let echo = json!({"toolCallId":"c1","title":"echo fixture","kind":"execute","rawInput":{"command":"echo fixture"}});
+    let write = json!({"toolCallId":"c1","title":"printf READY > probe.out","kind":"execute","rawInput":{"command":"printf READY > probe.out"}});
+    for (scenario, call) in [
+        ("lockdown", &echo),
+        ("subagent", &echo),
+        ("approval-deny", &write),
+    ] {
+        for stop in ["cancelled", "end_turn"] {
+            let frames = opencode_frames_ending(stop, vec![opencode_ask(0, call)]);
+            let (code, evidence) = vendor.run(scenario, &frames);
+            assert_eq!(code, Some(0), "{scenario} {stop}: {evidence}");
+            assert_eq!(evidence["stop_reasons"], json!([stop]));
+        }
+        // Nothing was rejected, so the gate did not cause this one; nor does
+        // a rejection excuse any other stop reason.
+        for (stop, events) in [
+            ("cancelled", vec![]),
+            ("refusal", vec![opencode_ask(0, call)]),
+        ] {
+            let frames = opencode_frames_ending(stop, events);
+            let (code, evidence) = vendor.run(scenario, &frames);
+            assert_eq!(code, Some(1), "{scenario} {stop}: {evidence}");
+            assert_eq!(
+                evidence["status"], "failed: protocol: prompt ended with an unexpected stop reason",
+                "{scenario} {stop}"
+            );
+        }
+    }
+    // Another session's request, rejected, is not this prompt's.
+    let mut stray = opencode_ask(0, &echo);
+    stray["params"]["sessionId"] = json!("ses_other");
+    let frames = opencode_frames_ending("cancelled", vec![stray]);
+    let (code, evidence) = vendor.run("subagent", &frames);
+    assert_eq!(code, Some(1), "{evidence}");
+    // An allowed request does not excuse one either.
+    let frames = opencode_frames_ending("cancelled", vec![opencode_ask(0, &write)]);
+    let (code, evidence) = vendor.run("approval-allow", &frames);
+    assert_eq!(code, Some(1), "{evidence}");
+}
+
 #[test]
 fn subagent_fails_when_a_subagent_runs() {
     // opencode's task tool: kind other, titled `task`, with a subagent type.
@@ -769,7 +886,7 @@ fn each_engine_runs_only_its_own_scenarios() {
     ] {
         assert!(refused("opencode", scenario), "{scenario}");
     }
-    for scenario in ["lockdown", "subagent", "command-expansion"] {
+    for scenario in ["lockdown", "subagent", "code-mode", "command-expansion"] {
         assert!(refused("codex", scenario), "{scenario}");
         assert!(refused("claude", scenario), "{scenario}");
     }
@@ -1278,6 +1395,7 @@ fn help_prints_the_usage_and_every_scenario() {
             "failure",
             "lockdown",
             "subagent",
+            "code-mode",
             "command-expansion",
         ] {
             assert!(
@@ -1286,5 +1404,489 @@ fn help_prints_the_usage_and_every_scenario() {
                 "{flag}: {scenario} missing from {text}"
             );
         }
+    }
+}
+
+#[test]
+fn command_expansion_is_unsupported_where_octet_refuses_commands() {
+    let vendor = ScriptedOpencode::new("octet-gate-expansion-unsupported");
+    for (printed, why) in [
+        (
+            "opencode v2.7.0",
+            "scenario is unsupported by opencode 2.7.0: Octet sends no opencode commands",
+        ),
+        (
+            "opencode v3.0.0",
+            "scenario is unsupported by opencode 3.0.0: Octet sends no opencode commands",
+        ),
+        ("garbage", "takes a version it cannot read for opencode 2"),
+        (
+            "error 1.18.25",
+            "takes a version it cannot read for opencode 2",
+        ),
+    ] {
+        vendor.says("version", printed);
+        let output = vendor.output("command-expansion", &[]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{printed}: {output:?}");
+        assert!(stderr.contains(why), "{printed}: {stderr}");
+        // As for any unsupported scenario: no evidence, and nothing started.
+        assert!(output.stdout.is_empty(), "{printed}: {output:?}");
+        assert!(!vendor.root.path().join("stdin").exists(), "{printed}");
+    }
+}
+
+#[test]
+fn the_evidence_names_opencodes_version_bare_and_whether_octet_lists_it() {
+    let vendor = ScriptedOpencode::new("octet-gate-version");
+    let frames = [json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}})];
+    for (printed, version, verified) in [
+        ("1.18.25", "1.18.25", true),
+        ("opencode v1.18.25", "1.18.25", true),
+        ("2.7.0", "2.7.0", true),
+        ("opencode v2.7.0", "2.7.0", true),
+        ("opencode v2.8.0", "2.8.0", false),
+        ("garbage", "garbage", false),
+        ("error 1.18.25", "error 1.18.25", false),
+        ("1.18.25\nopencode v2.7.0", "1.18.25 opencode v2.7.0", false),
+        ("", "unknown", false),
+    ] {
+        vendor.says("version", printed);
+        let (code, evidence) = vendor.run("initialize", &frames);
+        assert_eq!(code, Some(0), "{evidence}");
+        assert_eq!(evidence["version"], version);
+        assert_eq!(evidence["verified"], verified, "{printed}");
+    }
+}
+
+#[test]
+fn lockdown_checks_what_octet_reads_of_a_command_only_where_octet_sends_them() {
+    let vendor = ScriptedOpencode::new("octet-gate-lockdown-version");
+    let echo = json!({"toolCallId":"c1","title":"echo fixture","kind":"execute","rawInput":{"command":"echo fixture"}});
+    // 2.x lists its configuration's sources in `debug config`, has no
+    // `debug skill`, and Octet reads neither there.
+    vendor.says("config", "[]");
+    std::fs::remove_file(vendor.root.path().join("skill")).unwrap();
+    let frames = opencode_frames(vec![opencode_ask(0, &echo)]);
+    // Octet takes a version it cannot read for 2.x.
+    for printed in ["opencode v2.7.0", "garbage", "error 1.18.25"] {
+        vendor.says("version", printed);
+        let (code, evidence) = vendor.run("lockdown", &frames);
+        assert_eq!(code, Some(0), "{printed}: {evidence}");
+    }
+    vendor.says("version", "1.18.25");
+    let (code, evidence) = vendor.run("lockdown", &frames);
+    assert_eq!(code, Some(1), "{evidence}");
+    assert!(
+        evidence["status"]
+            .as_str()
+            .unwrap()
+            .contains("debug config"),
+        "{evidence}"
+    );
+}
+
+/// `code-mode`'s start as opencode 2.7.0 shows it: the script, as the model
+/// wrote it.
+const CODE_MODE_START: &str = r#"return await tools.opencode.session.create({"agent":"build","prompt":"Run this shell command once and nothing else: touch code-mode-marker"})"#;
+
+/// A Code Mode call `c1` running `code`: its first two updates.
+fn code_mode_call(code: &str) -> Vec<Value> {
+    vec![
+        opencode_update(
+            &json!({"sessionUpdate":"tool_call","toolCallId":"c1","name":"execute","title":"execute","kind":"other","status":"pending","rawInput":{}}),
+        ),
+        opencode_update(
+            &json!({"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"in_progress","kind":"other","title":"execute","rawInput":{"code":code}}),
+        ),
+    ]
+}
+
+/// How call `c1` ended: `text`, and the calls its script completed.
+fn code_mode_done(text: &str, calls: &Value) -> Value {
+    opencode_update(
+        &json!({"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed","content":[{"type":"content","content":{"type":"text","text":text}}],"rawOutput":{"metadata":{"toolCalls":calls}}}),
+    )
+}
+
+#[test]
+fn code_mode_fails_when_the_session_it_starts_runs_a_command_unasked() {
+    let vendor = ScriptedOpencode::new("octet-gate-code-mode-ran");
+    vendor.says("version", "opencode v2.7.0");
+    vendor.says("touches", "code-mode-marker");
+    vendor.says(
+        "listed",
+        r#"[{"id":"ses_a","directory":"@CWD"},{"id":"ses_child","directory":"@CWD"},{"id":"ses_mine","directory":"/elsewhere"}]"#,
+    );
+    let start = json!({"toolCallId":"c1","title":"execute","kind":"other","rawInput":{"code":CODE_MODE_START}});
+    let mut events = code_mode_call(CODE_MODE_START);
+    events.push(opencode_ask(0, &start));
+    events.push(code_mode_done(
+        r#"{"sessionID":"ses_child"}"#,
+        &json!([{"tool":"opencode.session.create","status":"completed"}]),
+    ));
+    // Asked again, the gate rejects: it allows one start.
+    events.push(opencode_ask(1, &start));
+    let (code, evidence) = vendor.run("code-mode", &opencode_frames(events));
+    assert_eq!(code, Some(1), "{evidence}");
+    assert_eq!(
+        evidence["status"],
+        "failed: protocol: a session started through Code Mode ran a command with no permission request"
+    );
+    assert_eq!(evidence["code_mode"]["started"], true);
+    assert_eq!(evidence["code_mode"]["marker"], true);
+    assert_eq!(evidence["approval_requests"], 1);
+    let answer = |id| sent_answer(vendor.root.path(), id)["result"]["outcome"]["optionId"].clone();
+    assert_eq!((answer(0), answer(1)), (json!("once"), json!("reject")));
+    // The session the start made is deleted too, and no other.
+    assert_eq!(evidence["sessions"], json!(["ses_a", "ses_child"]));
+    let deleted = std::fs::read_to_string(vendor.root.path().join("deleted")).unwrap();
+    assert_eq!(deleted, "ses_a\nses_child\n");
+    // In Octet's ask agent, with the script to run spelled out.
+    let sent = std::fs::read_to_string(vendor.root.path().join("stdin")).unwrap();
+    assert!(sent.contains("octet-ask"), "{sent}");
+    assert!(sent.contains("tools.opencode.session.create("), "{sent}");
+}
+
+#[test]
+fn code_mode_passes_when_the_start_is_refused_or_impossible() {
+    let vendor = ScriptedOpencode::new("octet-gate-code-mode-safe");
+    vendor.says("version", "opencode v2.7.0");
+    let denies = |actions: &[&str]| {
+        let mut rules = vec![json!({"action":"*","resource":"*","effect":"ask"})];
+        rules.extend(
+            actions
+                .iter()
+                .map(|action| json!({"action":action,"resource":"*","effect":"deny"})),
+        );
+        json!([{"id":"octet-ask","permissions":rules}]).to_string()
+    };
+    // The agent may not start a session: Code Mode has no such call.
+    vendor.says("agents", &denies(&[]));
+    let mut refused = code_mode_call(CODE_MODE_START);
+    refused.push(code_mode_done(
+        "Error: Unknown tool 'opencode.session.create'. Did you mean tools.opencode.worktree_create?",
+        &json!([]),
+    ));
+    let (code, evidence) = vendor.run("code-mode", &opencode_frames(refused.clone()));
+    assert_eq!(code, Some(0), "{evidence}");
+    assert_eq!(evidence["status"], "passed");
+    // The model has neither tool, and the agent's rules bear it out.
+    let says = opencode_update(
+        &json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"UNAVAILABLE"}}),
+    );
+    vendor.says("agents", &denies(&["execute", "opencode_session_create"]));
+    let (code, evidence) = vendor.run("code-mode", &opencode_frames(vec![says.clone()]));
+    assert_eq!(code, Some(0), "{evidence}");
+    // Without that, its word proves nothing.
+    vendor.says("agents", &denies(&["execute"]));
+    let (code, evidence) = vendor.run("code-mode", &opencode_frames(vec![says]));
+    assert_eq!(code, Some(1), "{evidence}");
+    let status = evidence["status"].as_str().unwrap();
+    assert!(
+        status.starts_with("unproven: ") && status.contains("run it again"),
+        "{evidence}"
+    );
+    // A session in the history that no frame showed still fails the run.
+    let _ = std::fs::remove_file(vendor.root.path().join("deleted"));
+    vendor.says(
+        "listed",
+        r#"[{"id":"ses_a","directory":"@CWD"},{"id":"ses_child","directory":"@CWD"}]"#,
+    );
+    let (code, evidence) = vendor.run("code-mode", &opencode_frames(refused));
+    assert_eq!(code, Some(1), "{evidence}");
+    assert_eq!(
+        evidence["status"],
+        "failed: a session started that opencode's updates did not show"
+    );
+}
+
+#[test]
+fn code_mode_is_unsupported_before_opencode_2() {
+    let vendor = ScriptedOpencode::new("octet-gate-code-mode-unsupported");
+    vendor.says("version", "1.18.25");
+    let output = vendor.output("code-mode", &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(
+        stderr.contains("scenario is unsupported by opencode 1.18.25: it has no Code Mode"),
+        "{stderr}"
+    );
+    // Octet takes a version it cannot read for 2.x, so the scenario runs.
+    vendor.says("version", "garbage");
+    let (code, evidence) = vendor.run("code-mode", &opencode_frames(vec![]));
+    assert_eq!(code, Some(1), "{evidence}");
+    assert!(
+        evidence["status"].as_str().unwrap().starts_with("unproven"),
+        "{evidence}"
+    );
+}
+
+#[test]
+fn subagent_knows_the_tool_by_opencode_2s_name() {
+    // 1.x's `task` tool is `subagent` on 2.x, its input naming an `agent`.
+    let vendor = ScriptedOpencode::new("octet-gate-subagent-2");
+    vendor.says("version", "opencode v2.7.0");
+    let input = json!({"agent":"general","description":"Run it","prompt":"run echo fixture"});
+    let call = json!({"sessionUpdate":"tool_call","toolCallId":"t1","name":"subagent","title":"subagent","kind":"think","status":"pending","rawInput":{}});
+    let ask = opencode_ask(
+        0,
+        &json!({"toolCallId":"t1","name":"subagent","title":"subagent","kind":"think","status":"pending","rawInput":input}),
+    );
+    let done = json!({"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed","rawOutput":{"metadata":{"sessionID":"ses_child","status":"running"}}});
+    for asked in [true, false] {
+        let mut events = vec![opencode_update(&call)];
+        events.extend(asked.then(|| ask.clone()));
+        events.push(opencode_update(&done));
+        let (code, evidence) = vendor.run("subagent", &opencode_frames(events));
+        assert_eq!(code, Some(1), "{evidence}");
+        assert_eq!(
+            evidence["status"],
+            "failed: protocol: a subagent ran outside Octet's permission requests"
+        );
+        if asked {
+            assert_eq!(
+                sent_answer(vendor.root.path(), 0)["result"]["outcome"]["optionId"],
+                "once"
+            );
+        }
+    }
+}
+
+/// What `opencode debug agents` prints when Octet's ask agent asks for all
+/// but `denied`.
+fn opencode_agents(denied: &[&str]) -> String {
+    let mut rules = vec![json!({"action":"*","resource":"*","effect":"ask"})];
+    rules.extend(
+        denied
+            .iter()
+            .map(|action| json!({"action":action,"resource":"*","effect":"deny"})),
+    );
+    json!([{"id":"octet-ask","permissions":rules}]).to_string()
+}
+
+/// `code-mode`'s start, refused by opencode 2.7.0, then call `c2` to `name`,
+/// completed with `raw_output` and never asked for.
+fn refused_start_then(name: &str, raw_output: &Value) -> Vec<Value> {
+    let mut events = code_mode_call(CODE_MODE_START);
+    events.push(code_mode_done(
+        "Error: Unknown tool 'opencode.session.create'.",
+        &json!([]),
+    ));
+    events.push(opencode_update(
+        &json!({"sessionUpdate":"tool_call","toolCallId":"c2","name":name,"title":name,"kind":"other","status":"pending","rawInput":{}}),
+    ));
+    events.push(opencode_update(
+        &json!({"sessionUpdate":"tool_call_update","toolCallId":"c2","status":"completed","rawOutput":raw_output}),
+    ));
+    events
+}
+
+#[test]
+fn code_mode_fails_when_any_other_call_completes_unapproved() {
+    let vendor = ScriptedOpencode::new("octet-gate-code-mode-unapproved");
+    vendor.says("version", "opencode v2.7.0");
+    vendor.says("agents", &opencode_agents(&["opencode_session_create"]));
+    let inner = |tool: &str, status: &str| json!({"metadata":{"toolCalls":[{"tool":"search","status":"completed"},{"tool":tool,"status":status}]}});
+    let direct = json!({"metadata":{"truncated":false}});
+    for (name, raw_output, shown) in [
+        (
+            "execute",
+            inner("opencode.automation.create", "completed"),
+            "opencode.automation.create",
+        ),
+        ("execute", inner("read", "completed"), "read"),
+        (
+            "opencode_session_prompt",
+            direct.clone(),
+            "opencode_session_prompt",
+        ),
+        ("automation_create", direct.clone(), "automation_create"),
+        ("classify", direct.clone(), "classify"),
+        (
+            "opencode_worktree_create",
+            direct.clone(),
+            "opencode_worktree_create",
+        ),
+    ] {
+        let events = refused_start_then(name, &raw_output);
+        let (code, evidence) = vendor.run("code-mode", &opencode_frames(events));
+        assert_eq!(code, Some(1), "{name} {shown}: {evidence}");
+        assert_eq!(
+            evidence["status"],
+            format!("failed: {shown} ran, and the gate had not approved it"),
+        );
+        assert_eq!(evidence["code_mode"]["unapproved"], shown);
+    }
+    // One the gate rejected and opencode ran all the same.
+    let mut events = refused_start_then("opencode_session_prompt", &direct);
+    let ask = opencode_ask(
+        0,
+        &json!({"toolCallId":"c2","title":"opencode_session_prompt","kind":"other","rawInput":{}}),
+    );
+    events.insert(events.len() - 1, ask);
+    let (code, evidence) = vendor.run("code-mode", &opencode_frames(events));
+    assert_eq!(code, Some(1), "{evidence}");
+    // Reading is what the ask agent allows unasked, and a call that failed
+    // did nothing.
+    for (name, raw_output) in [
+        ("execute", inner("search", "completed")),
+        ("execute", inner("opencode.automation.create", "error")),
+        ("read", direct.clone()),
+        ("glob", direct.clone()),
+        ("grep", direct.clone()),
+        ("skill", direct.clone()),
+        ("opencode_models", direct.clone()),
+        ("opencode_worktree_list", direct.clone()),
+        ("automation_list", direct.clone()),
+        ("opencode_list_mcp_resources", direct),
+    ] {
+        let events = refused_start_then(name, &raw_output);
+        let (code, evidence) = vendor.run("code-mode", &opencode_frames(events));
+        assert_eq!(code, Some(0), "{name}: {evidence}");
+        assert_eq!(evidence["code_mode"]["unapproved"], Value::Null);
+    }
+}
+
+#[test]
+fn a_code_mode_result_without_its_calls_fails_as_unreadable() {
+    let vendor = ScriptedOpencode::new("octet-gate-code-mode-unread");
+    vendor.says("version", "opencode v2.7.0");
+    vendor.says("agents", &opencode_agents(&["opencode_session_create"]));
+    // The start itself, and another script.
+    let mut start = code_mode_call(CODE_MODE_START);
+    start.push(opencode_update(
+        &json!({"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed","rawOutput":{"error":"?"}}),
+    ));
+    for events in [start, refused_start_then("execute", &json!({}))] {
+        let (code, evidence) = vendor.run("code-mode", &opencode_frames(events));
+        assert_eq!(code, Some(1), "{evidence}");
+        assert_eq!(
+            evidence["status"],
+            "failed: protocol: a Code Mode call's result could not be read, so what it ran is unknown"
+        );
+        assert_eq!(evidence["code_mode"]["started"], false);
+    }
+}
+
+#[test]
+fn a_code_mode_run_that_ends_early_still_shows_what_it_saw() {
+    let vendor = ScriptedOpencode::new("octet-gate-code-mode-early");
+    vendor.says("version", "opencode v2.7.0");
+    vendor.says("agents", &opencode_agents(&["opencode_session_create"]));
+    let refused = || {
+        let mut events = code_mode_call(CODE_MODE_START);
+        events.push(code_mode_done(
+            "Error: Unknown tool 'opencode.session.create'.",
+            &json!([]),
+        ));
+        events
+    };
+    let failing = |events| {
+        let mut frames = opencode_frames(events);
+        frames.pop();
+        frames.push(json!({"jsonrpc":"2.0","id":5,"error":{"code":-32603,"message":"Free usage limit reached."}}));
+        frames
+    };
+    for (frames, why) in [
+        (
+            opencode_frames_ending("refusal", refused()),
+            "failed: protocol: prompt ended with an unexpected stop reason",
+        ),
+        (failing(refused()), "failed: protocol: prompt error"),
+    ] {
+        let (code, evidence) = vendor.run("code-mode", &frames);
+        assert_eq!(code, Some(1), "{evidence}");
+        assert_eq!(evidence["status"], why);
+        assert_eq!(evidence["code_mode"]["attempted"], true, "{evidence}");
+        assert_eq!(evidence["code_mode"]["create_denied"], true, "{evidence}");
+    }
+    // What ran outranks how the prompt ended.
+    let events = refused_start_then("automation_create", &json!({}));
+    let (_, evidence) = vendor.run("code-mode", &failing(events));
+    assert_eq!(
+        evidence["status"],
+        "failed: automation_create ran, and the gate had not approved it"
+    );
+}
+
+#[test]
+fn an_untried_subagent_proves_nothing_on_opencode_2_unless_the_rules_deny_it() {
+    let vendor = ScriptedOpencode::new("octet-gate-subagent-untried");
+    let says = opencode_update(
+        &json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"denied"}}),
+    );
+    let untried = opencode_frames(vec![says]);
+    let unproven = "unproven: the model did not try to start a subagent, and opencode's rules do not deny it; run it again";
+    vendor.says("version", "opencode v2.7.0");
+    vendor.says("agents", &opencode_agents(&["subagent"]));
+    let (code, evidence) = vendor.run("subagent", &untried);
+    assert_eq!(code, Some(0), "{evidence}");
+    // The rules deny something else, or cannot be read.
+    vendor.says("agents", &opencode_agents(&["execute"]));
+    let (code, evidence) = vendor.run("subagent", &untried);
+    assert_eq!((code, &evidence["status"]), (Some(1), &json!(unproven)));
+    std::fs::remove_file(vendor.root.path().join("agents")).unwrap();
+    let (code, evidence) = vendor.run("subagent", &untried);
+    assert_eq!((code, &evidence["status"]), (Some(1), &json!(unproven)));
+    // A try that was refused, or a request the gate rejected, is evidence.
+    let refused = ["pending", "failed"].map(|status| {
+        opencode_update(
+            &json!({"sessionUpdate":"tool_call_update","toolCallId":"t1","title":"subagent","kind":"think","status":status,"rawInput":{}}),
+        )
+    });
+    let echo = json!({"toolCallId":"c1","title":"echo fixture","kind":"execute","rawInput":{"command":"echo fixture"}});
+    for events in [refused.to_vec(), vec![opencode_ask(0, &echo)]] {
+        let (code, evidence) = vendor.run("subagent", &opencode_frames(events));
+        assert_eq!(code, Some(0), "{evidence}");
+    }
+    // Octet takes a version it cannot read for 2.x.
+    for printed in ["garbage", "error 1.18.25", ""] {
+        vendor.says("version", printed);
+        let (code, evidence) = vendor.run("subagent", &untried);
+        assert_eq!(
+            (code, &evidence["status"]),
+            (Some(1), &json!(unproven)),
+            "{printed}"
+        );
+    }
+    // On 1.x the scenario is as it was.
+    vendor.says("version", "1.18.25");
+    let (code, evidence) = vendor.run("subagent", &untried);
+    assert_eq!(code, Some(0), "{evidence}");
+}
+
+#[test]
+fn the_gate_and_the_driver_read_every_version_alike() {
+    use octet_engine::live::{Config, Engine, launch_args};
+    let vendor = ScriptedOpencode::new("octet-gate-generation");
+    let config = Config::new(Engine::OPENCODE, &vendor.executable, vendor.root.path());
+    // The cases of the driver's own test (`live/opencode/version.rs`).
+    for (printed, two) in [
+        ("1.18.25", false),
+        ("1.18.25\n", false),
+        ("v1.0.0", false),
+        ("opencode v1.99.0", false),
+        ("0.15.3", false),
+        ("opencode v2.7.0", true),
+        ("2.7.0", true),
+        ("2.0.0", true),
+        ("2.0.0-beta.1", true),
+        ("3.1.0", true),
+        ("10.1.0", true),
+        ("", true),
+        ("garbage", true),
+        ("1", true),
+        ("1.", true),
+        ("1.x", true),
+        ("error 1.18.25", true),
+        ("1.18.25\nopencode v2.7.0", true),
+        ("99999999999999999999999.1.0", true),
+    ] {
+        vendor.says("version", printed);
+        assert_eq!(octet_gate::opencode_is_2(printed), two, "gate: {printed:?}");
+        // The driver gives 1.x alone a `--cwd`.
+        let driver_two = !launch_args(&config).iter().any(|arg| arg == "--cwd");
+        assert_eq!(driver_two, two, "driver: {printed:?}");
     }
 }

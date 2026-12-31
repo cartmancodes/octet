@@ -48,6 +48,11 @@ struct Held {
     waits: bool,
 }
 
+/// Why `engine`'s CLI did not start.
+pub(super) fn cannot_start(engine: Engine, error: &octet_proc::ProcessError) -> String {
+    format!("{CANNOT_START}{engine}: {error}. Install the CLI and sign in first.")
+}
+
 /// Runs one session with protocol `P` until it stops.
 pub(super) async fn run<P: Protocol>(
     config: Config,
@@ -60,6 +65,8 @@ pub(super) async fn run<P: Protocol>(
         mut stopping,
         events,
         key,
+        tools_ran,
+        asks_anew,
     } = channels;
     let engine = config.engine;
     if config.fork && !engine.provider().forks {
@@ -96,10 +103,9 @@ pub(super) async fn run<P: Protocol>(
     // once the CLI has stopped, and when the spawn fails.
     let _scratch = Scratch(scratch);
     let command = child_process(&config, P::launch_args(&config), env, env_remove);
-    let process = Process::spawn(&command)
-        .map_err(|e| format!("{CANNOT_START}{engine}: {e}. Install the CLI and sign in first."))?;
+    let process = Process::spawn(&command).map_err(|e| cannot_start(engine, &e))?;
     let mut driver = Driver {
-        core: Core::new::<P>(config, limits, process, events),
+        core: Core::new::<P>(config, limits, process, events, (tools_ran, asks_anew)),
         protocol: P::default(),
         gate: TurnGate::default(),
         held: None,
@@ -120,7 +126,7 @@ pub(super) async fn run<P: Protocol>(
         Ok(()) => driver.run(&mut commands, &mut cancel, &mut stopping).await,
         Err(error) => Err(error),
     };
-    driver.protocol.stopping(&driver.core);
+    driver.protocol.stopping(&mut driver.core).await;
     driver
         .core
         .end_key_mode(matches!(result, Err(DriverError::Vendor(_))))
@@ -467,6 +473,7 @@ impl<P: Protocol> Driver<P> {
             let Some(pending) = core.pending.remove(&id) else {
                 continue;
             };
+            core.rejected = true;
             core.send(core.deny(&pending.wire, "No answer in time; denied"))
                 .await?;
             core.emit(Event::ApprovalClosed(id))?;
@@ -602,6 +609,7 @@ impl<P: Protocol> Driver<P> {
         }
         self.core.phase = Phase::InTurn;
         self.core.compacting = false;
+        self.core.rejected = false;
         self.protocol.turn_started();
         self.core.deadline = deadline_after(self.core.limits.turn_idle);
         self.core.emit(Event::User(display))?;
@@ -660,8 +668,11 @@ impl<P: Protocol> Driver<P> {
         let Some(pending) = core.pending.remove(&id) else {
             return core.emit(Event::Notice("That approval is no longer active".into()));
         };
+        let withheld = allow && P::allow_withheld(&pending.wire);
+        core.rejected |= !allow || withheld;
         core.send(core.answer(&pending.wire, allow)).await?;
-        if allow && P::allow_withheld(&pending.wire) {
+        if withheld {
+            core.note_declined(&pending.wire);
             core.emit(Event::Notice(format!(
                 "{} offered no way to allow this request once; Octet refused it instead",
                 core.config.engine.title()

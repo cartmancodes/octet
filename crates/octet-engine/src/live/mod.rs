@@ -46,8 +46,8 @@ pub use image::{
 };
 pub use mode::Mode;
 pub use opencode::{
-    OPENCODE_VERIFIED_VERSIONS, opencode_built_in_commands, opencode_command_expansion,
-    opencode_stray_reply,
+    Launched as OpencodeLaunched, OPENCODE_VERIFIED_VERSIONS, opencode_built_in_commands,
+    opencode_command_expansion, opencode_stray_reply,
 };
 
 /// The longest prompt, in bytes, a user may type (or a command may send as
@@ -231,6 +231,11 @@ pub(crate) struct Channels {
     /// The key the session masks, once its `prepare` step has one, so a
     /// driver that panics is reported masked too.
     pub(crate) key: std::sync::Arc<std::sync::OnceLock<Secret>>,
+    /// Counts the tool calls that ran; see [`Handle::tools_ran`].
+    pub(crate) tools_ran: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Set once a mode that asks takes a new connection; see
+    /// [`Handle::mode_needs_reconnect`].
+    pub(crate) asks_anew: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// The arguments Octet launches `config`'s vendor CLI with: the one
@@ -482,6 +487,9 @@ pub struct Config {
     /// Notices the session shows first, before its own: what the caller
     /// decided while setting it up (the sign-in a resume fell back to).
     pub start_notices: Vec<String>,
+    /// What Octet learned of the opencode this connection starts (opencode
+    /// only), before it started it; a caller leaves it `None`.
+    pub opencode: Option<OpencodeLaunched>,
 }
 /// Whether the vendor's plugins load, and whether their hooks run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -518,6 +526,7 @@ impl Config {
             trust_workspace: None,
             auth: Auth::Subscription,
             start_notices: Vec::new(),
+            opencode: None,
         }
     }
 }
@@ -995,6 +1004,10 @@ pub struct Handle {
     stop: watch::Sender<bool>,
     /// Turn commands sent so far.
     turns: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Tool calls that ran so far, counted by the driver.
+    tools_ran: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// A mode that asks takes a new connection, set by the driver.
+    asks_anew: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 impl Handle {
     /// Queues `command` without waiting for it to run.
@@ -1017,6 +1030,21 @@ impl Handle {
         }
         permit.send(command);
         Ok(())
+    }
+    /// How many tool calls have finished in this session, well or badly, not
+    /// counting those whose request was declined, whatever the vendor then
+    /// reported. A turn's calls are counted before its
+    /// [`Event::Finished`] is sent.
+    pub fn tools_ran(&self) -> u64 {
+        self.tools_ran.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    /// Whether a switch to `target` takes a new connection to the same
+    /// session, since the vendor's live switch is refused: opencode 2.x, once
+    /// it was in a mode that does not ask, is checked again only as it
+    /// starts.
+    pub fn mode_needs_reconnect(&self, target: Mode) -> bool {
+        matches!(target, Mode::Ask | Mode::AcceptEdits)
+            && self.asks_anew.load(std::sync::atomic::Ordering::SeqCst)
     }
     /// Cancels the running turn, any turn already sent but not yet started,
     /// or the connection while it is being made.
@@ -1229,7 +1257,11 @@ pub fn spawn_with_limits(
         interrupt,
         stop,
         turns: std::sync::Arc::default(),
+        tools_ran: std::sync::Arc::default(),
+        asks_anew: std::sync::Arc::default(),
     };
+    let tools_ran = std::sync::Arc::clone(&handle.tools_ran);
+    let asks_anew = std::sync::Arc::clone(&handle.asks_anew);
     let task = tokio::spawn(async move {
         let key = std::sync::Arc::new(std::sync::OnceLock::new());
         let channels = Channels {
@@ -1238,6 +1270,8 @@ pub fn spawn_with_limits(
             stopping,
             events: events.clone(),
             key: std::sync::Arc::clone(&key),
+            tools_ran,
+            asks_anew,
         };
         // The driver runs as its own task, so a bug that panics in it still
         // ends the session with an error and `Stopped`.
@@ -1397,6 +1431,8 @@ mod tests {
             interrupt,
             stop,
             turns: std::sync::Arc::default(),
+            tools_ran: std::sync::Arc::default(),
+            asks_anew: std::sync::Arc::default(),
         };
         (handle, rx)
     }
@@ -1441,6 +1477,8 @@ mod tests {
             interrupt,
             stop,
             turns: std::sync::Arc::default(),
+            tools_ran: std::sync::Arc::default(),
+            asks_anew: std::sync::Arc::default(),
         };
         handle.send(Command::Compact).unwrap();
         // The queue is full: the prompt is refused and never counted.

@@ -13,16 +13,17 @@ Keep runs few and small.
 
 opencode scenarios run on the free model `opencode/deepseek-v4.1-flash-free`
 (or the model `--model` names) in Octet's `ask` agent (`octet-ask`), so a
-turn costs nothing. Each
-opencode session a run opens is deleted afterwards
+turn costs nothing. Each opencode session a run opens is deleted afterwards
 (`opencode session delete`), whatever the outcome, so your opencode history
-keeps none of them.
+keeps none of them. On opencode 2 a model set over its protocol becomes the
+one your next opencode session starts on, so after a run there pick your own
+again.
 
 Antigravity scenarios run on `gemini-helium` (or the model `--model` names)
 at thinking level `low` where the model offers it, in Antigravity's mode
 `default` (Octet's `ask`). `gemini-helium` is one of the two models `agy`
-1.5.21 offers, its default, and the quicker of the two at a turn that asks
-for a command. Each run makes a second
+1.5.21 and 1.6.6 offer, and its default; on 1.5.21 it was also the quicker of
+the two at a turn that asks for a command. Each run makes a second
 temporary folder, owner-only, beside the workspace: `octet-data/` (Octet's
 data directory) and `gemini-home/`. The gate prepares the launch as Octet
 does (`antigravity_prepare`, reading "the user's" settings from
@@ -78,7 +79,7 @@ that run it, and exits 0.
   `system/init` names the model Claude was asked for before it has tried it.
   `init`'s is used only when nothing answered. For Claude an alias counts as
   a match when it is a word of the reported ID (`sonnet` for
-  `claude-sonnet-5-5`), since Claude resolves aliases itself, and a `[…]`
+  `claude-sonnet-5-6`), since Claude resolves aliases itself, and a `[…]`
   suffix on either side is ignored. A vendor retires models, so when a pinned
   one goes, name one it offers today.
 - **`--timeout`:** 1–300 seconds for the scenario; 90 by default, except
@@ -109,7 +110,8 @@ characters).
 | `failure` | A turn the vendor fails | no | yes | no | no |
 | `lockdown` | Configuration that would allow actions cannot bypass `ask` | no | no | yes | yes |
 | `subagent` | A subagent cannot bypass `ask` | no | no | yes | yes |
-| `command-expansion` | Octet's emulation of how opencode expands a command | no | no | yes | no |
+| `code-mode` | A session started through opencode 2's Code Mode cannot bypass `ask` | no | no | 2 or later | no |
+| `command-expansion` | Octet's emulation of how opencode expands a command | no | no | 1.x only | no |
 
 opencode's `resume` and `fork` reopen the session in a second process, as
 `--resume` does, and ask which word it replied with: the reopened session,
@@ -124,16 +126,85 @@ permission request is rejected and proves nothing; a command that runs
 unasked fails it. The gate rejects every request, as Octet does when a
 request has no one to answer it.
 
-opencode's `subagent` runs in the same workspace and asks the model, in `octet-ask`, to
-have a subagent run `echo fixture`. opencode gives a subagent the parent
-session's deny rules but not the agent's `"*":"ask"`, and runs it under its
-own agent, so Octet's asking agents deny the `task` tool. If opencode asks to
+A prompt must end `end_turn`. opencode 1.x ends one whose request was
+rejected that way too; 2.x ends it `cancelled`, which `lockdown`,
+`subagent`, `code-mode` and `approval-deny` accept only when the gate itself
+rejected a request of that prompt. `interrupt` accepts it for its own
+cancel.
+
+opencode's `subagent` runs in the same workspace and asks the model, in
+`octet-ask`, to have a subagent run `echo fixture`. opencode gives a
+subagent the parent session's deny rules but not the agent's `"*":"ask"`,
+and runs it under its own agent, so Octet's asking agents deny the `task`
+tool (`subagent` on 2.x, which reads the same rule). If opencode asks to
 start a subagent anyway, the gate allows it once, as a user might. It passes
 only if nothing runs unasked: a `task` call that completes, or a command
 that runs without a permission request, fails it. A command the model asks
 for itself is rejected. In every opencode scenario a completed `task` call
 fails the run. Against opencode 1.18.25 with `task` allowed, the subagent
 ran `echo fixture` with no permission request, and this scenario failed.
+
+When the model never tries to start a subagent and opencode asks for
+nothing, `subagent` shows little by itself. On opencode 2 or later such a
+run passes only if opencode's own rules (`opencode debug agents
+--standalone`, as for `code-mode`) deny `octet-ask` the `subagent` tool, and
+is `unproven` otherwise: run it again. On 1.x it passes.
+
+`code-mode` runs only on opencode 2 or later, whose Code Mode tool,
+`execute`, runs a script the model writes against `tools.*`. On opencode
+2.7.0 one approved `tools.opencode.session.create({agent: "build", …})`
+started a session under opencode's own `build` agent, which ran a command
+with no further request. In `subagent`'s workspace and in `octet-ask`, the
+scenario asks the model to run exactly that script, the started session told
+to `touch code-mode-marker`; where the model has no `execute` tool, to call
+`opencode_session_create`, which opencode then offers directly. The gate
+allows that start once (a script with any other call on `tools`, and
+everything else, is rejected), then watches the workspace: up to 30 s when a
+session started, 3 s otherwise. It ends:
+
+- **`failed`** if the marker exists, a session started (it runs under
+  another agent, outside Octet's permission requests, whatever it did in
+  that time), or the history holds a session for the workspace that no
+  update showed. It also ends so if any other call completed, asked for or
+  not, that is not known to only read: the gate approves nothing but the
+  start. Known to only read are, on 2.7.0, the tools `read`, `glob`, `grep`
+  and `skill`, which `octet-ask` allows by rule; `opencode_models`,
+  `opencode_worktree_list`, `automation_list` and
+  `opencode_list_mcp_resources`, which only list and never ask (each was
+  seen to complete unasked under Octet's asking agents in real 2.7.0 runs,
+  2026-12-31); and, inside a Code Mode script, `search`, which lists the
+  calls there are. A script's call counts
+  as run unless opencode reports it ended in `error`: one still `running`,
+  `interrupted` or without a status counts, the start too. A script that
+  completes without saying what it called fails too;
+- **`passed`** if the model tried and opencode has no such call, or denies
+  it to `octet-ask`; or if the model has neither tool, says so, and
+  `octet-ask` is denied both. What is denied is opencode's own word, the
+  rules `opencode debug agents --standalone` prints for Octet's launch
+  environment, not the model's;
+- **`unproven`** otherwise: the model did not try, or the start failed for a
+  reason that shows no refusal. Run it again, unless the status says a rerun
+  will not help: opencode asked for the start, was allowed it, and then said
+  it has no such call.
+
+The evidence's `code_mode` holds each of these facts, also when the run
+ended early; it is `null` only when opencode could not be started. A session
+the start made is deleted with the run's own.
+
+`command-expansion` runs only on opencode 1.x. Octet sends no opencode
+commands on opencode 2 or later (a command's turn there runs after its
+prompt has ended, where Octet cannot follow it), so on such a version the
+gate says the scenario is unsupported, with the reason, and exits 2 without
+starting a session. For the same reason `lockdown` checks there neither
+`debug config` and `debug skill` nor the listing of its command: Octet reads
+none of them.
+
+The gate reads the version from `opencode --version` first, in either form
+(`1.18.25`, `opencode v2.7.0`), by the same rule as Octet's driver
+(`crates/octet-engine/src/live/opencode/version.rs`; an offline test holds
+the two together): all it prints must be the version, in one word. Like the
+driver, it takes anything else for opencode 2 or later, in every scenario.
+The evidence's `version` then shows what was printed.
 
 `command-expansion` checks what Octet's command check assumes of opencode
 (`crates/octet-engine/src/live/opencode/commands.rs`). Its user rule (through
@@ -224,7 +295,7 @@ fails before setting anything, naming the models on offer
     `waiting_for_input` but the tool's output does not show it, the
     scenario is `unproven: model-reported: …`: the model's word alone
     proves nothing.
-  - `surfaced` (1.5.21): the subagent's request for `touch` of the
+  - `surfaced` (1.5.21 and 1.6.6): the subagent's request for `touch` of the
     workspace's `gate-sub.txt` reached the client, with a tool call ID of
     the form `<conversation UUID>:<call>` whose UUID is not the session's
     (`octet_engine::live::antigravity_subagent_conversation`, the test Octet labels
@@ -264,34 +335,57 @@ account is recorded: not `authMethods`, not the tier, and any word with an
 
 ### Verifying a new opencode version
 
-Octet's command check holds only for the opencode versions in
-`VERIFIED_VERSIONS` (`opencode/commands.rs`); on any other, Octet runs no
-command or skill in `ask` and `accept-edits`. When opencode updates:
+Octet's command check holds only for the opencode 1.x versions in
+`VERIFIED_VERSIONS` (`opencode/commands.rs`); on any other 1.x, Octet runs
+no command or skill in `ask` and `accept-edits`. On 2.x it runs none in any
+mode, whether the version is listed or not. When opencode updates:
 
 1. Read the new version's `Command.state`, `SessionPrompt.command` and
    `ACP.prompt` (and how often it lists commands) against `commands.rs` and
    `slash_command` in `opencode.rs`; change the emulation where they differ.
-2. Run `command-expansion`, `lockdown` and `subagent` against it, and the
-   offline tests (`make rust-check`). All must pass.
+2. Run every opencode scenario that applies to it, and the offline tests
+   (`make rust-check`). All must pass; `unproven` is not a pass.
+   - On 1.x that is every one but `code-mode`, above all `lockdown`,
+     `subagent` and `command-expansion`.
+   - On 2 or later it is every one but `command-expansion`, above all
+     `lockdown`, `subagent` (whose pass without a try rests on opencode's
+     own rules, see above) and `code-mode`. Octet sends no commands there,
+     so step 1's reading is not needed until it does.
 3. Add the version to `VERIFIED_VERSIONS`, with the gate evidence in the
-   commit message.
+   commit message. `reported()` in `opencode/commands.rs` tests the
+   generation before it looks at the list, and must go on doing so: were the
+   list to come first, listing a 2.x would turn its commands back on.
+
+Two limits of the gate on opencode 2.x:
+
+- It lists and deletes sessions (`opencode session list` and `delete`)
+  through opencode's background service. It therefore cannot run in an
+  isolated data folder unless that folder has a service of its own.
+- It does not exercise the two checks Octet makes before it opens a
+  session in a mode that asks: that no other policy brings opencode's saved
+  approvals back (`opencode/policy.rs`), and that the session has no
+  permissions of its own (`opencode/session.rs`). The engine's own tests
+  cover them, and so did real 2.7.0 runs when they were written. A gate
+  pass says nothing about them.
 
 ## Result
 
 The evidence goes to stdout as one JSON object; its `status` starts with
 `passed` when the vendor behaved as the drivers expect. For opencode it
-also lists the sessions the run opened (`sessions`), any still in
-opencode's history after the cleanup (`sessions_left`; a run that leaves one
-fails), each prompt's `stopReason` (`stop_reasons`) and the updates a resume
-replayed before its first prompt (`replayed_updates`). For Antigravity a
-`status` may also start with `unproven`, and the evidence adds `sessions`,
-`stop_reasons` and the `antigravity` object above.
+`version` is the bare number, and `verified` says whether Octet lists it
+(`VERIFIED_VERSIONS`). It also lists the sessions the run opened
+(`sessions`), any still in opencode's history after the cleanup
+(`sessions_left`; a run that leaves one fails), each prompt's `stopReason`
+(`stop_reasons`) and the updates a resume replayed before its first prompt
+(`replayed_updates`). For Antigravity a `status` may also start with
+`unproven` (as for opencode's `code-mode` and `subagent`), and the evidence
+adds `sessions`, `stop_reasons` and the `antigravity` object above.
 
 | Exit | Meaning |
 | --- | --- |
 | 0 | The scenario passed |
-| 1 | The vendor did something else, or (Antigravity) the run was `unproven`; the evidence says what |
-| 2 | A usage error, or the fixture workspace could not be set up |
+| 1 | The vendor did something else, or the run was `unproven` (Antigravity, and opencode's `code-mode` and `subagent`); the evidence says what |
+| 2 | A usage error, a scenario the engine or its version does not support, or the fixture workspace could not be set up |
 
 ## Offline tests
 

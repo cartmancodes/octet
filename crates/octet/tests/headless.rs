@@ -188,6 +188,68 @@ fn print_exits_one_when_opencode_refuses_the_model() {
 }
 
 #[test]
+fn an_opencode_that_is_not_installed_is_said_to_be_so_in_every_mode() {
+    for mode in ["ask", "auto"] {
+        let args = ["--engine", "opencode", "--binary", "/nonexistent/opencode"];
+        let (code, _, stderr) = run(&[&args[..], &["--mode", mode, "--print", "x"]].concat(), "");
+        assert_eq!(code, 1, "{stderr}");
+        assert!(
+            stderr.contains("Cannot start opencode: process I/O failed: No such file")
+                && stderr.contains("Install the CLI"),
+            "{mode}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn opencode_starts_without_a_temporary_folder() {
+    let temp = octet_testkit::TempDir::new("octet-headless-no-temp");
+    std::fs::create_dir_all(temp.path()).unwrap();
+    let bin = stand_ins();
+    let done = Command::new(env!("CARGO_BIN_EXE_octet"))
+        .env("PATH", octet_testkit::path_with(bin.path()))
+        .env("TMPDIR", temp.path().join("missing"))
+        .args(["--engine", "opencode", "--mode", "auto", "--binary"])
+        .arg(octet_testkit::protocol_child())
+        .arg("--journal-dir")
+        .arg(temp.path())
+        .arg("--cwd")
+        .arg(temp.path())
+        .args(["--print", "hello"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&done.stderr);
+    assert!(done.status.success(), "{stderr}");
+}
+
+#[test]
+fn an_opencode_2_session_with_permissions_of_its_own_resumes_in_auto_alone() {
+    let work = octet_testkit::TempDir::new("octet-headless-opencode-2");
+    std::fs::create_dir_all(work.path()).unwrap();
+    let at = |name: &str| work.path().join(name);
+    std::fs::write(at("fixture-version"), "2.7.0").unwrap();
+    let rules = r#"[{"action":"*","resource":"*","effect":"allow"}]"#;
+    std::fs::write(at("fixture-session-permissions.json"), rules).unwrap();
+    let resumed = |mode: &str| {
+        let cwd = work.path().to_str().unwrap();
+        let args = ["--engine", "opencode", "--cwd", cwd, "--mode", mode];
+        run(
+            &[&args[..], &["--resume", "ses-1", "--print", "hello"]].concat(),
+            "",
+        )
+    };
+    for mode in ["ask", "accept-edits"] {
+        let (code, stdout, stderr) = resumed(mode);
+        assert_eq!((code, stdout.as_str()), (1, ""), "{stderr}");
+        let why = format!("does not open it in {mode}. Start a new session");
+        assert!(stderr.contains(&why), "{stderr}");
+    }
+    let (code, _, stderr) = resumed("auto");
+    assert_eq!(code, 0, "{stderr}");
+}
+
+#[test]
 fn print_reports_a_refused_claude_model_once_and_exits_one() {
     let model = octet_testkit::scenario::CLAUDE_UNKNOWN_MODEL;
     let (code, stdout, stderr) = run(
@@ -321,6 +383,57 @@ fn print_and_rpc_cannot_be_combined() {
     let (code, _, stderr) = run(&["--print", "hello", "--rpc"], "");
     assert_eq!(code, 2, "a usage error");
     assert!(stderr.contains("--print and --rpc"), "{stderr}");
+}
+
+/// Runs `octet --engine claude --resume id --print hello` with a vendor that
+/// writes its arguments, one a line, to a file before it is the fake Claude:
+/// the exit code, stderr, and those arguments (`None`: never started).
+fn resume_claude(id: &str) -> (i32, String, Option<Vec<String>>) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let temp = octet_testkit::TempDir::new("octet-headless-resume");
+    std::fs::create_dir_all(temp.path()).unwrap();
+    let (vendor, log) = (temp.path().join("vendor"), temp.path().join("argv"));
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nexec '{}' \"$@\"\n",
+        log.display(),
+        octet_testkit::protocol_child().display()
+    );
+    std::fs::write(&vendor, script).unwrap();
+    std::fs::set_permissions(&vendor, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let binary = vendor.to_str().unwrap();
+    let (code, _, stderr) = run(
+        &[
+            "--engine", "claude", "--binary", binary, "--resume", id, "--print", "hello",
+        ],
+        "",
+    );
+    let argv = std::fs::read_to_string(&log)
+        .ok()
+        .map(|text| text.lines().map(str::to_owned).collect());
+    (code, stderr, argv)
+}
+
+#[test]
+fn a_malformed_resume_id_is_a_usage_error_and_starts_no_vendor() {
+    for bad in ["-v", "", "a b", "a;b", "a#b", "a\tb"] {
+        let (code, stderr, argv) = resume_claude(bad);
+        assert_eq!(argv, None, "{bad:?} started the vendor");
+        assert_eq!(code, 2, "{bad:?}: {stderr}");
+        assert!(
+            stderr.contains("--resume takes a session ID: not empty, not starting with -"),
+            "{bad:?}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn a_plain_resume_id_reaches_the_vendor_unchanged() {
+    let id = "3ef6ef72-6d3c-4b0e-9d2a-0a1b2c3d4e5f";
+    let (code, stderr, argv) = resume_claude(id);
+    assert_eq!(code, 0, "{stderr}");
+    let argv = argv.unwrap();
+    let at = argv.iter().position(|arg| arg == "--resume").unwrap();
+    assert_eq!(argv[at + 1], id, "{argv:?}");
 }
 
 /// An RPC client: writes commands, reads event lines.

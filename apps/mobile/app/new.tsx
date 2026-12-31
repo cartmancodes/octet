@@ -17,10 +17,10 @@ import { useGoBack } from "../src/hooks/useGoBack";
 import { isSlash, SLASH_NOTE, TOO_LONG, tooLong } from "../src/prompt";
 import type { Engine, Mode } from "../src/protocol";
 import { keyOfModel } from "../src/catalog";
-import { NO_MODELS, startModels } from "../src/recent";
+import { NO_LINK_MODELS, NO_MODELS, startModels } from "../src/recent";
 import { sessionName } from "../src/sessionWords";
 import { NO_WORKSPACE, useOpenStarted, useStartSession, useWorkspaceChoices, type StartBody } from "../src/start";
-import { octetStore, useCatalogs, useLinkState, useReadyMacs, useTried } from "../src/store";
+import { octetStore, useCatalogs, useLinkState, useReadyMacs, useStartModels, useTried } from "../src/store";
 import { layout, spacing, type, useLargeText, useTheme } from "../src/theme";
 import { showToast } from "../src/toast";
 import { StatusLine } from "../src/ui";
@@ -71,6 +71,7 @@ export default function NewSession() {
   const tried = useTried(targetId ?? "");
   const macWord = macs.length > 1 ? macStatus(hub, tried) : null;
   const catalogs = useCatalogs(targetId);
+  const sent = useStartModels(targetId);
   const { choices: workspaces, loaded: foldersLoaded } = useWorkspaceChoices(targetId);
   const [text, setText] = useState("");
   const [engine, setEngine] = useState<Engine>("claude");
@@ -115,8 +116,9 @@ export default function NewSession() {
   // What will be sent: a workspace that has left the list is replaced by the first, and the
   // full-access approval goes with it (it is part of its key).
   const workspace = folder !== null && workspaces.includes(folder) ? folder : (workspaces[0] ?? null);
-  // A chosen model that has left the catalogs is the default again.
-  const models = useMemo(() => startModels(catalogs, engine), [catalogs, engine]);
+  // What the Mac says a new session may use; an older hub does not say, and then it is what the
+  // conversations opened on this phone listed. A chosen model that has left it is the default again.
+  const models = useMemo(() => startModels(sent ? [{ models: sent }] : catalogs, engine), [sent, catalogs, engine]);
   const model = models.find((m) => keyOfModel(m) === modelKey) ?? null;
   const selection = model?.selection ?? null;
 
@@ -210,16 +212,16 @@ export default function NewSession() {
     setModelKey(null);
     setEngine((e) => STARTABLE_ENGINES[(STARTABLE_ENGINES.indexOf(e) + 1) % STARTABLE_ENGINES.length] ?? "claude");
   }, [disarm]);
-  // The engine's default first, then the models its sessions' catalogs offer, in their order.
+  // The engine's default first, then the models the Mac lists for it, in their order.
   const onModel = useCallback(() => {
     if (models.length === 0) {
-      showToast(NO_MODELS);
+      showToast(hub === "ready" ? NO_MODELS : NO_LINK_MODELS);
       return;
     }
     disarm();
     const choices = [null, ...models.map(keyOfModel)];
     setModelKey(choices[(choices.indexOf(model === null ? null : keyOfModel(model)) + 1) % choices.length] ?? null);
-  }, [models, model, disarm]);
+  }, [models, model, disarm, hub]);
   const onMode = useCallback(() => {
     disarm();
     setMode((m) => MODES[(MODES.indexOf(m) + 1) % MODES.length] ?? null);

@@ -274,6 +274,25 @@ Claude Code and Codex CLIs.
   standing key hint.
 - Dual licensing under MIT or Apache-2.0.
 - CI on macOS and Ubuntu (`make rust-check`) plus a `cargo audit` job.
+- opencode 2.x starts and runs under Octet (built against 2.7.0; see
+  "Changed" for what differs from 1.x). Octet asks the CLI for its version
+  before each connection and starts a 2.x without the `--cwd` it no longer
+  takes. 2.7.0 is on the list of checked versions: every protocol gate
+  scenario that applies to 2.x passed on the real 2.7.0 with a real model,
+  which did not try the refused call in `code-mode` and `subagent`; with a
+  scripted model that made both calls, opencode refused them.
+  A prompt that starts with `/` and a word, a path included, counts as a
+  command there and is refused; the refusal says to begin the prompt with
+  another word to send it as text.
+- The phone's New session screen lists the models of every provider the Mac
+  has a list for in its Model chip as soon as the phone is connected, with
+  no conversation opened and after a relaunch. The hub sends the lists in a
+  new `models` message; for a provider with no running session it sends the
+  Mac's last list, and never starts a vendor to get one. Older phones ignore
+  the message.
+- The protocol gate's new opencode scenario, `code-mode`, fails if a session
+  started through opencode 2's Code Mode, or any other call the gate did not
+  approve, can run in `ask`.
 
 ### Changed
 
@@ -446,6 +465,63 @@ Claude Code and Codex CLIs.
   phone app's screens within 50 ms of arriving, instead of up to 100: each
   Mac's connection hands its frames straight to the one 50 ms store commit
   every Mac shares, instead of holding them in a 50 ms batch of its own first.
+- A goal pauses by itself after three goal turns in a row in which no tool
+  ran and the agent did not report completion: "Goal paused: no progress for
+  3 turns in a row …". `/goal resume` tries again and `/goal clear` drops
+  it. A request that was declined or timed out is not a tool that ran,
+  however the vendor ends the call; Codex's web searches, image views,
+  dynamic tool calls and subagent calls are. The prompt that continues a
+  goal no longer mentions a "vendor conversation", which sent some models
+  looking for one.
+- `octet --resume` refuses an ID that is empty, starts with `-`, or holds
+  whitespace, a control character, `;` or `#`: a usage error (exit 2) before
+  any vendor starts. Such an ID used to reach the vendor's CLI, where `-v`
+  was read as an option. `--model` and `/model` refuse a name that starts
+  with `-`, and `octet fleet` refuses a workflow whose profile names a
+  `model` that cannot be a model name.
+- Octet is checked against Antigravity 1.6.6 as well as 1.5.5 and 1.5.21, so
+  1.6.6 no longer shows the "not been checked" notice.
+- The docs' and the fleet example's models are current ones
+  (`claude-opus-5-6`, `claude-sonnet-5-6`, `gpt-6.3-astra`, `gpt-5.6-luna`).
+- On opencode 2.x, `ask` and `accept-edits` are held by more than Octet's two
+  agents, because one approval there can set unasked work going:
+  - Code Mode scripts (`execute`), starting, prompting, moving or stopping
+    other sessions, and automations are off; Octet refuses a worktree's
+    creation; in `accept-edits` removing a worktree that was inside the
+    workspace when the session started asks.
+  - Approvals saved in opencode as "always" are ignored. Octet asks opencode
+    for its resolved configuration before the session starts and does not
+    start in an asking mode where a policy of the user's own would bring
+    them back, naming the file.
+  - A session that carries permissions of its own (given through opencode's
+    API or `opencode session import`) is not opened in an asking mode:
+    Octet has opencode print the session before a resume or a fork.
+  - A session that started in `auto`, or was switched to it, goes back to
+    an asking mode by reconnecting, with those checks made again; `--rpc`
+    refuses the switch and names the options that resume it.
+  - A rejected approval, or one nobody answered in time, ends the turn as a
+    denial, as on 1.x.
+  - A subagent is not available there. When the model tries one and opencode
+    refuses it, the turn goes on; Octet cancels the turn only if the call
+    produces output, completes, or has not been refused 2 seconds after it
+    was made.
+- On opencode 2.x Octet sends no opencode command or skill, `/compact`
+  included, and says so once at connect: 2.x runs a command's turn after it
+  has answered, which Octet cannot yet follow. `--no-plugins` and
+  `--no-plugin-hooks` stop a 2.x session from starting, since 2.x cannot run
+  without its plugins' code. Its `default` effort is shown as the model's
+  default, not as a level. Octet sets a model on 2.x only when you chose
+  one, because 2.x keeps it as its own next default.
+- `/mode` on a stopped session reconnects to it in that mode, for every
+  provider; it used to be an error except for leaving full access. Full
+  access on a stopped session is still refused, and a running turn still
+  refuses the change.
+- The protocol gate on opencode 2: `cancelled` after a rejection the gate
+  sent counts as rejected, `opencode --version` is read as Octet reads it
+  (one it cannot read counts as opencode 2), `command-expansion` is
+  unsupported, `lockdown` checks no command, and `subagent` is `unproven`,
+  not passed, when the model never tried and opencode's rules do not deny
+  the tool.
 
 ### Fixed
 
@@ -670,10 +746,11 @@ Claude Code and Codex CLIs.
   read them again after a turn that could have edited them unasked
   (accept-edits, auto, full access), so a command rewritten on disk cannot
   pass the check while opencode runs the old copy.
-- The command check runs only on verified opencode versions (1.18.25). On
-  any other, Octet says so at connect and sends no command or skill in ask
-  and accept-edits (plain prompts work; `/mode auto` runs them under
-  opencode's settings; `/compact`, opencode's own summary, still goes).
+- The command check runs only on verified opencode 1.x versions (1.18.25). On
+  any other 1.x, Octet says so at connect and sends no command or skill in
+  ask and accept-edits (plain prompts work; `/mode auto` runs them under
+  opencode's settings; `/compact`, opencode's own summary, still goes). On
+  2.x it sends none in any mode (see "Changed").
 - An opencode command or skill waiting for Octet's check froze the session
   (Esc took ~20 s). It now waits ("Checking /name against opencode's
   definitions…") while Esc, quit and opencode's output stay live, and Esc
@@ -787,6 +864,18 @@ Claude Code and Codex CLIs.
   connections cannot run it out of open files, and an earlier journal that
   was deleted or moved is skipped, and counted in the notice, instead of failing
   the export.
+- The hint that explains why a key did not answer an approval ("press A
+  again …") stayed on the status line after its approval had closed. It now
+  leaves with the approval, however that closes.
+- The phone's approval card cut the bottom of a long request's last row by a
+  few points: its height limit left out the gaps between rows.
+- The phone's Model chip was empty after the app was relaunched, with a text
+  that was not true for that state.
+- The phone's `/mode` row showed the mode the phone had asked for, even
+  when the provider then refused the change. It shows the mode the session
+  is in.
+- Esc did nothing while Octet made its checks before starting opencode; it
+  cancels them.
 
 ### Security
 

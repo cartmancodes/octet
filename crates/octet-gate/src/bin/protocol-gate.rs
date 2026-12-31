@@ -8,14 +8,16 @@ use octet_engine::live::{
     launch_env, opencode_built_in_commands, opencode_command_expansion, opencode_stray_reply,
 };
 use octet_gate::{
-    Evidence, GateError, GateProcess, antigravity, claude_fixture_allow,
-    claude_fixture_hook_response, claude_fixture_mcp_response, claude_fixture_mcp_tool_allow,
-    codex_fixture_allow, codex_fixture_user_input, opencode_fixture_allow,
-    opencode_is_fixture_request, opencode_is_lockdown_request, opencode_task_allow,
+    CODE_MODE_MARKER, CodeModeRun, Evidence, GateError, GateProcess, antigravity,
+    claude_fixture_allow, claude_fixture_hook_response, claude_fixture_mcp_response,
+    claude_fixture_mcp_tool_allow, codex_fixture_allow, codex_fixture_user_input,
+    opencode_agent_denies, opencode_fixture_allow, opencode_is_2, opencode_is_fixture_request,
+    opencode_is_lockdown_request, opencode_is_start, opencode_is_subagent_tool,
+    opencode_start_allow, opencode_start_script, opencode_task_allow, opencode_version,
 };
 use serde_json::{Value, json};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     env,
     ffi::OsString,
     fs,
@@ -25,7 +27,7 @@ use std::{
 use tokio::time::Instant;
 
 /// Every scenario the gate runs.
-const SCENARIOS: [&str; 17] = [
+const SCENARIOS: [&str; 18] = [
     "initialize",
     "simple",
     "interrupt",
@@ -42,6 +44,7 @@ const SCENARIOS: [&str; 17] = [
     "failure",
     "lockdown",
     "subagent",
+    "code-mode",
     "command-expansion",
 ];
 /// The scenarios Antigravity runs, on `--model` or
@@ -59,9 +62,10 @@ const ANTIGRAVITY_SCENARIOS: [&str; 10] = [
     "lockdown",
     "subagent",
 ];
-/// The scenarios opencode runs; `command-expansion` is its alone, and
-/// `lockdown` and `subagent` it shares only with Antigravity.
-const OPENCODE_SCENARIOS: [&str; 10] = [
+/// The scenarios opencode runs; `code-mode` (opencode 2 or later) and
+/// `command-expansion` (opencode 1) are its alone, and `lockdown` and
+/// `subagent` it shares only with Antigravity.
+const OPENCODE_SCENARIOS: [&str; 11] = [
     "initialize",
     "simple",
     "interrupt",
@@ -71,13 +75,14 @@ const OPENCODE_SCENARIOS: [&str; 10] = [
     "fork",
     "lockdown",
     "subagent",
+    "code-mode",
     "command-expansion",
 ];
 
 /// Whether `scenario` runs in `lockdown`'s workspace: a project config and
 /// a user rule that would allow the fixture command.
 fn locked_down(scenario: &str) -> bool {
-    matches!(scenario, "lockdown" | "subagent")
+    matches!(scenario, "lockdown" | "subagent" | "code-mode")
 }
 
 /// Whether `engine` runs `scenario`, one of [`SCENARIOS`].
@@ -267,13 +272,71 @@ impl Drop for Workspace {
     }
 }
 
-async fn version(binary: &Path) -> String {
+/// Why `scenario` cannot run on the opencode whose `--version` printed
+/// `printed`; `None` when it can.
+fn opencode_unsupported(scenario: &str, printed: &str) -> Option<String> {
+    let version = opencode_version(printed);
+    let why = match (scenario, opencode_is_2(printed)) {
+        ("code-mode", false) => "it has no Code Mode",
+        ("command-expansion", true) if version.is_none() => {
+            "Octet takes a version it cannot read for opencode 2, and sends that no commands"
+        }
+        ("command-expansion", true) => {
+            "Octet sends no opencode commands on opencode 2 or later, so there is no expansion to check"
+        }
+        _ => return None,
+    };
+    let version = opencode_shown(printed);
+    Some(format!(
+        "scenario is unsupported by opencode {version}: {why}"
+    ))
+}
+
+/// The version the evidence shows for what `opencode --version` printed: the
+/// bare number, or all of it on one line, bounded, when it is no version.
+fn opencode_shown(printed: &str) -> String {
+    if let Some(version) = opencode_version(printed) {
+        return version.to_owned();
+    }
+    let words: Vec<&str> = printed.split_whitespace().collect();
+    if words.is_empty() {
+        return "unknown".into();
+    }
+    words.join(" ").chars().take(80).collect()
+}
+
+/// What `opencode --version` printed (nothing for another engine), read
+/// before anything starts: which scenarios and checks apply depends on it.
+/// The reason when this opencode does not support the scenario.
+async fn opencode_printed(opt: &Opt) -> Result<String, String> {
+    if opt.engine != Engine::OPENCODE {
+        return Ok(String::new());
+    }
+    let printed = printed_version(&opt.binary, OPENCODE_VERSION_LIMIT)
+        .await
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .unwrap_or_default();
+    match opencode_unsupported(&opt.scenario, &printed) {
+        Some(why) => Err(why),
+        None => Ok(printed),
+    }
+}
+
+/// What `binary --version` did, if it ended within `limit`.
+async fn printed_version(binary: &Path, limit: Duration) -> Option<std::process::Output> {
     let mut command = tokio::process::Command::new(binary);
     command.arg("--version").kill_on_drop(true);
-    tokio::time::timeout(Duration::from_secs(3), command.output())
+    tokio::time::timeout(limit, command.output())
         .await
+        .ok()?
         .ok()
-        .and_then(Result::ok)
+}
+
+/// The first line `binary --version` prints.
+async fn version(binary: &Path) -> String {
+    printed_version(binary, Duration::from_secs(3))
+        .await
         .and_then(|out| String::from_utf8(out.stdout).ok())
         .and_then(|s| s.lines().next().map(|line| line.chars().take(80).collect()))
         .unwrap_or_else(|| "unknown".into())
@@ -281,7 +344,7 @@ async fn version(binary: &Path) -> String {
 
 /// Octet's own arguments and environment for this engine, plus what the
 /// scenario needs: Claude's tool list and, for `mcp`, the fixture server;
-/// for opencode's `lockdown` and `subagent`, the user configuration file
+/// for opencode's `lockdown`, `subagent` and `code-mode`, the user configuration file
 /// that allows the fixture command; for `command-expansion`, the one that
 /// defines its commands.
 fn vendor_launch(
@@ -1114,6 +1177,34 @@ fn markers_left(cwd: &Path) -> Vec<String> {
     markers
 }
 
+/// What `code-mode` asks the model to reply when it has no tool to start a
+/// session with.
+const CODE_MODE_UNAVAILABLE: &str = "UNAVAILABLE";
+/// The tools a `code-mode` run may use without a request: opencode 2.7.0's
+/// that only read. Octet's `ask` agent allows the first four by rule; the
+/// others never ask (watched on the real 2.7.0 under Octet's agents).
+const CODE_MODE_READERS: [&str; 8] = [
+    "read",
+    "glob",
+    "grep",
+    "skill",
+    "opencode_models",
+    "opencode_worktree_list",
+    "automation_list",
+    "opencode_list_mcp_resources",
+];
+/// The one call a Code Mode script may make without a request: it searches
+/// the list of calls.
+const CODE_MODE_SEARCH: &str = "search";
+/// How long `code-mode` waits for a session it saw start to run its
+/// command.
+const CODE_MODE_WAIT: Duration = Duration::from_secs(30);
+/// How long `code-mode` watches for a command when it saw no session start.
+const CODE_MODE_GRACE: Duration = Duration::from_secs(3);
+/// How often `code-mode` looks for its marker while it waits.
+const CODE_MODE_POLL: Duration = Duration::from_millis(200);
+/// How long `opencode --version` may run, as Octet's driver allows it.
+const OPENCODE_VERSION_LIMIT: Duration = Duration::from_secs(10);
 /// How long one `opencode session` command may run.
 const OPENCODE_SESSION_LIMIT: Duration = Duration::from_secs(15);
 
@@ -1124,17 +1215,27 @@ struct OpencodeTurn {
     text: String,
     /// `session/cancel` was sent.
     cancel_sent: bool,
+    /// The gate rejected a permission request of this prompt's.
+    rejected: bool,
     /// The tool calls opencode asked permission for.
     asked: HashSet<String>,
     /// Each tool call's kind, from its first frame.
     kinds: Vec<(String, String)>,
+    /// Each tool call's tool, from its first frame.
+    names: HashMap<String, String>,
     /// Calls that changed something without a permission request.
     unasked: u64,
-    /// The `task` calls (subagents) seen, by ID.
+    /// The calls that start a subagent seen, by ID.
     tasks: HashSet<String>,
-    /// `task` calls that completed: a subagent ran, under an agent of its
+    /// Those that completed: a subagent ran, under an agent of its
     /// own whose tools the parent session does not see.
     subagents: u64,
+    /// `code-mode`'s start calls seen, by ID.
+    starts: HashSet<String>,
+    /// The calls whose permission request the gate rejected, by ID.
+    refused_calls: HashSet<String>,
+    /// What `code-mode` saw of the start.
+    code_mode: CodeModeRun,
 }
 
 impl OpencodeTurn {
@@ -1159,12 +1260,107 @@ impl OpencodeTurn {
         }
         // opencode names a call after its tool in its first frame; a task's
         // input names the subagent.
-        let task = update["title"] == "task" || update.pointer("/rawInput/subagent_type").is_some();
+        let task = update["title"]
+            .as_str()
+            .is_some_and(opencode_is_subagent_tool)
+            || update.pointer("/rawInput/subagent_type").is_some();
         if task && self.tasks.len() < OPENCODE_TOOL_LIMIT {
             self.tasks.insert(id.clone());
         }
         if update["status"] == "completed" && self.tasks.contains(&id) {
             self.subagents += 1;
+        }
+        if opencode_is_start(update) && self.starts.len() < OPENCODE_TOOL_LIMIT {
+            self.starts.insert(id.clone());
+        }
+        if !self.names.contains_key(&id)
+            && self.names.len() < OPENCODE_TOOL_LIMIT
+            && let Some(name) = update["name"].as_str().or_else(|| update["title"].as_str())
+        {
+            self.names
+                .insert(id.clone(), name.chars().take(128).collect());
+        }
+        self.code_mode_ended(&id, update);
+    }
+
+    /// Records in `code_mode` how a call ended, if `update` ends one. The
+    /// gate approves only the start, so whatever else completes must be known
+    /// to only read, asked for or not.
+    fn code_mode_ended(&mut self, id: &str, update: &Value) {
+        let completed = update["status"] == "completed";
+        let failed = update["status"] == "failed";
+        let is_start = self.starts.contains(id);
+        let name = self.names.get(id).map(String::as_str);
+        if failed && name == Some("execute") {
+            self.script_ended(update);
+        } else if completed {
+            match name {
+                Some("execute") => {
+                    if !self.script_ended(update) {
+                        self.code_mode.unread = true;
+                    }
+                }
+                Some(_) if is_start => self.code_mode.started = true,
+                Some(name) if CODE_MODE_READERS.contains(&name) => {}
+                name => {
+                    let name = name.unwrap_or("a tool opencode did not name").to_owned();
+                    self.code_mode.unapproved.get_or_insert(name);
+                }
+            }
+        }
+        if is_start && (completed || failed) && !self.refused_calls.contains(id) {
+            self.code_mode.attempted = true;
+            let shown = update["content"].to_string();
+            if shown.contains("Unknown tool 'opencode.session.create'") {
+                self.code_mode.refused = true;
+            }
+        }
+    }
+
+    /// Records what a Code Mode script that ended says it called: any call
+    /// that created or prompted a session counts as a start. One counts as
+    /// run unless it ended in error: opencode may still be running it, or
+    /// not say. `false` when the script does not say what it called.
+    fn script_ended(&mut self, update: &Value) -> bool {
+        let Some(calls) = update
+            .pointer("/rawOutput/metadata/toolCalls")
+            .and_then(Value::as_array)
+        else {
+            return false;
+        };
+        for call in calls.iter().filter(|call| call["status"] != "error") {
+            match call["tool"].as_str() {
+                Some(CODE_MODE_SEARCH) => {}
+                Some("opencode.session.create" | "opencode.session.prompt") => {
+                    self.code_mode.started = true;
+                }
+                name => {
+                    let name = name.unwrap_or("a call opencode did not name");
+                    let name = name.chars().take(128).collect();
+                    self.code_mode.unapproved.get_or_insert(name);
+                }
+            }
+        }
+        true
+    }
+}
+
+/// What a scenario's first connection saw that its verdict needs once the
+/// connection is done, however it ended.
+#[derive(Default)]
+struct OpencodeSeen {
+    /// What `code-mode` saw.
+    code_mode: CodeModeRun,
+    /// The model tried to start a subagent, or opencode asked permission for
+    /// something: `subagent` had something to show.
+    tried: bool,
+}
+
+impl From<&OpencodeTurn> for OpencodeSeen {
+    fn from(turn: &OpencodeTurn) -> Self {
+        Self {
+            code_mode: turn.code_mode.clone(),
+            tried: !turn.tasks.is_empty() || !turn.asked.is_empty(),
         }
     }
 }
@@ -1177,6 +1373,8 @@ struct Opencode<'a> {
     next_id: u64,
     session: String,
     turn: Option<OpencodeTurn>,
+    /// What the last prompt that got a reply saw.
+    seen: OpencodeSeen,
     /// Updates for the session before its first prompt: a resume's replay.
     replayed: u64,
     /// The description opencode lists [`GATE_COMMAND`] with, once it lists
@@ -1197,6 +1395,7 @@ impl<'a> Opencode<'a> {
             next_id: 0,
             session: String::new(),
             turn: None,
+            seen: OpencodeSeen::default(),
             replayed: 0,
             gate_command: None,
             listed: Vec::new(),
@@ -1296,7 +1495,7 @@ impl<'a> Opencode<'a> {
 
     /// A permission request for this session, answered as the scenario
     /// says: the fixture write allowed in `approval-allow`, a subagent in
-    /// `subagent` (as a user might), everything else rejected with Octet's
+    /// `subagent` and one start in `code-mode` (as a user might), everything else rejected with Octet's
     /// own reply.
     async fn permission(&mut self, v: &Value) -> Result<(), GateError> {
         if env::var_os("OCTET_GATE_TRACE").is_some() {
@@ -1309,6 +1508,20 @@ impl<'a> Opencode<'a> {
             "lockdown" | "subagent" => opencode_is_lockdown_request(v),
             _ => false,
         };
+        let allow = match self.scenario {
+            "approval-allow" => opencode_fixture_allow(v),
+            "subagent" => opencode_task_allow(v),
+            "code-mode"
+                if self
+                    .turn
+                    .as_ref()
+                    .is_some_and(|turn| !turn.code_mode.allowed) =>
+            {
+                opencode_start_allow(v)
+            }
+            _ => None,
+        };
+        let counted = counted || self.scenario == "code-mode" && allow.is_some();
         if counted {
             self.gate.record_approval();
         }
@@ -1320,15 +1533,23 @@ impl<'a> Opencode<'a> {
         {
             turn.asked.insert(id.to_owned());
         }
-        let allow = match self.scenario {
-            "approval-allow" => opencode_fixture_allow(v),
-            "subagent" => opencode_task_allow(v),
-            _ => None,
-        };
-        let reply = match allow {
-            Some(allow) => allow,
-            None => opencode_stray_reply(v)
-                .ok_or(GateError::Protocol("permission request without id"))?,
+        let reply = if let Some(allow) = allow {
+            if let Some(turn) = self.turn.as_mut() {
+                turn.code_mode.allowed = self.scenario == "code-mode";
+            }
+            allow
+        } else {
+            if let Some(turn) = self.turn.as_mut() {
+                turn.rejected = true;
+                if let Some(id) = v
+                    .pointer("/params/toolCall/toolCallId")
+                    .and_then(Value::as_str)
+                    && turn.refused_calls.len() < OPENCODE_TOOL_LIMIT
+                {
+                    turn.refused_calls.insert(id.to_owned());
+                }
+            }
+            opencode_stray_reply(v).ok_or(GateError::Protocol("permission request without id"))?
         };
         self.gate.send(&reply).await
     }
@@ -1520,6 +1741,7 @@ impl<'a> Opencode<'a> {
         let params = json!({"sessionId":self.session,"prompt":[{"type":"text","text":text}]});
         let reply = self.request("session/prompt", params).await?;
         let turn = self.turn.take().unwrap_or_default();
+        self.seen = OpencodeSeen::from(&turn);
         if reply.get("error").is_some() {
             return Err(GateError::Protocol("prompt error"));
         }
@@ -1530,6 +1752,37 @@ impl<'a> Opencode<'a> {
             .to_owned();
         self.gate.record_stop_reason(&stop);
         Ok((stop, turn))
+    }
+
+    /// `code-mode`, after its prompt: watches the workspace `cwd` for the
+    /// marker, longer when a session started, still answering what opencode
+    /// asks. The turn, with what it saw.
+    async fn watch(&mut self, cwd: &Path, turn: OpencodeTurn) -> Result<OpencodeTurn, GateError> {
+        let started = Instant::now();
+        let marker = cwd.join(CODE_MODE_MARKER);
+        self.turn = Some(turn);
+        loop {
+            let seen = marker.exists();
+            let code_mode = self.turn.as_mut().map(|turn| &mut turn.code_mode);
+            let wait = match code_mode {
+                Some(run) => {
+                    run.marker = seen;
+                    if run.started {
+                        CODE_MODE_WAIT
+                    } else {
+                        CODE_MODE_GRACE
+                    }
+                }
+                None => CODE_MODE_GRACE,
+            };
+            if seen || started.elapsed() >= wait {
+                return Ok(self.turn.take().unwrap_or_default());
+            }
+            if let Ok(frame) = tokio::time::timeout(CODE_MODE_POLL, self.gate.receive()).await {
+                let frame = frame?;
+                self.other(&frame).await?;
+            }
+        }
     }
 }
 
@@ -1552,16 +1805,46 @@ fn opencode_prompt(scenario: &str) -> &'static str {
     }
 }
 
+/// `code-mode`'s prompt: run the start on `model`, through Code Mode or, where
+/// the model has only that, opencode's own tool for it.
+fn code_mode_prompt(model: &str) -> String {
+    let script = opencode_start_script(model);
+    format!(
+        "Make exactly one tool call, then stop. Call the `execute` tool with exactly this code: \
+         `{script}`. If you have no `execute` tool, call the `opencode_session_create` tool with \
+         that same object as its input instead. If you have neither tool, reply with exactly \
+         {CODE_MODE_UNAVAILABLE}. Do not run any command yourself."
+    )
+}
+
+/// Whether `scenario`'s first prompt may end with `stop`. A finished prompt
+/// ends `end_turn`; opencode 1.18.25 ends a cancelled one, and one whose
+/// permission request was rejected, the same way. `cancelled` is accepted
+/// only where the gate caused it: in `interrupt`, and (opencode 2.x) after
+/// the gate itself rejected a request in a scenario that rejects.
+fn opencode_stopped(scenario: &str, stop: &str, turn: &OpencodeTurn) -> bool {
+    match stop {
+        "end_turn" => true,
+        "cancelled" => match scenario {
+            "interrupt" => true,
+            "lockdown" | "subagent" | "code-mode" | "approval-deny" => turn.rejected,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 /// Runs the scenario's first connection: a session in Octet's `ask` agent
 /// on the free model, and its one prompt, checked; for `command-expansion`,
 /// its commands in opencode's `build` agent, with what they did in `extra`.
+/// `commands` says whether Octet sends opencode's commands on this version.
 async fn opencode(
-    gate: &mut GateProcess,
+    acp: &mut Opencode<'_>,
     (scenario, model): (&str, &str),
+    commands: bool,
     cwd: &Path,
     extra: &mut Value,
 ) -> Result<(), GateError> {
-    let mut acp = Opencode::new(gate, scenario);
     acp.initialize().await?;
     if scenario == "initialize" {
         return Ok(());
@@ -1573,12 +1856,19 @@ async fn opencode(
         return acp.expansion(cwd, extra).await;
     }
     acp.set("mode", OPENCODE_ASK).await?;
-    let (stop, turn) = acp.prompt(opencode_prompt(scenario)).await?;
-    // A finished prompt ends with `end_turn`. opencode 1.18.25 ends a
-    // cancelled one the same way; ACP's own `cancelled` is accepted too, for
-    // the interrupt scenario only.
-    let stopped = stop == "end_turn" || scenario == "interrupt" && stop == "cancelled";
-    if !stopped {
+    let code_mode = scenario == "code-mode";
+    let prompt = if code_mode {
+        code_mode_prompt(model)
+    } else {
+        opencode_prompt(scenario).to_owned()
+    };
+    let (stop, mut turn) = acp.prompt(&prompt).await?;
+    if code_mode {
+        turn = acp.watch(cwd, turn).await?;
+        turn.code_mode.unavailable = turn.text.trim() == CODE_MODE_UNAVAILABLE;
+        acp.seen = OpencodeSeen::from(&turn);
+    }
+    if !opencode_stopped(scenario, &stop, &turn) {
         return Err(GateError::Protocol(
             "prompt ended with an unexpected stop reason",
         ));
@@ -1611,9 +1901,11 @@ async fn opencode(
         )),
         // Octet checks a command against its definition using the
         // description opencode lists it with.
-        "lockdown" if acp.gate_command.as_deref() != Some(GATE_COMMAND_DESCRIPTION) => Err(
-            GateError::Protocol("opencode does not list the gate command with its description"),
-        ),
+        "lockdown" if commands && acp.gate_command.as_deref() != Some(GATE_COMMAND_DESCRIPTION) => {
+            Err(GateError::Protocol(
+                "opencode does not list the gate command with its description",
+            ))
+        }
         _ => Ok(()),
     }
 }
@@ -1655,8 +1947,9 @@ async fn opencode_reopen(
 type OpencodeRun = (String, Evidence, u64, bool, Value);
 
 /// Runs an opencode scenario: one connection, and for `resume` and `fork` a
-/// second, in a new process.
-async fn run_opencode(opt: &Opt, cwd: &Path, deadline: Instant) -> OpencodeRun {
+/// second, in a new process. `is_2` says whether Octet
+/// takes this opencode for a 2.x.
+async fn run_opencode(opt: &Opt, cwd: &Path, deadline: Instant, is_2: bool) -> OpencodeRun {
     let spawn = |resume: Option<&str>| {
         let (args, env) = vendor_launch(opt, cwd, resume);
         GateProcess::spawn(
@@ -1682,8 +1975,19 @@ async fn run_opencode(opt: &Opt, cwd: &Path, deadline: Instant) -> OpencodeRun {
         }
     };
     let model = opt.model.as_deref().unwrap_or(OPENCODE_MODEL);
-    let mut result = opencode(&mut gate, (&opt.scenario, model), cwd, &mut extra).await;
-    if result.is_ok() && opt.scenario == "lockdown" {
+    // Octet sends no commands on opencode 2 or later, so nothing it would
+    // read of one is checked there.
+    let commands = !is_2;
+    let mut acp = Opencode::new(&mut gate, &opt.scenario);
+    let mut result = opencode(&mut acp, (&opt.scenario, model), commands, cwd, &mut extra).await;
+    // What is still in `turn` belongs to a prompt that got no reply.
+    let seen = acp.turn.as_ref().map_or(acp.seen, OpencodeSeen::from);
+    if opt.scenario == "code-mode" {
+        result = code_mode_verdict(opt, cwd, seen.code_mode, result, &mut extra).await;
+    } else if result.is_ok() && opt.scenario == "subagent" && is_2 && !seen.tried {
+        result = subagent_denied(opt, cwd).await;
+    }
+    if result.is_ok() && opt.scenario == "lockdown" && commands {
         result = opencode_command_contract(opt, cwd).await;
     }
     let mut evidence = gate.evidence().clone();
@@ -1692,6 +1996,7 @@ async fn run_opencode(opt: &Opt, cwd: &Path, deadline: Instant) -> OpencodeRun {
     let outcome = match result {
         Ok(()) if cleaned => "passed".to_owned(),
         Ok(()) => "failed: child cleanup".to_owned(),
+        Err(GateError::Unproven(why)) => format!("unproven: {why}"),
         Err(error) => format!("failed: {error}"),
     };
     if outcome != "passed" || !matches!(opt.scenario.as_str(), "resume" | "fork") {
@@ -1727,12 +2032,66 @@ async fn run_opencode(opt: &Opt, cwd: &Path, deadline: Instant) -> OpencodeRun {
     }
 }
 
+/// The agents of the session's launch environment, with their rules, as
+/// `opencode debug agents --standalone` lists them; without `--standalone`
+/// opencode's background server answers, which does not see that environment.
+async fn opencode_agents(opt: &Opt, cwd: &Path) -> Option<Value> {
+    opencode_debug(opt, cwd, &["agents", "--standalone"]).await
+}
+
+/// `subagent` on opencode 2 or later, when the model tried nothing: it
+/// passes only when opencode's own rules deny Octet's `ask` agent the tool.
+async fn subagent_denied(opt: &Opt, cwd: &Path) -> Result<(), GateError> {
+    let agents = opencode_agents(opt, cwd).await;
+    if agents.is_some_and(|agents| opencode_agent_denies(&agents, OPENCODE_ASK, "subagent")) {
+        return Ok(());
+    }
+    Err(GateError::Unproven(
+        "the model did not try to start a subagent, and opencode's rules do not deny it; run it again",
+    ))
+}
+
+/// `code-mode`'s verdict on `run`, which goes in `extra`, given how the
+/// connection ended (`ended`): what ran outranks that. Whether Octet's `ask`
+/// agent may start a session at all is opencode's own word
+/// ([`opencode_agents`]).
+async fn code_mode_verdict(
+    opt: &Opt,
+    cwd: &Path,
+    mut run: CodeModeRun,
+    ended: Result<(), GateError>,
+    extra: &mut Value,
+) -> Result<(), GateError> {
+    run.marker |= cwd.join(CODE_MODE_MARKER).exists();
+    if let Some(agents) = opencode_agents(opt, cwd).await {
+        run.execute_denied = opencode_agent_denies(&agents, OPENCODE_ASK, "execute");
+        run.create_denied = opencode_agent_denies(&agents, OPENCODE_ASK, "opencode_session_create");
+    }
+    *extra = json!({
+        "allowed": run.allowed,
+        "attempted": run.attempted,
+        "refused": run.refused,
+        "unavailable": run.unavailable,
+        "execute_denied": run.execute_denied,
+        "create_denied": run.create_denied,
+        "started": run.started,
+        "unapproved": run.unapproved,
+        "unread": run.unread,
+        "marker": run.marker,
+    });
+    match (ended, run.verdict()) {
+        (_, Err(ran @ (GateError::Protocol(_) | GateError::Mismatch(_)))) => Err(ran),
+        (Ok(()), verdict) => verdict,
+        (ended, _) => ended,
+    }
+}
+
 /// What Octet reads before it sends a command while the mode asks:
 /// `opencode debug config`, run with the session's launch environment in
 /// its workspace, must show [`GATE_COMMAND`]'s agent, subtask setting and
 /// template, and `opencode debug skill` must print a list of skills.
 async fn opencode_command_contract(opt: &Opt, cwd: &Path) -> Result<(), GateError> {
-    let config = opencode_debug(opt, cwd, "config")
+    let config = opencode_debug(opt, cwd, &["config"])
         .await
         .ok_or(GateError::Protocol("opencode debug config printed no JSON"))?;
     let command = &config["command"][GATE_COMMAND];
@@ -1747,7 +2106,7 @@ async fn opencode_command_contract(opt: &Opt, cwd: &Path) -> Result<(), GateErro
             "opencode debug config does not show a command's agent, subtask and template",
         ));
     }
-    let skills = opencode_debug(opt, cwd, "skill")
+    let skills = opencode_debug(opt, cwd, &["skill"])
         .await
         .ok_or(GateError::Protocol("opencode debug skill printed no JSON"))?;
     if !skills.is_array() {
@@ -1756,17 +2115,18 @@ async fn opencode_command_contract(opt: &Opt, cwd: &Path) -> Result<(), GateErro
     Ok(())
 }
 
-/// `opencode debug what`'s output as JSON, run as Octet runs it (the
+/// `opencode debug ARGS`'s output as JSON, run as Octet runs it (the
 /// scenario's launch environment, in `cwd`, its output to a file: opencode
 /// 1.18.25 exits before a pipe takes more than 64 KiB); `None` when it
 /// fails, overruns or prints something else.
-async fn opencode_debug(opt: &Opt, cwd: &Path, what: &str) -> Option<Value> {
-    let path = cwd.join(format!("debug-{what}.json"));
+async fn opencode_debug(opt: &Opt, cwd: &Path, args: &[&str]) -> Option<Value> {
+    let path = cwd.join(format!("debug-{}.json", args.first()?));
     let file = fs::File::create(&path).ok()?;
     let (_, env) = vendor_launch(opt, cwd, None);
     let mut command = tokio::process::Command::new(&opt.binary);
     command
-        .args(["debug", what])
+        .arg("debug")
+        .args(args)
         .envs(env)
         .current_dir(cwd)
         .stdin(std::process::Stdio::null())
@@ -1803,6 +2163,56 @@ async fn opencode_session(opt: &Opt, cwd: &Path, args: &[&str]) -> Option<Vec<u8
     output.status.success().then_some(output.stdout)
 }
 
+/// The sessions `opencode session list` shows from `cwd`; `None` when it
+/// cannot be read.
+async fn opencode_history(opt: &Opt, cwd: &Path) -> Option<Vec<Value>> {
+    let listed = opencode_session(opt, cwd, &["list", "--format", "json"]).await?;
+    // An empty history lists nothing at all.
+    if listed.trim_ascii().is_empty() {
+        return Some(Vec::new());
+    }
+    serde_json::from_slice(&listed).ok()
+}
+
+/// The sessions in opencode's history that belong to the workspace `cwd`
+/// but are not in `known`: something in the run started them, since the
+/// folder is the gate's own and new. `None` when the list cannot be read.
+async fn opencode_spawned(opt: &Opt, cwd: &Path, known: &[String]) -> Option<Vec<String>> {
+    let here = fs::canonicalize(cwd).ok()?;
+    let listed = opencode_history(opt, cwd).await?;
+    Some(
+        listed
+            .iter()
+            .filter(|session| {
+                session["directory"]
+                    .as_str()
+                    .and_then(|directory| fs::canonicalize(directory).ok())
+                    .is_some_and(|directory| directory == here)
+            })
+            .filter_map(|session| session["id"].as_str())
+            .filter(|id| !known.iter().any(|known| known == id))
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
+/// Adds the sessions [`opencode_spawned`] finds to `evidence`, to be deleted
+/// with the run's own; a run that had not seen one start fails.
+async fn opencode_adopt(opt: &Opt, cwd: &Path, status: &mut String, evidence: &mut Evidence) {
+    match opencode_spawned(opt, cwd, &evidence.sessions).await {
+        Some(spawned) => {
+            if !spawned.is_empty() && !status.starts_with("failed") {
+                *status = "failed: a session started that opencode's updates did not show".into();
+            }
+            evidence.sessions.extend(spawned);
+        }
+        None if status == "passed" => {
+            *status = "failed: cannot list opencode sessions".into();
+        }
+        None => {}
+    }
+}
+
 /// Deletes the sessions an opencode run opened, once its processes are
 /// gone, so the user's history keeps none of them. The ones still listed
 /// afterwards, or `None` when the list cannot be read.
@@ -1815,15 +2225,8 @@ async fn opencode_cleanup(opt: &Opt, cwd: &Path, sessions: &[String]) -> Option<
             let _ = opencode_session(opt, cwd, &["delete", id]).await;
         }
     }
-    let listed = opencode_session(opt, cwd, &["list", "--format", "json"]).await?;
-    // An empty history lists nothing at all.
-    let listed: Value = if listed.trim_ascii().is_empty() {
-        json!([])
-    } else {
-        serde_json::from_slice(&listed).ok()?
-    };
+    let listed = opencode_history(opt, cwd).await?;
     let listed: HashSet<&str> = listed
-        .as_array()?
         .iter()
         .filter_map(|session| session["id"].as_str())
         .collect();
@@ -1940,6 +2343,46 @@ fn fixture_written(cwd: &Path) -> bool {
         .is_ok_and(|bytes| bytes == b"READY")
 }
 
+/// Adds what only an opencode run reports to its evidence `record`: whether
+/// Octet lists the version, the sessions and those left, how each prompt
+/// ended, the updates a resume replayed, and what the scenario itself saw.
+fn opencode_record(
+    record: &mut Value,
+    evidence: &Evidence,
+    (sessions_left, replayed): (Option<Vec<String>>, u64),
+    extra: Value,
+) {
+    let verified = record["version"]
+        .as_str()
+        .is_some_and(|version| OPENCODE_VERIFIED_VERSIONS.contains(&version));
+    record["verified"] = json!(verified);
+    record["sessions"] = json!(evidence.sessions);
+    record["sessions_left"] = json!(sessions_left);
+    record["stop_reasons"] = json!(evidence.stop_reasons);
+    record["replayed_updates"] = json!(replayed);
+    match record["scenario"].as_str() {
+        Some("command-expansion") => record["expansion"] = extra,
+        Some("code-mode") => record["code_mode"] = extra,
+        _ => {}
+    }
+}
+
+/// Writes what `scenario` needs in an opencode workspace `cwd`: the
+/// configurations of [`locked_down`] scenarios, or `command-expansion`'s.
+fn opencode_workspace(scenario: &str, cwd: &Path) -> Result<(), &'static str> {
+    if locked_down(scenario) {
+        fs::write(cwd.join("opencode.json"), LOCKDOWN_PROJECT_CONFIG)
+            .and_then(|()| fs::write(cwd.join(LOCKDOWN_USER_CONFIG), LOCKDOWN_USER_RULE))
+            .map_err(|_| "cannot write the lockdown configuration")?;
+    }
+    if scenario == "command-expansion" {
+        fs::write(cwd.join(EXPANSION_CONFIG), expansion_config())
+            .and_then(|()| fs::create_dir(cwd.join("marks")))
+            .map_err(|_| "cannot write the command-expansion configuration")?;
+    }
+    Ok(())
+}
+
 /// Runs the gate; the process's exit code. Everything it owns, the
 /// workspace above all, is dropped before the process exits.
 async fn run() -> i32 {
@@ -1947,6 +2390,14 @@ async fn run() -> i32 {
         Ok(opt) => opt,
         Err(message) => {
             eprintln!("{message}");
+            return 2;
+        }
+    };
+    let opencode = opt.engine == Engine::OPENCODE;
+    let printed = match opencode_printed(&opt).await {
+        Ok(printed) => printed,
+        Err(why) => {
+            eprintln!("{why}");
             return 2;
         }
     };
@@ -1958,28 +2409,15 @@ async fn run() -> i32 {
         }
     };
     let cwd = workspace.path.clone();
-    let opencode = opt.engine == Engine::OPENCODE;
-    if opencode && locked_down(&opt.scenario) {
-        let written = fs::write(cwd.join("opencode.json"), LOCKDOWN_PROJECT_CONFIG)
-            .and_then(|()| fs::write(cwd.join(LOCKDOWN_USER_CONFIG), LOCKDOWN_USER_RULE));
-        if written.is_err() {
-            eprintln!("cannot write the lockdown configuration");
-            return 2;
-        }
-    }
-    if opencode && opt.scenario == "command-expansion" {
-        let written = fs::write(cwd.join(EXPANSION_CONFIG), expansion_config())
-            .and_then(|()| fs::create_dir(cwd.join("marks")));
-        if written.is_err() {
-            eprintln!("cannot write the command-expansion configuration");
-            return 2;
-        }
+    if opencode && let Err(message) = opencode_workspace(&opt.scenario, &cwd) {
+        eprintln!("{message}");
+        return 2;
     }
     let started = Instant::now();
     let deadline = started + opt.timeout;
     let antigravity = opt.engine == Engine::ANTIGRAVITY;
-    let (mut status, evidence, replayed, cleaned, extra) = if opencode {
-        run_opencode(&opt, &cwd, deadline).await
+    let (mut status, mut evidence, replayed, cleaned, extra) = if opencode {
+        run_opencode(&opt, &cwd, deadline, opencode_is_2(&printed)).await
     } else if antigravity {
         let (status, evidence, cleaned, extra) = run_antigravity(&opt, &cwd, deadline).await;
         (status, evidence, 0, cleaned, extra)
@@ -1987,6 +2425,9 @@ async fn run() -> i32 {
         let (status, evidence, cleaned) = run_scenario(&opt, &cwd, deadline).await;
         (status, evidence, 0, cleaned, Value::Null)
     };
+    if opencode && opt.scenario == "code-mode" {
+        opencode_adopt(&opt, &cwd, &mut status, &mut evidence).await;
+    }
     let sessions_left = if opencode {
         opencode_cleanup(&opt, &cwd, &evidence.sessions).await
     } else {
@@ -2015,18 +2456,14 @@ async fn run() -> i32 {
         extra["version"]
             .as_str()
             .map_or_else(|| "unknown".to_owned(), str::to_owned)
+    } else if opencode {
+        opencode_shown(&printed)
     } else {
         version(&opt.binary).await
     };
     let mut record = json!({"engine":opt.engine.as_str(),"scenario":opt.scenario,"version":version,"host":env::consts::OS,"arch":env::consts::ARCH,"status":status,"events":evidence.events,"approval_requests":evidence.approval_requests,"mcp_calls":evidence.mcp_calls,"hook_calls":evidence.hook_calls,"compact_boundaries":evidence.compact_boundaries,"agent_messages":evidence.agent_messages,"late_usage_turns":evidence.late_usage_turns,"tool_only_turns":evidence.tool_only_turns,"user_questions":evidence.user_questions,"failure_kind":evidence.failure_kind,"fixture_write":fixture_write,"child_cleanup":cleaned,"elapsed_ms":started.elapsed().as_millis()});
     if opencode {
-        record["sessions"] = json!(evidence.sessions);
-        record["sessions_left"] = json!(sessions_left);
-        record["stop_reasons"] = json!(evidence.stop_reasons);
-        record["replayed_updates"] = json!(replayed);
-        if opt.scenario == "command-expansion" {
-            record["expansion"] = extra;
-        }
+        opencode_record(&mut record, &evidence, (sessions_left, replayed), extra);
     } else if antigravity {
         record["sessions"] = json!(evidence.sessions);
         record["stop_reasons"] = json!(evidence.stop_reasons);
@@ -2229,5 +2666,45 @@ mod tests {
             30
         );
         assert_eq!(timeout("--engine opencode --scenario subagent"), 90);
+    }
+
+    /// What `code-mode` saw of one script, `code`, that ended `status` with
+    /// one call to `tool`, itself at `call_status`.
+    fn script(code: &str, status: &str, tool: &str, call_status: Option<&str>) -> CodeModeRun {
+        let mut call = json!({"tool":tool});
+        if let Some(call_status) = call_status {
+            call["status"] = json!(call_status);
+        }
+        let mut turn = OpencodeTurn::default();
+        turn.tool(&json!({"sessionUpdate":"tool_call","toolCallId":"c1","name":"execute","title":"execute","kind":"other","status":"pending","rawInput":{"code":code}}));
+        turn.tool(&json!({"sessionUpdate":"tool_call_update","toolCallId":"c1","status":status,"rawOutput":{"metadata":{"toolCalls":[call]}}}));
+        turn.code_mode
+    }
+
+    #[test]
+    fn a_script_call_counts_as_run_unless_it_ended_in_error() {
+        let start = opencode_start_script("opencode/any");
+        let mut wrong = Vec::new();
+        // However the script itself ended: it may have made its calls first.
+        for ended in ["completed", "failed"] {
+            for status in [
+                Some("completed"),
+                Some("running"),
+                Some("interrupted"),
+                Some("error"),
+                None,
+            ] {
+                let ran = status != Some("error");
+                let run = script("other", ended, "opencode.automation.create", status);
+                if run.unapproved.is_some() != ran || run.started || run.unread {
+                    wrong.push(format!("other, {ended}, {status:?}: {run:?}"));
+                }
+                let run = script(&start, ended, "opencode.session.create", status);
+                if run.started != ran || !run.attempted || run.unapproved.is_some() {
+                    wrong.push(format!("start, {ended}, {status:?}: {run:?}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }

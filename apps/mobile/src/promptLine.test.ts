@@ -43,34 +43,31 @@ describe("useModeCycle", () => {
       { initialProps: { session: "s", mode: "ask", modes: ALL, blocked: false, ...props } },
     );
 
-  it("shows the session's mode while the change is out, and the one it sent once the Mac acks", async () => {
-    const r = rig();
-    const { result } = await mount(r);
-    await act(async () => void result.current.cycle());
-    expect(r.sent).toEqual([{ type: "set_mode", session: "s", mode: "accept-edits" }]);
-    expect(result.current.current).toBe("ask");
-    await act(async () => r.waiting[0]?.resolve());
-    expect(result.current.current).toBe("accept-edits");
-  });
-
-  it("keeps showing the session's mode when the Mac refuses the change", async () => {
-    const r = rig();
-    const { result } = await mount(r);
-    await act(async () => void result.current.cycle());
-    await act(async () => r.waiting[0]?.reject(new Refusal("not_allowed", "Modes are the desk's")));
-    expect(result.current.current).toBe("ask");
-    expect(result.current.canCycle).toBe(true);
-  });
-
-  it("shows the one it sent until the session's mode moves, then the session's", async () => {
+  it("steps on from the one it sent once the Mac acks, and from the session's mode once that moves", async () => {
     const r = rig();
     const { result, rerender } = await mount(r);
     await act(async () => void result.current.cycle());
     await act(async () => r.waiting[0]?.resolve());
-    await rerender({ session: "s", mode: "ask", modes: ALL, blocked: false });
-    expect(result.current.current).toBe("accept-edits");
+    await rerender({ session: "s", mode: "ask", modes: ALL, blocked: false }); // acked, not moved yet
+    await act(async () => void result.current.cycle());
+    await act(async () => r.waiting[1]?.resolve());
     await rerender({ session: "s", mode: "full-access", modes: ALL, blocked: false });
-    expect(result.current.current).toBe("full-access");
+    await act(async () => void result.current.cycle());
+    expect(r.sent).toEqual([
+      { type: "set_mode", session: "s", mode: "accept-edits" },
+      { type: "set_mode", session: "s", mode: "auto" },
+      { type: "set_mode", session: "s", mode: "ask" }, // on from full access
+    ]);
+  });
+
+  it("tries the same step again when the Mac refused the change", async () => {
+    const r = rig();
+    const { result } = await mount(r);
+    await act(async () => void result.current.cycle());
+    await act(async () => r.waiting[0]?.reject(new Refusal("not_allowed", "Modes are the desk's")));
+    expect(result.current.canCycle).toBe(true);
+    await act(async () => void result.current.cycle());
+    expect(r.sent.map((b) => b.type === "set_mode" && b.mode)).toEqual(["accept-edits", "accept-edits"]);
   });
 
   it("cycles only when nothing blocks it and the session offers another mode", async () => {
@@ -104,13 +101,12 @@ describe("useModeCycle", () => {
     expect(r.send).toHaveBeenCalledTimes(1);
   });
 
-  it("a session change while the change is out: it went to the session it was pressed for, and its ack still sets the mode shown", async () => {
+  it("a session change while the change is out: it went to the session it was pressed for, and its ack still sets where the next step starts", async () => {
     const r = rig();
     const { result, rerender } = await mount(r);
     await act(async () => void result.current.cycle());
     await rerender({ session: "t", mode: "ask", modes: ALL, blocked: false });
     await act(async () => r.waiting[0]?.resolve());
-    expect(result.current.current).toBe("accept-edits");
     await act(async () => void result.current.cycle());
     expect(r.sent).toEqual([
       { type: "set_mode", session: "s", mode: "accept-edits" },

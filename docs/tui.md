@@ -164,7 +164,7 @@ respected. The minimum usable size is 38 columns by 12 rows.
 | Tab | Complete a path, or a `/command` at the start of the prompt |
 | Ctrl+G | Write the prompt in `$VISUAL` or `$EDITOR` (default `vi`), run by the shell as git runs it: quote a path with spaces |
 | Ctrl+X | Copy the last reply to the clipboard (same as `/copy`) |
-| Shift+Tab | Cycle permission mode: ask → accept-edits → auto |
+| Shift+Tab | Cycle permission mode: ask → accept-edits → auto (on opencode 2.x, from `auto` back to `ask` by a reconnect) |
 | F1 | Help |
 | Ctrl+C twice | Quit, as in Claude Code: on an idle, empty prompt the first press shows "Press Ctrl+C again to quit", and a second within 1.5 seconds stops vendor children, finishes journal writes and exits |
 | Ctrl+Z | Restore terminal and suspend; use the shell's `fg` to return |
@@ -370,6 +370,9 @@ sets the level in force on the thread (`thread/settings/update`) when the
 thread may run at another. If Codex refuses that, the compaction goes on
 anyway and a notice says so ("Codex did not set reasoning effort high for the
 compaction (…); it runs at the thread's level").
+opencode 2.x lists `default` among a model's levels; Octet takes it as the
+model's default, which `/effort default` sends, and never shows or offers it as a
+level.
 opencode sets it in the open session: `--effort` once the session opens,
 after the model and before the first prompt (a level the model does not
 list is dropped with a notice and the session goes on), and `/effort` at
@@ -405,9 +408,10 @@ turn; a reconnect before then (for example `/effort`) forks again, so the
 original is never written to.
 
 **Compaction.** `/compact` asks the vendor to compact its context (Codex
-`thread/compact/start`, Claude's own `/compact`, and opencode's `/compact`,
+`thread/compact/start`, Claude's own `/compact`, and opencode 1.x's `/compact`,
 which summarizes the session although opencode does not list it among its
-commands). Antigravity's `/compact` is sent only when its list of commands
+commands; opencode 2.x lists it, and Octet refuses it there with every other
+command). Antigravity's `/compact` is sent only when its list of commands
 for the session holds `compact`; otherwise the turn fails with
 "Antigravity does not offer compaction in this session" and nothing is sent.
 It runs as a turn: its output streams as usual and Esc cancels it.
@@ -490,8 +494,17 @@ switch to another provider (`/model`, or `/resume` of another provider's
 session) notes the mode it asks the new provider for, which that provider
 confirms once ready (the header then shows the mode it took), and when that is
 not the one you last chose, says so ("Asking opencode for ask, not auto as you
-last chose"). Full
-access carried to another provider is a warning: "Full access carried to
+last chose").
+
+A session that has stopped, with any provider, cannot switch live: there
+`/mode MODE` reconnects to the same session in that mode (a new one if there is
+none to resume yet), with every check of a start made again. It does
+so for `ask`, `accept-edits` and `auto`; `full-access` is refused until the
+session is connected. While a turn is running, a mode change that needs a
+reconnect is refused. Shift+Tab does not reconnect a stopped session, except
+on opencode 2.x to leave `auto` (see below).
+
+Full access carried to another provider is a warning: "Full access carried to
 Claude: no permission checks. /mode ask to turn them on". `/mode` alone shows
 the table for the current provider. The header shows the selected mode; during a Codex or opencode turn
 it also shows the running mode when a change is waiting for the next turn.
@@ -504,10 +517,67 @@ it also shows the running mode when a change is waiting for the next turn.
 | `full-access` | `bypassPermissions` | danger-full-access · never · user | `octet-full-access` | `default` with `toolPermission` set to `always-proceed` |
 
 `auto` hands approval decisions to the vendor's own reviewer; Octet never
-answers a vendor approval by itself. opencode's `ask` and `accept-edits`
+allows a vendor approval by itself (on opencode 2.x it refuses a few; see below). When you deny an opencode 2.x approval,
+opencode stops the turn there; Octet shows it finished, as on 1.x, not
+interrupted. opencode's `ask` and `accept-edits`
 agents turn subagents (its `task` tool) off: opencode runs a subagent under
 an agent of its own that would not ask, and opencode 1.18.25 never passes a
 subagent's approval requests on to Octet.
+
+On opencode 2.x both agents also turn off every tool whose one approval sets
+more running than you are asked about, or that acts without asking: scripts
+(Code Mode's `execute`; the tools a script would call are then offered one by
+one, each asking under its own name), starting, prompting, moving or stopping
+another session, opencode's own API, copying to or forwarding ports between machines,
+Console watches, and creating, changing, pausing, resuming or deleting an
+automation (listing them too needs no approval and still works). Creating a
+git worktree can run the project's start command, so Octet refuses that
+request itself in both modes, with a notice. In `accept-edits` on 2.x an edit
+outside the workspace asks, and so does removing a worktree. opencode counts
+that as an edit and has no rule for it alone, so Octet lists the worktrees
+inside the workspace (`.worktrees/x`, say) with git as the session starts, and
+has opencode ask for each. One that appears inside the workspace after the
+session started, that belongs to another repository there, or that opencode
+names through a symbolic link inside the workspace, is removed in
+`accept-edits` without asking, the uncommitted work in it included; so are all
+of them when git cannot list them, which Octet then says. In `ask` every
+removal asks. `auto` and `full-access` keep all of these. Without asking, both agents
+may still read files, load a skill, list models, worktrees and automations, and
+have a text classified by a model. They may also list MCP resources without
+asking; reading one asks.
+
+opencode 2.x keeps the approvals you answer "always" in opencode itself, per
+project, and applies them to every agent: `touch *` after one `touch`, any
+file after one edit. A session Octet starts in `ask` or `accept-edits` ignores
+them, for as long as it runs (so also after a switch to `auto`, where opencode
+then asks for whatever your own settings ask for). One started in `auto` keeps
+them.
+
+A setting of yours can undo that: a policy in your own opencode configuration
+that allows `experimental.permission.save` (in `policies`, or in
+`experimental.policies`) wins over Octet's. So before a 2.x session starts in
+`ask` or `accept-edits`, Octet has opencode print the configuration it loads
+(`opencode debug config --standalone`), and does not start it when such a
+policy is there, naming its file, or when opencode gives no answer.
+
+An opencode 2.x session can also carry permissions of its own, given through
+opencode's API or by `opencode session import`, and those win over any agent's.
+So before Octet opens an existing 2.x session in `ask` or `accept-edits`
+(`--resume`, `/resume`, a fork, a reconnect, or from the phone), it has
+opencode print the session (`opencode api --standalone session.get`, about
+half a second, 20 s at most) and does not open one that has any, whatever they
+say, or that opencode does not print. Start a new session instead, or resume
+it with `--mode auto`, where opencode's own rules apply.
+
+Octet looks once, as opencode starts: a policy or a session's permissions
+added while it runs are not seen. In `auto` the model could add either without
+asking, so on 2.x a session that started in `auto`, or that you switched to it,
+goes back to `ask` or `accept-edits` only by a new connection, with those checks
+made again. The interface makes it by itself, for `/mode`, Shift+Tab and the
+phone: it reconnects to the same session, as it does to leave full access, once
+no turn is running. A session it then refuses can go back with `/mode auto`.
+`--rpc` cannot reconnect: there Octet refuses the switch and names the options
+that resume the session in that mode.
 
 opencode's slash commands and skills run in ways those agents cannot see,
 so in `ask` and `accept-edits` Octet checks each one before it sends it,
@@ -528,14 +598,33 @@ it ("Checking /name against opencode's definitions…"); the session goes on
 meanwhile, and Esc cancels the command.
 
 The check emulates how opencode 1.18.25 expands and runs a command, so it
-holds only for the opencode versions Octet has verified (1.18.25). opencode
-updates itself; when it reports another version at connect, Octet says so
+holds only for the opencode 1.x versions Octet has verified (1.18.25). opencode
+updates itself; when it reports another 1.x version at connect, Octet says so
 once, and in `ask` and `accept-edits` sends no command or skill at all: plain
 prompts still work, and `/mode auto` runs commands under opencode's own
 settings. The one exception is `/compact` while opencode lists no command of
 that name: opencode then runs its own summary, with no expansion and no
 shell, so Octet still sends it. `docs/rust/protocol-gate.md` says how a new
 version is verified.
+
+opencode 1.x and 2.x start and behave differently, so at every connection
+Octet first asks the CLI for its version (`opencode --version`, for at most
+10 s). A version it cannot read counts as 2.x. opencode 2.x serves the folder
+it starts in, the workspace, and takes no `--cwd`.
+
+On opencode 2.x Octet sends no command or skill in any mode, `/compact` included
+(2.x lists it as a command): 2.x answers a command at once and runs its turn
+afterwards, and nothing in the protocol marks where that turn ends, so Octet
+could neither show it, cancel it nor hold the next prompt for it. It says so
+once at connect, on a verified 2.x (2.7.0) too ("Octet cannot yet follow a
+command's turn on opencode 2"), and again, in place of the turn, for each one
+you send; plain prompts work. A prompt that starts with `/` and a word counts as
+a command, a path such as `/etc/hosts` included, and a space before it changes
+nothing. The refusal says how to send such text: begin the prompt with another
+word. The checks described here are 1.x's: Octet does not read a 2.x's commands
+and skills. The one `opencode debug` it runs there is
+`opencode debug config --standalone`, for the policies, before a session starts
+in `ask` or `accept-edits`.
 
 Under Octet's launch settings opencode takes commands from your own
 configuration (`~/.config/opencode` and `~/.opencode`: `opencode.json`,
@@ -567,8 +656,7 @@ connect still runs leaves it untrusted, so after a later switch to `ask` or
 `accept-edits` every command is refused until `/reconnect`. In both cases
 `/reconnect` starts opencode, and the reading, afresh. The turn then fails
 with the reason, and nothing reaches opencode;
-`/compact` (opencode's own summary) needs only to not be one of your
-commands.
+`/compact` (1.x's own summary) needs only to not be one of your commands.
 
 What this does not catch: a file changed in the seconds between opencode
 loading it and Octet reading it by anything other than an `accept-edits`,
@@ -576,7 +664,13 @@ loading it and Octet reading it by anything other than an `accept-edits`,
 including a plugin's `command.execute.before` hook, which runs outside these
 checks; and an MCP prompt with the same name and description as a command.
 Should a subagent still start, Octet cancels the turn as soon as opencode
-reports it; by then opencode has started it. A plain prompt runs no shell. In `auto`, opencode's
+reports it; by then opencode has started it. opencode 2.x also reports a
+subagent the model tried although it is off, and then refuses it itself: the
+turn goes on after that. Octet cancels the turn when that subagent completes or
+shows output instead, or when no refusal has come within 2 seconds of the call
+being made; until then one that did start has been running. The time the model
+takes to write the call does not count, as nothing runs before the call is
+made. A plain prompt runs no shell. In `auto`, opencode's
 own permission settings decide; a subagent whose own settings ask then waits
 unseen (in `auto` and in `full-access`, where its own agent's settings
 apply), so when a turn goes quiet for 10 s after a subagent starts, a notice
@@ -588,7 +682,8 @@ defaults. Codex has no edits-only mode, so
 `accept-edits` is its closest analogue: in-workspace edits already proceed under
 workspace-write, and the model asks only to escalate.
 
-`ask`, `accept-edits` and `auto` switch live. Claude applies the change
+`ask`, `accept-edits` and `auto` switch live, except from `auto` back to `ask` or
+`accept-edits` on opencode 2.x, which reconnects (see above). Claude applies the change
 immediately, even mid-turn, and so does Antigravity, once it confirms the
 switch; Codex and opencode apply it from the next turn
 (opencode sets the session's agent at once but runs each prompt under the
@@ -611,7 +706,8 @@ reported as unconfirmed, and a late confirmation is still applied. At connect
 the header shows the mode the vendor reports, with a notice if it differs from
 the one requested. `full-access` is never reached by Shift+Tab: type
 `/mode full-access` on an idle session, which reconnects to the same vendor
-session with all checks off. Leaving it reconnects again.
+session with all checks off. Leaving it reconnects again. A session that has
+stopped can leave it, but not enter it.
 
 ### Antigravity
 
@@ -649,8 +745,8 @@ never writes to your Antigravity settings, and a journal directory inside
 own data folder (`~/.gemini/antigravity-cli`), so Octet names it by climbing
 to the root first: 32 `../`, then the folder's absolute path without its
 leading `/`. Antigravity keeps its own `cache` and `log` folders inside the
-settings folder of the mode in use (checked against Antigravity 1.5.5 and
-1.5.21 for `antigravity/review`). The model list is fetched in
+settings folder of the mode in use (checked against Antigravity 1.5.5, 1.5.21
+and 1.6.6 for `antigravity/review`). The model list is fetched in
 a scratch home Octet makes under the journal directory and removes afterwards,
 so listing models adds no session to Antigravity's history.
 
@@ -664,15 +760,16 @@ an MCP server you set up for all workspaces, asks first in `ask` or
 In `ask` and `accept-edits`, a subagent must ask for what the mode makes
 Antigravity ask for. Depending on the Antigravity version, its request either
 comes to Octet as an approval whose action starts "Subagent:" ("Subagent: Run
-a shell command"), as on 1.5.21, or waits unseen and does not run, as on
-1.5.5. Octet says so once per turn when Antigravity starts a subagent. On
-1.5.21 this was checked for a subagent's command in `ask` and `accept-edits`
-and for its edit in `ask`; in `accept-edits` its edit ran without asking, as
-the mode allows, and Antigravity reported no tool call for it, so Octet shows
-none. Octet answers a subagent's request only while the turn runs. One that
-arrives after the turn has ended is rejected, with a notice that Antigravity
-asked for a permission outside the running turn; in every run checked, the
-turn waited for its subagent.
+a shell command"), as on 1.5.21 and 1.6.6, or waits unseen and does not run,
+as on 1.5.5. Octet says so once per turn when Antigravity starts a subagent.
+On 1.5.21 (2026-12-19) and 1.6.6 (2026-12-31) this was checked for a
+subagent's command in `ask` and `accept-edits` and for its edit in `ask`; in
+`accept-edits` its edit ran without asking, as the mode allows, and
+Antigravity reported no tool call for it, so Octet shows none. Octet answers a
+subagent's request only while the turn runs. One that arrives after the turn
+has ended is rejected, with a notice that Antigravity asked for a permission
+outside the running turn; in every run checked, the turn waited for its
+subagent.
 
 Octet checks that Antigravity asks, and the check comes after the fact: once
 a call has run without asking, Octet cancels the turn. This applies to a
@@ -682,10 +779,10 @@ command without asking while Octet shows ask: …"), and sends nothing more in
 that session: later prompts fail unsent and say to start a new session. What
 ran cannot be undone. A call is judged by the loosest mode in force while it
 ran, and a turn with more tool calls than Octet can track (1024) is stopped in
-those modes. The check was made against `agy` 1.5.5 and 1.5.21; for another
-version Octet shows one notice the first time it connects to that version,
-saying so and that it will still cancel the turn if a command or an edit runs
-unasked. A
+those modes. The check was made against `agy` 1.5.5, 1.5.21 and 1.6.6 (1.6.6 on
+2026-12-30 and 2026-12-31); for another version Octet shows one notice the
+first time it connects to that version, saying so and that it will still
+cancel the turn if a command or an edit runs unasked. A
 reconnect, `/new`, `/model`, `/trust` or `/resume` in the same Octet process
 does not repeat it, so only the journal of the session that first connected
 records the notice.
@@ -728,12 +825,12 @@ none at the start is trusted only while it has none. Octet checks the files
 again before every prompt: if they changed since the session started, the
 prompt is not sent, whatever was done before it. Every later connection of
 that run is refused too while the files differ from the start, flag or not:
-`/reconnect`, `/new`, `/model`, a mode change to or from `full-access`, and
-the phone's model change and `new`. A live switch between `ask`,
-`accept-edits` and `auto` does not reconnect, so it is not refused; the next
-prompt still is. `/trust` is the only way to accept a later change (or quit
-and start Octet again with the flag). A
-workspace without these files needs no trust. The phone cannot trust a
+`/reconnect`, `/new`, `/model`, a mode change to or from `full-access`, any
+`/mode` on a session that has stopped, and the phone's model change and `new`.
+On a running Antigravity session a switch between `ask`, `accept-edits` and
+`auto` does not reconnect, so it is not refused; the next prompt still is.
+`/trust` is the only way to accept a later change (or quit and start Octet
+again with the flag). A workspace without these files needs no trust. The phone cannot trust a
 workspace.
 
 Trust covers those configuration files, not the scripts or programs a hook or
@@ -770,7 +867,8 @@ passes the name to that CLI; it does not maintain a hard-coded catalog or guaran
 that every name is available. Vendor errors remain visible in the conversation.
 A text that cannot be a model name is refused before any reconnect, by `/model`
 and by `--model` alike: one that is empty, over 256 bytes, has spaces or control
-characters, or starts with `/` (a mistyped command, as in `/model /bogus-id`).
+characters, or starts with `/` (a mistyped command, as in `/model /bogus-id`)
+or `-` (an option, as in `--model -v`).
 
 Model changes require an idle session. Changing models within one provider
 reconnects with the existing vendor session ID. Switching providers starts a new
@@ -840,8 +938,15 @@ once at connect, naming the model and where it came from (`--model` or
 `/model`, the model Codex resumed a thread on, or Codex's own config default
 when none was given); the model is
 still used, since Codex may take a model it does not list. Models Codex marks
-hidden (such as `gpt-5.6-terra`) count as listed but, as in Codex's own
-picker, stay out of the model picker.
+hidden count as listed but, as in Codex's own picker, stay out of the model
+picker.
+
+On opencode 2.x, a model set in a session becomes the one opencode starts its
+next new session with, in opencode itself too; opencode 1.x kept it to the
+session. Octet sets one only when you chose it (`--model`, `/model`, the
+phone's choice, a fleet step's `model`, or the model you had chosen for a
+session you reopen with `/resume`) and the session is not on it already, never
+to connect or to read the model list.
 
 `/model` alone, or typing `/model ` (with the space), opens the model picker
 above the prompt box: every provider's models, the current provider's first,
@@ -1048,6 +1153,12 @@ bring, and runs them.
   notice at connect names those plugins and says to enable them in your own
   settings file. Only that map is read. A file that cannot be read is skipped
   with a one-line notice at connect.
+- **opencode:** its plugins load by default. On 1.x both switches start it
+  with none (`OPENCODE_PURE=1`). opencode 2.x has no such start (its
+  `"plugins": ["-*"]` setting still runs each plugin's module), so with either
+  switch Octet does not start a 2.x session, nor one whose version it cannot
+  read, and the error names the switch. The model list Octet reads by itself,
+  which sends no prompt, is plugin-free on 1.x and loads your plugins on 2.x.
 - **What stays off on Claude:** the rest of your Claude settings (permission
   rules, settings hooks, default mode) and your MCP servers. Octet still
   answers the approvals a vendor asks for: in `ask` and `accept-edits` its
@@ -1137,7 +1248,10 @@ sent. This is a model-reported audit,
 not independent verification. `/goal` or `/goal status` shows state; `/goal pause`,
 `/goal resume`, `/goal complete` (request an audit turn), and `/goal clear` manage
 it. Esc/Ctrl+C pauses an active goal while interrupting its current turn. Failed
-turns and the 200-turn guard also pause it. State is stored in a private goal
+turns and the 200-turn guard also pause it, and so do three goal turns in a row
+that end without the marker and in which no tool ran (a declined request is not
+a tool that ran): Octet then says the goal made no progress, and `/goal resume`
+gives it three more such turns. State is stored in a private goal
 file per workspace alongside the preview journals. On restart, an active goal
 loads paused and needs `/goal resume`; no inference starts automatically.
 There is no token-budget option yet because the two drivers do not expose a
@@ -1147,6 +1261,8 @@ See [the goal workflow guide](rust/goals.md).
 
 `/session` shows the vendor session ID and journal path. `/reconnect` reopens that
 vendor context; `--resume VENDOR_SESSION_ID` does the same on a later launch.
+An ID that is empty, starts with `-`, or holds whitespace, a control character,
+`;` or `#` is a usage error (exit 2), and no vendor is started.
 `/sessions` lists up to 20 recent vendor sessions in this workspace, newest
 first: provider, session ID, model, age and the session's first prompt (from its
 oldest journal listed), then its latest prompt when that differs. `/resume N` reopens
@@ -1169,8 +1285,9 @@ with a write of its own, so the text before it is not held for its sync), and
 `--rpc` writes the lines of everything ready at once with one write.
 
 Tool activity is journaled as `tool` records, `{id, name, target, phase,
-detail}`, with `phase` one of `running`, `done` or `failed`, so a call's start
-and end share an `id`; a vendor frame that changes nothing a call shows (Antigravity
+detail}`, with `phase` one of `running`, `done` or `failed` (a declined call keeps
+the phase its vendor reported: usually `failed`, but opencode 2.7.0 reports it
+completed, so `done`), so a call's start and end share an `id`; a vendor frame that changes nothing a call shows (Antigravity
 repeats a call's running state up to three times) is neither shown nor journaled
 again. An `approval` record carries `id`, `detail` and a
 `summary`, `{action, command, files, cwd, scope}`, the same facts the dialog

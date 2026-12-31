@@ -10,6 +10,11 @@ pub(crate) trait Vendor {
     fn send(&self, command: Command) -> Result<(), SendError>;
     /// Cancels the running turn, and any turn sent but not yet started.
     fn interrupt(&self);
+    /// The session's count of tool calls that ran (see [`Handle::tools_ran`]).
+    fn tools_ran(&self) -> u64;
+    /// Whether a switch to `target` takes a new connection to the same
+    /// session (see [`Handle::mode_needs_reconnect`]).
+    fn mode_needs_reconnect(&self, target: octet_core::Mode) -> bool;
 }
 
 impl Vendor for Handle {
@@ -18,6 +23,12 @@ impl Vendor for Handle {
     }
     fn interrupt(&self) {
         Handle::interrupt(self);
+    }
+    fn tools_ran(&self) -> u64 {
+        Handle::tools_ran(self)
+    }
+    fn mode_needs_reconnect(&self, target: octet_core::Mode) -> bool {
+        Handle::mode_needs_reconnect(self, target)
     }
 }
 
@@ -186,6 +197,7 @@ impl App {
             ),
             (_, command) => (command, None),
         };
+        let tools_ran = vendor.tools_ran();
         vendor.send(command)?;
         if let Some(name) = held_for {
             if let Some(handoff) = &mut self.pending_handoff {
@@ -207,8 +219,8 @@ impl App {
             ));
         }
         match by {
-            By::User => self.goals.user_prompt_sent(),
-            By::Goal => self.goals.goal_prompt_sent(),
+            By::User => self.goals.user_prompt_sent(tools_ran),
+            By::Goal => self.goals.goal_prompt_sent(tools_ran),
         }
         self.conn.start_turn();
         self.conn.status = status.into();
@@ -224,6 +236,9 @@ pub(crate) struct RecordingVendor {
     pub(crate) interrupts: std::cell::Cell<usize>,
     /// Refuse every send, as a stopped session does.
     pub(crate) refuse: std::cell::Cell<bool>,
+    /// A mode that asks takes a new connection, as on opencode 2.x after
+    /// `auto`.
+    pub(crate) asks_anew: std::cell::Cell<bool>,
 }
 
 #[cfg(test)]
@@ -237,5 +252,15 @@ impl Vendor for RecordingVendor {
     }
     fn interrupt(&self) {
         self.interrupts.set(self.interrupts.get() + 1);
+    }
+    fn tools_ran(&self) -> u64 {
+        0
+    }
+    fn mode_needs_reconnect(&self, target: octet_core::Mode) -> bool {
+        self.asks_anew.get()
+            && matches!(
+                target,
+                octet_core::Mode::Ask | octet_core::Mode::AcceptEdits
+            )
     }
 }

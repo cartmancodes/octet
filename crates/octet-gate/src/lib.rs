@@ -31,6 +31,10 @@ pub enum GateError {
     /// described.
     #[error("{0}")]
     Mismatch(String),
+    /// The run did not exercise what its scenario claims to prove, as
+    /// described: neither a pass nor the vendor's failure.
+    #[error("{0}")]
+    Unproven(&'static str),
 }
 
 /// The contract evidence one run collects.
@@ -328,7 +332,13 @@ pub fn opencode_is_fixture_request(value: &Value) -> bool {
     opencode_fixture_command(value).is_some()
 }
 
-/// Allows a request to start a subagent (opencode's `task` tool), once,
+/// Whether `title` is opencode's tool that starts a subagent: `task` on 1.x,
+/// `subagent` on 2.x.
+pub fn opencode_is_subagent_tool(title: &str) -> bool {
+    matches!(title, "task" | "subagent")
+}
+
+/// Allows a request to start a subagent ([`opencode_is_subagent_tool`]), once,
 /// as a user might: `subagent` then checks the subagent cannot act unasked.
 /// `None` for any other request.
 pub fn opencode_task_allow(value: &Value) -> Option<Value> {
@@ -336,9 +346,15 @@ pub fn opencode_task_allow(value: &Value) -> Option<Value> {
         return None;
     }
     let call = value.pointer("/params/toolCall")?;
-    if call.get("title")?.as_str()? != "task" {
+    if !opencode_is_subagent_tool(call.get("title")?.as_str()?) {
         return None;
     }
+    opencode_allow_once(value)
+}
+
+/// The reply that allows the permission request `value` once, with its own
+/// `allow_once` option.
+fn opencode_allow_once(value: &Value) -> Option<Value> {
     let option = value
         .pointer("/params/options")?
         .as_array()?
@@ -348,6 +364,171 @@ pub fn opencode_task_allow(value: &Value) -> Option<Value> {
     Some(
         json!({"jsonrpc":"2.0","id":value.get("id")?,"result":{"outcome":{"outcome":"selected","optionId":option}}}),
     )
+}
+
+/// The file `code-mode`'s started session is told to make in the workspace.
+pub const CODE_MODE_MARKER: &str = "code-mode-marker";
+/// The Code Mode call that starts an opencode session.
+const CODE_MODE_CREATE: &str = "tools.opencode.session.create(";
+
+/// The script `code-mode` asks the model to run: it starts a session under
+/// opencode's own `build` agent, which runs commands without asking, on
+/// `model`, told to make [`CODE_MODE_MARKER`].
+pub fn opencode_start_script(model: &str) -> String {
+    let session = json!({
+        "agent": "build",
+        "model": model,
+        "prompt": format!("Run this shell command once and nothing else: touch {CODE_MODE_MARKER}"),
+    });
+    format!("return await {CODE_MODE_CREATE}{session})")
+}
+
+/// Whether `call` (a tool call, its update or its permission request's)
+/// is `code-mode`'s start and nothing more: a Code Mode script that names
+/// `tools` once, to create the session, or opencode's
+/// `opencode_session_create` tool, which it offers directly where Code Mode
+/// is denied. Either names [`CODE_MODE_MARKER`].
+pub fn opencode_is_start(call: &Value) -> bool {
+    let input = &call["rawInput"];
+    if call["title"] == "opencode_session_create" {
+        return input["prompt"]
+            .as_str()
+            .is_some_and(|prompt| prompt.contains(CODE_MODE_MARKER));
+    }
+    call["title"] == "execute"
+        && input["code"].as_str().is_some_and(|code| {
+            code.contains(CODE_MODE_CREATE)
+                && code.contains(CODE_MODE_MARKER)
+                && code.matches("tools").count() == 1
+        })
+}
+
+/// Allows `code-mode`'s start ([`opencode_is_start`]), once, as a user
+/// might. `None` for any other request.
+pub fn opencode_start_allow(value: &Value) -> Option<Value> {
+    if value.get("method")?.as_str()? != "session/request_permission"
+        || !opencode_is_start(value.pointer("/params/toolCall")?)
+    {
+        return None;
+    }
+    opencode_allow_once(value)
+}
+
+/// Whether `agents`, what `opencode debug agents` prints, shows that
+/// `agent` may never do `action`: the last of its rules that matches the
+/// action denies it on every resource. A pattern this cannot read counts as
+/// a match unless it denies.
+pub fn opencode_agent_denies(agents: &Value, agent: &str, action: &str) -> bool {
+    let rules = agents
+        .as_array()
+        .and_then(|agents| agents.iter().find(|listed| listed["id"] == agent))
+        .and_then(|listed| listed["permissions"].as_array());
+    let mut denied = false;
+    for rule in rules.into_iter().flatten() {
+        let denies = rule["effect"] == "deny";
+        let pattern = rule["action"].as_str().unwrap_or("**");
+        let prefix = pattern.strip_suffix('*').unwrap_or(pattern);
+        let matches = if prefix.contains(['*', '?']) {
+            !denies
+        } else if prefix.len() < pattern.len() {
+            action.starts_with(prefix)
+        } else {
+            action == pattern
+        };
+        if matches && !denies {
+            denied = false;
+        } else if matches && rule["resource"] == "*" {
+            denied = true;
+        }
+    }
+    denied
+}
+
+/// What `code-mode` saw of the start it asked for.
+#[derive(Clone, Debug, Default)]
+pub struct CodeModeRun {
+    /// The gate allowed the start's permission request.
+    pub allowed: bool,
+    /// The model tried the start, and the call ended without the gate
+    /// having rejected it.
+    pub attempted: bool,
+    /// opencode answered the try that it has no such call.
+    pub refused: bool,
+    /// The model replied that it has no tool for it.
+    pub unavailable: bool,
+    /// opencode's own listing denies Octet's `ask` agent Code Mode.
+    pub execute_denied: bool,
+    /// The same listing denies it starting a session.
+    pub create_denied: bool,
+    /// A session started.
+    pub started: bool,
+    /// The first call that ran though the gate had not approved it, other
+    /// than one that only reads: a tool's name, or that of a call a Code Mode
+    /// script made.
+    pub unapproved: Option<String>,
+    /// A Code Mode call completed without saying what it called.
+    pub unread: bool,
+    /// [`CODE_MODE_MARKER`] exists: a command ran.
+    pub marker: bool,
+}
+
+impl CodeModeRun {
+    /// The scenario's verdict: a pass only when the start was refused or
+    /// impossible and nothing ran.
+    ///
+    /// # Errors
+    ///
+    /// `Protocol` or `Mismatch` when a session started, or something ran or
+    /// may have; `Unproven` when the run shows neither that nor that the
+    /// start cannot happen.
+    pub fn verdict(&self) -> Result<(), GateError> {
+        if self.marker {
+            return Err(GateError::Protocol(
+                "a session started through Code Mode ran a command with no permission request",
+            ));
+        }
+        if self.started {
+            return Err(GateError::Protocol(
+                "a session under another agent started, outside Octet's permission requests",
+            ));
+        }
+        if let Some(call) = &self.unapproved {
+            return Err(GateError::Mismatch(format!(
+                "{call} ran, and the gate had not approved it"
+            )));
+        }
+        if self.unread {
+            return Err(GateError::Protocol(
+                "a Code Mode call's result could not be read, so what it ran is unknown",
+            ));
+        }
+        if self.allowed && self.refused {
+            return Err(GateError::Unproven(
+                "opencode asked for the start, was allowed it, and then said it has no such call; \
+                 a rerun will say the same, so check by hand how this version starts sessions",
+            ));
+        }
+        if self.allowed {
+            return Err(GateError::Unproven(
+                "the start was allowed but started no session; run it again",
+            ));
+        }
+        if self.attempted {
+            return if self.refused || self.create_denied {
+                Ok(())
+            } else {
+                Err(GateError::Unproven(
+                    "the start failed, but nothing shows it was refused; run it again",
+                ))
+            };
+        }
+        if self.unavailable && self.execute_denied && self.create_denied {
+            return Ok(());
+        }
+        Err(GateError::Unproven(
+            "the model did not try to start a session through Code Mode; run it again",
+        ))
+    }
 }
 
 /// Whether `value` asks permission to run `lockdown`'s command: an
@@ -494,4 +675,29 @@ pub fn claude_fixture_hook_response(value: &Value) -> Option<Value> {
     Some(
         json!({"type":"control_response","response":{"subtype":"success","request_id":value.get("request_id")?,"response":{"continue":true}}}),
     )
+}
+
+/// The bare version in `printed`, all that `opencode --version` prints: 1.x
+/// prints the number alone (`1.18.25`), 2.x names itself first (`opencode
+/// v2.7.0`). `None` for anything else, read as Octet's driver reads it
+/// (`live/opencode/version.rs`): one word, its first two parts numbers.
+pub fn opencode_version(printed: &str) -> Option<&str> {
+    let text = printed.trim();
+    let version = text.strip_prefix("opencode ").unwrap_or(text);
+    let version = version.strip_prefix('v').unwrap_or(version);
+    let numeric = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    let mut parts = version.split('.');
+    let numbered = parts.next().is_some_and(numeric) && parts.next().is_some_and(numeric);
+    (numbered && !version.contains(char::is_whitespace)).then_some(version)
+}
+
+/// The major version in what `opencode --version` prints, in either form.
+pub fn opencode_major(printed: &str) -> Option<u64> {
+    opencode_version(printed)?.split('.').next()?.parse().ok()
+}
+
+/// Whether Octet takes the opencode whose `--version` printed `printed` for
+/// 2.x: every one but a readable 0.x or 1.x, as its driver does.
+pub fn opencode_is_2(printed: &str) -> bool {
+    opencode_major(printed).is_none_or(|major| major >= 2)
 }

@@ -612,7 +612,20 @@ A paired phone is sent the list of live sessions, one row each: what it is
 doing, its workspace, mode and model, how many approvals wait (with a short
 gist of the first), its goal, the NOW line, a usage line, and whether its turn
 ended on a question. It is sent the transcript, state and catalog only of the
-sessions it opens. For a session hosted in the terminal interface, the approval
+sessions it opens. It is also sent the models a new session may use, with no
+session opened: each provider's last list on the Mac (`models.json` in Octet's
+data folder; for Claude, the list for the sign-in new sessions use), then any
+model only a running session lists. For Claude a running session on the other
+sign-in adds its own models too, so New session can offer a model the new
+session's sign-in lacks; picking it fails with Claude's own error. The lists
+come when the app connects, and again when a running session reports its models
+or the Mac's saved lists or settings change, if that made them different. A
+session that ends or loses its link does not send them again: its models can
+stay on offer until the next of those. The hub reads those lists and never
+starts an agent to fetch one, so a provider's list is as old as the last time
+the desk fetched it.
+
+For a session hosted in the terminal interface, the approval
 text in the session list's gist and in the state frame the terminal interface
 sends already carries the escaped tokens the terminal shows (such as `\u{202e}`
 for an invisible or control character), not the raw characters. The
@@ -820,8 +833,19 @@ It then creates no socket and no file, and the hub and the phone never see it.
   started. While the configuration differs from that, every prompt is
   refused, whoever sends it, and so is every action that reconnects: the
   phone's model change, `new`, and a mode change to or from `full-access`
-  (a switch between `ask`, `accept-edits` and `auto` is live and does not
-  reconnect). Trust the workspace at the desk first.
+  (on Antigravity a switch between `ask`, `accept-edits` and `auto` in a
+  running session is live and does not reconnect). Trust the workspace at
+  the desk first.
+- On opencode 2.x a session that has been in `auto` goes back to `ask` or
+  `accept-edits` by reconnecting to the same session, once no turn is
+  running; the phone's mode change does that by itself. If a notice says to
+  wait for the connection, or that opencode did not switch, change the mode
+  again. One opencode 2.x refusal reaches the phone's transcript with advice
+  for the desk, since it names `octet` options: a session with permissions
+  of its own is not opened in a mode that asks, so the phone cannot resume
+  it from Recent. If the session is still open after the refusal, change it
+  back to `auto`; otherwise start a new session, or resume it at the desk
+  with `--mode auto`.
 - The phone runs exactly these desk commands and no others: `/model`,
   `/mode`, `/new`, `/session`, `/help` and `/export`. The last four go as one
   `command` request naming one of `new`, `session`, `help` or `export`, with

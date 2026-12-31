@@ -23,9 +23,24 @@ Start Octet normally, for example:
 
 Esc/Ctrl+C pauses an active goal while interrupting its turn. Failed turns and
 the 200-turn guard also pause it. Once the guard is reached, set a new goal to
-continue. Anything that reconnects the session pauses an active goal: `/model`,
-`/reconnect`, `/fork`, `/resume`, `/mode full-access` or a Claude `/effort`
-change; a new connection never continues a goal by itself. Switching providers
+continue.
+
+A goal that makes no progress also pauses by itself: after three goal turns in
+a row that completed without the completion marker and in which no tool ran. A
+command, an edit or another tool call that ran restarts the count, even if it
+failed; a request that Octet, you or Codex's own review declined does not, nor
+does a call opencode refuses because it does not offer the tool. Codex's web
+searches, image views, dynamic tool calls and subagent calls restart it too,
+though the transcript does not show them; its other items that are not shown
+(`imageGeneration`, `subAgentActivity`, `functionCallOutput` and `sleep`) do
+not. A call Claude refuses by itself, without asking Octet, looks like any call
+that failed, so it does restart the count. Octet says that the goal made
+no progress and how to go on: `/goal resume` tries again, with the count at
+zero, and `/goal clear` drops the goal.
+
+Anything that reconnects the session pauses an active goal: `/model`,
+`/reconnect`, `/fork`, `/resume`, `/mode full-access`, on opencode 2.x a switch
+from `auto` back to `ask` or `accept-edits`, or a Claude `/effort` change; a new connection never continues a goal by itself. Switching providers
 retains the objective but starts fresh vendor context; earlier conversation is
 not transferred.
 
@@ -70,7 +85,7 @@ The opt-in live test uses installed, authenticated vendor CLIs and subscription
 usage. Each provider creates and reads back one file in a disposable workspace:
 
 ```sh
-OCTET_LIVE_ENGINE=codex OCTET_LIVE_CODEX_MODEL=gpt-5.5 \
+OCTET_LIVE_ENGINE=codex OCTET_LIVE_CODEX_MODEL=gpt-6.3-astra \
   scripts/rust-env.sh cargo test --locked -p octet \
   installed_providers_complete_a_goal_in_auto_mode -- --ignored --nocapture
 OCTET_LIVE_ENGINE=claude \

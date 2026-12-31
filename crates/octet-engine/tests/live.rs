@@ -61,11 +61,15 @@ async fn next(events: &mut mpsc::Receiver<Event>) -> Event {
         .unwrap()
         .unwrap()
 }
+/// A scripted vendor's answer to `--version`, which Octet asks opencode
+/// before it starts it: 1.18.25.
+const SCRIPT_VERSION: &str = "if [ \"$1\" = --version ]; then echo 1.18.25; exit 0; fi\n";
 /// A fake vendor from a shell script, in a directory that lives as long as
 /// the returned guard.
 fn script_vendor(name: &str, body: &str) -> (octet_testkit::TempDir, std::path::PathBuf) {
     let dir = octet_testkit::TempDir::new(name);
-    let path = octet_testkit::write_script(dir.path(), "vendor", body);
+    let path =
+        octet_testkit::write_script(dir.path(), "vendor", &format!("{SCRIPT_VERSION}{body}"));
     (dir, path)
 }
 #[tokio::test]
@@ -4401,7 +4405,7 @@ async fn opencode_permission_outside_a_turn_is_rejected_with_a_notice() {
         json!({"jsonrpc": "2.0", "id": 1, "result": {"agentInfo": {"version": "1.18.25"}}}),
         json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "s1", "configOptions": []}}),
     ];
-    let mut body = String::new();
+    let mut body = String::from(SCRIPT_VERSION);
     for frame in &frames {
         let _ = write!(body, "read line\necho '{frame}'\n");
     }
@@ -4674,6 +4678,86 @@ async fn an_opencode_subagent_started_while_the_mode_asks_stops_the_turn() {
     );
     assert_eq!(outcome, Outcome::Failed);
 }
+/// How a turn on `prompt` ends in `mode` on a fake opencode 2.7.0 (its error,
+/// outcome and text), and how long it took.
+async fn opencode_2_turn(mode: Mode, prompt: &str) -> (Option<String>, Outcome, String, Duration) {
+    let dir = opencode_version_workspace("octet-opencode-2-subagent", "2.7.0");
+    let (handle, mut events, task) = opencode_session_in(&dir, mode, Limits::default()).await;
+    let sent = std::time::Instant::now();
+    let (error, outcome, text) =
+        turn_end(&handle, &mut events, Command::Prompt(prompt.into())).await;
+    let took = sent.elapsed();
+    stop(&handle, task).await;
+    (error, outcome, text, took)
+}
+#[tokio::test]
+async fn an_opencode_2_turn_goes_on_after_opencode_refused_a_subagent() {
+    // The three frames recorded from 2.7.0, whose asking agents deny it: at
+    // once, and with a model that takes longer to write the call than
+    // opencode has to refuse it.
+    for prompt in [
+        format!("{}subagent", scenario::OPENCODE_UNAVAILABLE),
+        format!("{}refused-late", scenario::OPENCODE_SUBAGENT),
+    ] {
+        let (ask, accept_edits) = tokio::join!(
+            opencode_2_turn(Mode::Ask, &prompt),
+            opencode_2_turn(Mode::AcceptEdits, &prompt)
+        );
+        for (error, outcome, text, _) in [ask, accept_edits] {
+            assert_eq!(error, None, "{prompt}");
+            assert_eq!(outcome, Outcome::Completed, "{prompt}");
+            assert_eq!(text, scenario::OPENCODE_REPLY, "{prompt}");
+        }
+    }
+}
+#[tokio::test]
+async fn an_opencode_2_subagent_call_never_made_is_left_to_the_turns_own_limit() {
+    // The model starts to write the call and nothing more comes. No subagent
+    // started, so only the limit on a silent turn, here 3 s, ends it.
+    let dir = opencode_version_workspace("octet-opencode-2-unwritten", "2.7.0");
+    let limits = Limits {
+        turn_idle: Duration::from_secs(3),
+        ..Limits::default()
+    };
+    let (handle, mut events, _task) = opencode_session_in(&dir, Mode::Ask, limits).await;
+    let prompt = format!("{}unwritten", scenario::OPENCODE_SUBAGENT);
+    handle.send(Command::Prompt(prompt)).unwrap();
+    let error = loop {
+        if let Event::Error(error) = next(&mut events).await {
+            break error;
+        }
+    };
+    assert_eq!(
+        error,
+        "Vendor sent nothing for 3 seconds; session stopped. Resume using the session ID."
+    );
+}
+#[tokio::test]
+async fn an_opencode_2_subagent_that_is_not_refused_stops_the_turn() {
+    let prompt = |ending: &str| format!("{}{ending}", scenario::OPENCODE_SUBAGENT);
+    for mode in [Mode::Ask, Mode::AcceptEdits] {
+        let refusal = format!(
+            "opencode did not refuse a subagent, although subagents are off in {}; what one does may \
+             never be put to you, so Octet stopped the turn. In auto, opencode's own permission \
+             settings decide",
+            mode.label()
+        );
+        // At once when it shows that it ran, 2 s after the call was made
+        // when nothing follows, however long the model took to write it.
+        for (ending, from, to) in [
+            ("completes", 0, 1500),
+            ("reports", 0, 1500),
+            ("silent", 2000, 4000),
+            ("silent-late", 4500, 6500),
+        ] {
+            let (error, outcome, _, took) = opencode_2_turn(mode, &prompt(ending)).await;
+            assert_eq!(error.as_deref(), Some(refusal.as_str()), "{ending}");
+            assert_eq!(outcome, Outcome::Failed, "{ending}");
+            let took = took.as_millis();
+            assert!((from..to).contains(&took), "{ending}: {took} ms");
+        }
+    }
+}
 #[tokio::test]
 async fn an_opencode_subagent_in_auto_runs_until_cancelled() {
     let mut c = opencode();
@@ -4794,6 +4878,10 @@ async fn opencode_compact_is_sent_though_opencode_does_not_list_it() {
     assert_eq!(turn_text(&mut events).await, "/compact");
     stop(&handle, task).await;
 }
+/// What a scripted opencode does with `session delete ID`, before its `acp`
+/// script.
+const OPENCODE_SCRIPT_COMMANDS: &str =
+    "if [ \"$1\" = session ]; then touch \"deleted-$3\"; exit 0; fi\n";
 /// An opencode that opens its session and never lists any commands, then
 /// answers the mode switch if one comes. Its `session delete ID` leaves
 /// `deleted-ID` in its working directory.
@@ -4808,7 +4896,7 @@ fn opencode_without_commands() -> (octet_testkit::TempDir, Config) {
         json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "s1", "configOptions": options}}),
         json!({"jsonrpc": "2.0", "id": 3, "result": {}}),
     ];
-    let mut body = String::from("if [ \"$1\" = session ]; then touch \"deleted-$3\"; exit 0; fi\n");
+    let mut body = String::from(OPENCODE_SCRIPT_COMMANDS);
     for frame in &frames {
         let _ = write!(body, "read line\necho '{frame}'\n");
     }
@@ -4871,7 +4959,7 @@ async fn opencode_probe_that_fails_still_deletes_its_session() {
         json!({"jsonrpc": "2.0", "id": 1, "result": {"agentInfo": {"version": "1.18.25"}}}),
         json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "s1"}}),
     ];
-    let mut body = String::from("if [ \"$1\" = session ]; then touch \"deleted-$3\"; exit 0; fi\n");
+    let mut body = String::from(OPENCODE_SCRIPT_COMMANDS);
     for frame in &frames {
         let _ = write!(body, "read line\necho '{frame}'\n");
     }
@@ -6170,13 +6258,18 @@ async fn antigravity_an_unverified_version_is_noticed_once() {
     assert_eq!(
         notices,
         [concat!(
-            "Octet has not been checked against Antigravity 9.9.9 (checked: 1.5.5, 1.5.21). ",
+            "Octet has not been checked against Antigravity 9.9.9 (checked: 1.5.5, 1.5.21, 1.6.6). ",
             "If a command or an edit runs without asking in ask or accept-edits, ",
             "Octet cancels the turn and stops sending prompts"
         )]
     );
-    let (_dir, c) = antigravity(serde_json::Value::Null);
-    assert!(unverified(&agy_two_turns(c).await).is_empty());
+    for checked in [
+        serde_json::Value::Null,
+        serde_json::json!({"version": "1.6.6"}),
+    ] {
+        let (_dir, c) = antigravity(checked);
+        assert!(unverified(&agy_two_turns(c).await).is_empty());
+    }
 }
 #[tokio::test]
 async fn antigravity_an_unverified_version_is_noticed_once_per_process() {
@@ -6693,6 +6786,88 @@ async fn agy_answered(c: Config, answer: Option<bool>) -> (String, Vec<ToolCall>
     }
     stop(&handle, task).await;
     (text, tools, notices)
+}
+/// The turn `prompt` starts in a session of `c`, each approval answered with
+/// `allow`: how its tool calls ended, as the vendor reported it, and how many
+/// of them the session counts as run.
+async fn calls_answered(c: Config, prompt: &str, allow: bool) -> (Vec<ToolPhase>, u64) {
+    let (handle, mut events, task) = spawn(c);
+    wait_for(&mut events, |e| matches!(e, Event::Ready { .. })).await;
+    handle.send(Command::Prompt(prompt.into())).unwrap();
+    let mut ended = Vec::new();
+    loop {
+        match next(&mut events).await {
+            Event::Approval { id, .. } => handle.send(Command::Answer { id, allow }).unwrap(),
+            Event::Tool(call) if call.phase != ToolPhase::Running => ended.push(call.phase),
+            Event::Finished { .. } => break,
+            Event::Error(error) => panic!("{error}"),
+            _ => {}
+        }
+    }
+    let ran = handle.tools_ran();
+    stop(&handle, task).await;
+    (ended, ran)
+}
+/// The first prompt of a goal for `objective`.
+fn goal_prompt(objective: &str) -> String {
+    let prefix = scenario::GOAL_PROMPT_PREFIX;
+    format!("{prefix}{objective}\n\nBegin the objective.")
+}
+#[tokio::test]
+async fn a_call_the_user_denied_does_not_count_as_run_however_it_ends() {
+    use ToolPhase::{Done, Failed};
+    let asked = scenario::TOOL_ASKED;
+    assert_eq!(
+        calls_answered(claude(), asked, false).await,
+        (vec![Failed], 0)
+    );
+    assert_eq!(
+        calls_answered(claude(), asked, true).await,
+        (vec![Failed], 1),
+        "it ran, badly"
+    );
+    // opencode ends the rejected call as completed, and that is what is told.
+    let rejected = goal_prompt(scenario::GOAL_STALL_REJECTED);
+    assert_eq!(
+        calls_answered(opencode(), &rejected, false).await,
+        (vec![Done], 0)
+    );
+    assert_eq!(
+        calls_answered(opencode(), &rejected, true).await,
+        (vec![Done], 1)
+    );
+    for (allow, ended, ran) in [(false, Failed, 0), (true, Done, 1)] {
+        let (_dir, c) = antigravity(serde_json::Value::Null);
+        assert_eq!(
+            calls_answered(c, scenario::APPROVAL, allow).await,
+            (vec![ended], ran)
+        );
+    }
+}
+#[tokio::test]
+async fn a_codex_call_that_was_declined_does_not_count_as_run() {
+    use ToolPhase::Failed;
+    let declined = goal_prompt(scenario::GOAL_STALL_DECLINED);
+    assert_eq!(
+        calls_answered(config(), &declined, false).await,
+        (vec![Failed; 3], 0)
+    );
+    assert_eq!(
+        calls_answered(config(), scenario::TOOL_FAIL, false).await,
+        (vec![Failed], 1)
+    );
+}
+#[tokio::test]
+async fn a_codex_decline_is_charged_to_the_call_that_asked_and_to_no_later_one() {
+    use ToolPhase::{Done, Failed};
+    assert_eq!(
+        calls_answered(config(), scenario::MCP_DECLINED_DONE, false).await,
+        (vec![Done], 0)
+    );
+    assert_eq!(
+        calls_answered(config(), scenario::MCP_DECLINED_DONE_THEN_FAILED, false).await,
+        (vec![Done, Failed], 1)
+    );
 }
 #[tokio::test]
 async fn antigravity_approval_allowed_sends_allow() {
@@ -8529,8 +8704,8 @@ async fn codex_a_resumed_threads_model_its_catalog_does_not_list_is_noted_as_the
 
 #[tokio::test]
 async fn codex_a_hidden_model_counts_as_listed_but_stays_out_of_the_picker() {
-    // Codex's picker leaves out models that work (`gpt-5.6-terra`); its
-    // list names them when asked for hidden ones too.
+    // Codex's picker can leave out a model Codex still accepts; its list
+    // names such models when asked for hidden ones too.
     let mut c = config();
     c.model = Some(scenario::CODEX_HIDDEN_MODEL.into());
     let (handle, mut events, task) = spawn(c);
@@ -8577,4 +8752,848 @@ async fn codex_a_requested_model_its_catalog_does_not_list_is_noted() {
         unlisted[0].contains("not in Codex's model list") && unlisted[0].contains("--model"),
         "{unlisted:?}"
     );
+}
+/// A workspace in which the fake opencode behaves as `version` does.
+fn opencode_version_workspace(name: &str, version: &str) -> octet_testkit::TempDir {
+    let dir = opencode_workspace(name, &serde_json::json!({}), &serde_json::json!([]));
+    std::fs::write(dir.path().join("fixture-version"), version).unwrap();
+    dir
+}
+/// What the fake opencode in `dir` was started with (`PARAMS`), in `mode`.
+async fn opencode_params_in(dir: &octet_testkit::TempDir, mode: Mode) -> serde_json::Value {
+    let (error, outcome, text) = opencode_turn_in(
+        dir,
+        mode,
+        Limits::default(),
+        Command::Prompt(scenario::PARAMS.into()),
+    )
+    .await;
+    assert_eq!((error, outcome), (None, Outcome::Completed));
+    serde_json::from_str(&text).unwrap()
+}
+#[tokio::test]
+async fn opencode_2_starts_without_the_cwd_flag_it_no_longer_takes() {
+    let dir = opencode_version_workspace("octet-opencode-2-launch", "2.7.0");
+    let echo = opencode_params_in(&dir, Mode::Ask).await;
+    assert_eq!(echo["argv"], serde_json::json!(["acp"]));
+    // The CLI is updated between two connections: the next one follows it.
+    std::fs::write(dir.path().join("fixture-version"), "1.18.25").unwrap();
+    let echo = opencode_params_in(&dir, Mode::Ask).await;
+    assert_eq!(
+        echo["argv"],
+        serde_json::json!(["acp", "--cwd", dir.path()])
+    );
+}
+#[tokio::test]
+async fn an_opencode_whose_version_cannot_be_read_starts_without_the_cwd_flag() {
+    let dir = opencode_version_workspace("octet-opencode-unreadable", "2.7.0");
+    std::fs::write(dir.path().join("fixture-cli-version"), "no version here\n").unwrap();
+    let echo = opencode_params_in(&dir, Mode::Ask).await;
+    assert_eq!(echo["argv"], serde_json::json!(["acp"]));
+}
+/// How a turn in the fake opencode `version`, in `mode`, went: the approvals
+/// shown (each answered with `allow`), the notices, the outcome and the text.
+async fn opencode_asked(
+    version: &str,
+    mode: Mode,
+    prompt: &str,
+    allow: bool,
+) -> (usize, Vec<String>, Outcome, String) {
+    let dir = opencode_version_workspace("octet-opencode-asked", version);
+    let (handle, mut events, task) = opencode_session_in(&dir, mode, Limits::default()).await;
+    handle.send(Command::Prompt(prompt.into())).unwrap();
+    let (mut shown, mut notices, mut text) = (0, Vec::new(), String::new());
+    let mut started = false;
+    let outcome = loop {
+        match next(&mut events).await {
+            Event::Started => started = true,
+            Event::Approval { id, .. } => {
+                shown += 1;
+                handle.send(Command::Answer { id, allow }).unwrap();
+            }
+            Event::Notice(notice) if started => notices.push(notice),
+            Event::Text(t) => text.push_str(&t),
+            Event::Error(error) => panic!("{error}"),
+            Event::Finished { outcome } => break outcome,
+            _ => {}
+        }
+    };
+    stop(&handle, task).await;
+    (shown, notices, outcome, text)
+}
+#[tokio::test]
+async fn octet_refuses_what_would_go_on_without_asking_again() {
+    // `opencode_worktree_create` runs the project's start command, and goes
+    // by the `edit` permission, so no agent can deny it by name. The rest
+    // are denied by the agents: a request for one means they were not.
+    for tool in ["opencode_worktree_create", "execute", "automation_create"] {
+        for mode in [Mode::Ask, Mode::AcceptEdits] {
+            let prompt = format!("{}{tool}", scenario::OPENCODE_TOOL_ASKS);
+            let (shown, notices, outcome, text) =
+                opencode_asked("2.7.0", mode, &prompt, true).await;
+            assert_eq!((shown, text.as_str()), (0, ""), "{tool}");
+            assert_eq!(
+                notices,
+                [format!(
+                    "opencode asked to use {tool}, which can go on to run things without asking \
+                     again; in {} Octet refused it",
+                    mode.label()
+                )]
+            );
+            assert_eq!(outcome, Outcome::Completed, "{tool}");
+        }
+    }
+    // Any other tool is the user's to decide, and so is every one in auto.
+    for (tool, mode) in [("websearch", Mode::Ask), ("execute", Mode::Auto)] {
+        let prompt = format!("{}{tool}", scenario::OPENCODE_TOOL_ASKS);
+        let (shown, _, outcome, text) = opencode_asked("2.7.0", mode, &prompt, true).await;
+        assert_eq!((shown, text.as_str()), (1, "once"), "{tool}");
+        assert_eq!(outcome, Outcome::Completed);
+    }
+}
+#[tokio::test]
+async fn an_opencode_2_call_that_was_refused_does_not_count_as_run() {
+    // 2.7.0 ends the call as completed all the same, whoever refused it:
+    // Octet by itself, or the user.
+    let refused = format!("{}opencode_worktree_create", scenario::OPENCODE_TOOL_ASKS);
+    let asked = format!("{}websearch", scenario::OPENCODE_TOOL_ASKS);
+    let goal = goal_prompt(scenario::GOAL_STALL_REJECTED);
+    for (prompt, mode, allow, ran) in [
+        (&refused, Mode::Ask, true, 0),
+        (&refused, Mode::AcceptEdits, true, 0),
+        (&refused, Mode::Auto, true, 1),
+        (&asked, Mode::Ask, false, 0),
+        (&asked, Mode::Ask, true, 1),
+        (&goal, Mode::Ask, false, 0),
+    ] {
+        let dir = opencode_version_workspace("octet-opencode-2-refused", "2.7.0");
+        let mut c = opencode();
+        c.mode = mode;
+        c.cwd = dir.path().to_path_buf();
+        assert_eq!(
+            calls_answered(c, prompt, allow).await,
+            (vec![ToolPhase::Done], ran),
+            "{prompt} {mode:?} {allow}"
+        );
+    }
+}
+#[tokio::test]
+async fn an_opencode_session_started_in_auto_does_not_switch_to_a_mode_that_asks_on_2() {
+    // Only a session started in a mode that asks was told to ignore the
+    // approvals opencode saved.
+    for target in [Mode::Ask, Mode::AcceptEdits] {
+        let dir = opencode_version_workspace("octet-opencode-2-switch", "2.7.0");
+        let (handle, mut events, task) =
+            opencode_session_in(&dir, Mode::Auto, Limits::default()).await;
+        wait_for(&mut events, |e| matches!(e, Event::ModeChanged(_))).await;
+        handle.send(Command::SetMode(target)).unwrap();
+        let notice = wait_for(&mut events, |e| {
+            matches!(e, Event::Notice(_) | Event::ModeChanged(_))
+        })
+        .await;
+        let Event::Notice(notice) = notice else {
+            panic!("{notice:?}");
+        };
+        assert!(
+            notice.contains(&format!("--mode {}", target.label())),
+            "{notice}"
+        );
+        assert!(notice.contains("--resume fixture-ses"), "{notice}");
+        assert!(matches!(
+            next(&mut events).await,
+            Event::ModeChanged(Mode::Auto)
+        ));
+        let (_, outcome, text) = turn_end(
+            &handle,
+            &mut events,
+            Command::Prompt(scenario::PARAMS.into()),
+        )
+        .await;
+        assert_eq!(outcome, Outcome::Completed);
+        let echo: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(echo["modes"], serde_json::json!(["build"]));
+        stop(&handle, task).await;
+    }
+}
+#[tokio::test]
+async fn an_opencode_2_session_that_left_the_asking_modes_does_not_switch_back() {
+    // In auto the model could have given the session rules of its own, or
+    // the user's configuration a policy; both are read only at a start.
+    let dir = opencode_version_workspace("octet-opencode-2-back", "2.7.0");
+    let (handle, mut events, task) = opencode_session_in(&dir, Mode::Ask, Limits::default()).await;
+    wait_for(&mut events, |e| matches!(e, Event::ModeChanged(_))).await;
+    switch_to(&handle, &mut events, Mode::AcceptEdits).await;
+    switch_to(&handle, &mut events, Mode::Ask).await;
+    assert!(!handle.mode_needs_reconnect(Mode::Ask));
+    switch_to(&handle, &mut events, Mode::Auto).await;
+    // The interface asks this first, and reconnects.
+    assert!(handle.mode_needs_reconnect(Mode::Ask));
+    assert!(handle.mode_needs_reconnect(Mode::AcceptEdits));
+    assert!(!handle.mode_needs_reconnect(Mode::Auto));
+    for target in [Mode::Ask, Mode::AcceptEdits] {
+        handle.send(Command::SetMode(target)).unwrap();
+        let notice = wait_for(&mut events, |e| {
+            matches!(e, Event::Notice(_) | Event::ModeChanged(_))
+        })
+        .await;
+        let Event::Notice(notice) = notice else {
+            panic!("{notice:?}");
+        };
+        let label = target.label();
+        assert_eq!(
+            notice,
+            format!(
+                "opencode did not switch to {label}: this session has been in a mode that does not \
+                 ask, and Octet checks that opencode 2 will ask only as it starts it. To continue the \
+                 session in {label}, start Octet with --engine opencode --mode {label} --resume \
+                 fixture-ses"
+            )
+        );
+        assert!(matches!(
+            next(&mut events).await,
+            Event::ModeChanged(Mode::Auto)
+        ));
+    }
+    stop(&handle, task).await;
+    // Nor while the switch away from them is not yet confirmed.
+    let (handle, mut events, task) = opencode_session_in(&dir, Mode::Ask, Limits::default()).await;
+    wait_for(&mut events, |e| matches!(e, Event::ModeChanged(_))).await;
+    handle.send(Command::SetMode(Mode::Auto)).unwrap();
+    handle.send(Command::SetMode(Mode::AcceptEdits)).unwrap();
+    wait_for(&mut events, |e| {
+        matches!(e, Event::Notice(notice) if notice.contains("did not switch to accept-edits")
+            || notice.contains("already pending"))
+    })
+    .await;
+    let (_, _, text) = turn_end(
+        &handle,
+        &mut events,
+        Command::Prompt(scenario::PARAMS.into()),
+    )
+    .await;
+    let echo: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let modes = echo["modes"].as_array().unwrap();
+    assert_eq!(modes.last().unwrap(), "build", "{modes:?}");
+    stop(&handle, task).await;
+    // 1.x has neither.
+    std::fs::write(dir.path().join("fixture-version"), "1.18.25").unwrap();
+    let (handle, mut events, task) = opencode_session_in(&dir, Mode::Ask, Limits::default()).await;
+    wait_for(&mut events, |e| matches!(e, Event::ModeChanged(_))).await;
+    switch_to(&handle, &mut events, Mode::Auto).await;
+    assert!(!handle.mode_needs_reconnect(Mode::Ask));
+    switch_to(&handle, &mut events, Mode::Ask).await;
+    stop(&handle, task).await;
+}
+#[tokio::test]
+async fn a_rejected_approval_is_a_denial_on_every_opencode() {
+    // 1.18.25 ends such a prompt `end_turn`, 2.7.0 `cancelled`.
+    for version in ["1.18.25", "2.7.0"] {
+        for prompt in [
+            scenario::APPROVAL.to_owned(),
+            scenario::APPROVALS_9.to_owned(),
+            scenario::OPENCODE_EDIT.to_owned(),
+        ] {
+            let (shown, _, outcome, _) = opencode_asked(version, Mode::Ask, &prompt, false).await;
+            assert!(shown > 0, "{version} {prompt}");
+            assert_eq!(outcome, Outcome::Completed, "{version} {prompt}");
+        }
+        // One nobody answers in time is denied too.
+        let dir = opencode_version_workspace("octet-opencode-expired", version);
+        let mut c = opencode();
+        c.cwd = dir.path().to_path_buf();
+        c.approval_timeout = Duration::from_millis(100);
+        let (handle, mut events, task) = spawn(c);
+        wait_for(&mut events, |e| matches!(e, Event::ModeChanged(_))).await;
+        let prompt = Command::Prompt(scenario::APPROVAL.into());
+        let (_, outcome, _) = turn_end(&handle, &mut events, prompt).await;
+        assert_eq!(outcome, Outcome::Completed, "{version}, timed out");
+        stop(&handle, task).await;
+    }
+}
+#[tokio::test]
+async fn a_call_opencode_refuses_as_unavailable_does_not_count_as_run() {
+    for tool in ["execute", "opencode_session_create"] {
+        let dir = opencode_version_workspace("octet-opencode-unavailable", "2.7.0");
+        let mut c = opencode();
+        c.cwd = dir.path().to_path_buf();
+        let prompt = format!("{}{tool}", scenario::OPENCODE_UNAVAILABLE);
+        let ended = calls_answered(c, &prompt, true).await;
+        assert_eq!(ended, (vec![ToolPhase::Failed], 0), "{tool}");
+    }
+}
+#[tokio::test]
+async fn a_cancelled_opencode_turn_without_a_rejection_is_interrupted() {
+    let (_, _, outcome, _) =
+        opencode_asked("2.7.0", Mode::Ask, scenario::OPENCODE_ENDS_CANCELLED, false).await;
+    assert_eq!(outcome, Outcome::Interrupted);
+    // A rejection counts for its own turn only, and Octet's cancel wins.
+    let dir = opencode_version_workspace("octet-opencode-2-cancel", "2.7.0");
+    let (handle, mut events, task) = opencode_session_in(&dir, Mode::Ask, Limits::default()).await;
+    handle
+        .send(Command::Prompt(scenario::APPROVAL.into()))
+        .unwrap();
+    let approval = wait_for(&mut events, |e| matches!(e, Event::Approval { .. })).await;
+    let Event::Approval { id, .. } = approval else {
+        unreachable!()
+    };
+    handle.send(Command::Answer { id, allow: false }).unwrap();
+    wait_for(&mut events, |e| matches!(e, Event::Finished { .. })).await;
+    let (_, outcome, _) = turn_end(
+        &handle,
+        &mut events,
+        Command::Prompt(scenario::OPENCODE_ENDS_CANCELLED.into()),
+    )
+    .await;
+    assert_eq!(outcome, Outcome::Interrupted);
+    handle
+        .send(Command::Prompt(scenario::APPROVAL.into()))
+        .unwrap();
+    wait_for(&mut events, |e| matches!(e, Event::Approval { .. })).await;
+    handle.interrupt();
+    let ended = wait_for(&mut events, |e| matches!(e, Event::Finished { .. })).await;
+    assert!(
+        matches!(
+            ended,
+            Event::Finished {
+                outcome: Outcome::Interrupted
+            }
+        ),
+        "{ended:?}"
+    );
+    stop(&handle, task).await;
+}
+/// What Octet says of the opencode 2.x `version`'s commands at connect.
+fn commands_off(version: &str) -> String {
+    format!(
+        "opencode {version}: Octet cannot yet follow a command's turn on opencode 2, so commands and \
+         skills, /compact included, are off in every mode; plain prompts work"
+    )
+}
+#[tokio::test]
+async fn opencode_2_runs_no_command_in_any_mode() {
+    // Its `session/prompt` for a command replies at once, and the command's
+    // turn runs afterwards, unmarked.
+    for mode in [Mode::Ask, Mode::AcceptEdits, Mode::Auto, Mode::FullAccess] {
+        let dir = opencode_version_workspace("octet-opencode-2-commands", "2.7.0");
+        let mut c = opencode();
+        c.mode = mode;
+        c.cwd = dir.path().to_path_buf();
+        let (handle, mut events, task) = spawn(c);
+        let mut notices = Vec::new();
+        loop {
+            match next(&mut events).await {
+                Event::Notice(notice) => notices.push(notice),
+                Event::Ready { .. } => break,
+                _ => {}
+            }
+        }
+        assert_eq!(notices, [commands_off("2.7.0")], "{mode:?}");
+        for (command, name) in [
+            (
+                opencode_skill(scenario::OPENCODE_SKILL, "go"),
+                scenario::OPENCODE_SKILL,
+            ),
+            (Command::Prompt("/not-listed x".into()), "not-listed"),
+            (Command::Compact, "compact"),
+            (Command::Prompt(" /compact".into()), "compact"),
+            // Text all the same: Octet cannot tell it from a command here.
+            (
+                Command::Prompt("/etc/hosts is a file; reply OK".into()),
+                "etc/hosts",
+            ),
+            // Shell in it changes nothing: 1.x's refusal of that has no
+            // way round to give here.
+            (
+                Command::Prompt("/etc/hosts is a file; what does !`date` do?".into()),
+                "etc/hosts",
+            ),
+        ] {
+            let (error, outcome, text) = turn_end(&handle, &mut events, command).await;
+            assert_eq!(
+                error,
+                Some(format!(
+                    "Octet did not send /{name}: {}; to send text that starts with /, begin the \
+                     prompt with another word",
+                    commands_off("2.7.0")
+                )),
+                "{mode:?}"
+            );
+            assert_eq!((outcome, text.as_str()), (Outcome::Failed, ""));
+        }
+        // What the refusal advises is sent as text.
+        for prompt in ["hello", "File /etc/hosts is a file; reply OK"] {
+            let (error, outcome, text) =
+                turn_end(&handle, &mut events, Command::Prompt(prompt.into())).await;
+            assert_eq!((error, outcome), (None, Outcome::Completed), "{prompt}");
+            assert_eq!(text, scenario::OPENCODE_REPLY);
+        }
+        stop(&handle, task).await;
+        // `opencode debug` cannot read the commands there: a mode that asks
+        // runs it once, before the start, for the policies.
+        let calls = std::fs::read_to_string(dir.path().join("debug-calls")).unwrap();
+        let asks = matches!(mode, Mode::Ask | Mode::AcceptEdits);
+        assert_eq!(calls, if asks { "config\n" } else { "" }, "{mode:?}");
+    }
+}
+/// The error a session in the fake opencode in `dir`, in `mode`, ends with
+/// before it is ready; `None` when it gets ready.
+async fn opencode_start_error(dir: &octet_testkit::TempDir, mode: Mode) -> Option<String> {
+    opencode_open_error(dir, mode, None, false).await
+}
+/// [`opencode_start_error`], for a session that resumes `resume`, or forks it.
+async fn opencode_open_error(
+    dir: &octet_testkit::TempDir,
+    mode: Mode,
+    resume: Option<&str>,
+    fork: bool,
+) -> Option<String> {
+    let mut c = opencode();
+    c.mode = mode;
+    c.cwd = dir.path().to_path_buf();
+    c.resume = resume.map(str::to_owned);
+    c.fork = fork;
+    let (handle, mut events, task) = spawn(c);
+    let error = loop {
+        match next(&mut events).await {
+            Event::Error(error) => break Some(error),
+            Event::Ready { .. } => break None,
+            _ => {}
+        }
+    };
+    if error.is_some() {
+        ended(task).await;
+    } else {
+        stop(&handle, task).await;
+    }
+    error
+}
+#[tokio::test]
+async fn opencode_2_does_not_start_in_a_mode_that_asks_where_the_users_policy_keeps_saved_approvals()
+ {
+    let policy = |resource: &str, effect: &str| serde_json::json!({"action": "experimental.permission.save", "resource": resource, "effect": effect});
+    let dir = opencode_version_workspace("octet-opencode-2-policy", "2.7.0");
+    let global = |config: &serde_json::Value| {
+        std::fs::write(dir.path().join("fixture-global.json"), config.to_string()).unwrap();
+    };
+    for (config, resource) in [
+        (serde_json::json!({"policies": [policy("*", "allow")]}), "*"),
+        (
+            serde_json::json!({"experimental": {"policies": [policy("shell:touch *", "allow")]}}),
+            "shell:touch *",
+        ),
+    ] {
+        global(&config);
+        for mode in [Mode::Ask, Mode::AcceptEdits] {
+            let label = mode.label();
+            assert_eq!(
+                opencode_start_error(&dir, mode).await,
+                Some(format!(
+                    "opencode 2 would act unasked on approvals it once saved, so Octet does not start \
+                     it in {label}: /fixture/opencode.json has a policy that allows \
+                     experimental.permission.save for {resource}, which wins over Octet's. Remove that \
+                     policy, or start with --mode auto, which runs under opencode's own settings"
+                ))
+            );
+        }
+        assert_eq!(opencode_start_error(&dir, Mode::Auto).await, None);
+    }
+    // One that lets nothing through is no reason to refuse.
+    global(
+        &serde_json::json!({"policies": [policy("*", "allow"), policy("*", "deny"),
+        {"action": "tool.use", "resource": "*", "effect": "allow"}]}),
+    );
+    assert_eq!(opencode_start_error(&dir, Mode::Ask).await, None);
+    // Without an answer Octet cannot tell.
+    std::fs::write(dir.path().join("debug-fails"), "").unwrap();
+    let error = opencode_start_error(&dir, Mode::Ask).await.unwrap();
+    assert!(
+        error.starts_with(
+            "Octet could not check that opencode 2 ignores the approvals it once saved ("
+        ),
+        "{error}"
+    );
+    assert_eq!(opencode_start_error(&dir, Mode::Auto).await, None);
+    // The model list sends no prompt.
+    let mut c = opencode();
+    c.cwd = dir.path().to_path_buf();
+    probe(c, PROBE_LIMIT).await.unwrap();
+}
+#[tokio::test]
+async fn an_opencode_that_turns_out_to_be_2_after_a_1_x_start_is_stopped() {
+    // Updated between the two: it was started without what keeps a 2.x
+    // asking.
+    let frame = serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {"agentInfo": {"version": "2.7.0"}}});
+    let (_dir, vendor) = script_vendor(
+        "octet-opencode-changed",
+        &format!("read line\necho '{frame}'\nexec sleep 30\n"),
+    );
+    let (_handle, mut events, task) =
+        spawn(Config::new(Engine::OPENCODE, vendor, std::env::temp_dir()));
+    let error = expect_error(&mut events).await;
+    assert_eq!(
+        error,
+        "opencode changed to 2.7.0 while Octet started it as a 1.x; connect again"
+    );
+    ended(task).await;
+}
+#[tokio::test]
+async fn opencode_2_does_not_open_a_session_with_permissions_of_its_own_in_a_mode_that_asks() {
+    let dir = opencode_version_workspace("octet-opencode-2-session", "2.7.0");
+    let at = |name: &str| dir.path().join(name);
+    let rules = at("fixture-session-permissions.json");
+    let own = |mode: Mode| {
+        let mode = mode.label();
+        Some(format!(
+            "This opencode session has permissions of its own, which opencode 2 puts above Octet's, so \
+             Octet does not open it in {mode}. Start a new session, or resume it with --mode auto, \
+             which runs under opencode's own settings"
+        ))
+    };
+    for fork in [false, true] {
+        for given in [
+            r#"[{"action":"*","resource":"*","effect":"allow"}]"#,
+            r#"[{"action":"question","resource":"*","effect":"deny"}]"#,
+            r#""allow""#,
+        ] {
+            std::fs::write(&rules, given).unwrap();
+            for mode in [Mode::Ask, Mode::AcceptEdits] {
+                let error = opencode_open_error(&dir, mode, Some("ses-1"), fork).await;
+                assert_eq!(error, own(mode), "{given} {fork}");
+            }
+            let auto = opencode_open_error(&dir, Mode::Auto, Some("ses-1"), fork).await;
+            assert_eq!(auto, None);
+        }
+        // None, however that is said.
+        for given in ["[]", "null"] {
+            std::fs::write(&rules, given).unwrap();
+            let error = opencode_open_error(&dir, Mode::Ask, Some("ses-1"), fork).await;
+            assert_eq!(error, None, "{given}");
+        }
+        std::fs::remove_file(&rules).unwrap();
+        let error = opencode_open_error(&dir, Mode::Ask, Some("ses-1"), fork).await;
+        assert_eq!(error, None);
+    }
+    // A new session, and a probe, name none; neither does 1.x ask.
+    std::fs::write(&rules, r#"[{"action":"*"}]"#).unwrap();
+    std::fs::remove_file(at("api-calls")).unwrap();
+    assert_eq!(opencode_start_error(&dir, Mode::Ask).await, None);
+    let mut c = opencode();
+    c.cwd = dir.path().to_path_buf();
+    c.resume = Some("ses-1".into());
+    probe(c, PROBE_LIMIT).await.unwrap();
+    std::fs::write(at("fixture-version"), "1.18.25").unwrap();
+    let error = opencode_open_error(&dir, Mode::Ask, Some("ses-1"), false).await;
+    assert_eq!(error, None);
+    assert!(!at("api-calls").exists());
+}
+#[tokio::test]
+async fn an_opencode_2_session_octet_cannot_read_is_not_opened_in_a_mode_that_asks() {
+    let dir = opencode_version_workspace("octet-opencode-2-unread", "2.7.0");
+    let answers = dir.path().join("fixture-session.json");
+    for given in [
+        "",
+        "not json",
+        "[]",
+        r#"{"data":{}}"#,
+        r#"{"data":{"id":"ses-2"}}"#,
+        r#"{"id":"ses-1"}"#,
+    ] {
+        std::fs::write(&answers, given).unwrap();
+        let error = opencode_open_error(&dir, Mode::Ask, Some("ses-1"), false).await;
+        let error = error.unwrap_or_else(|| panic!("opened on {given:?}"));
+        assert!(
+            error.starts_with(
+                "Octet could not check whether this opencode session has permissions of its own ("
+            ),
+            "{error}"
+        );
+        assert!(error.contains("--mode auto"), "{error}");
+    }
+    std::fs::remove_file(&answers).unwrap();
+    std::fs::write(dir.path().join("api-fails"), "").unwrap();
+    let error = opencode_open_error(&dir, Mode::AcceptEdits, Some("ses-1"), true).await;
+    assert!(error.unwrap().contains("does not open it in accept-edits"));
+    let auto = opencode_open_error(&dir, Mode::Auto, Some("ses-1"), false).await;
+    assert_eq!(auto, None);
+}
+#[tokio::test]
+async fn stopping_an_opencode_session_does_not_wait_for_its_checks() {
+    for hangs in ["version-hangs", "debug-hangs", "api-hangs"] {
+        let dir = opencode_version_workspace("octet-opencode-2-stop", "2.7.0");
+        std::fs::write(dir.path().join(hangs), "").unwrap();
+        let mut c = opencode();
+        c.cwd = dir.path().to_path_buf();
+        c.resume = Some("ses-1".into());
+        let (handle, _events, task) = spawn(c);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let asked = std::time::Instant::now();
+        handle.shutdown();
+        tokio::time::timeout(Duration::from_secs(30), task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(asked.elapsed() < Duration::from_secs(3), "{hangs}");
+    }
+}
+#[tokio::test]
+async fn cancelling_an_opencode_session_does_not_wait_for_its_checks() {
+    for hangs in ["version-hangs", "debug-hangs", "api-hangs"] {
+        let dir = opencode_version_workspace("octet-opencode-2-esc", "2.7.0");
+        std::fs::write(dir.path().join(hangs), "").unwrap();
+        let mut c = opencode();
+        c.cwd = dir.path().to_path_buf();
+        c.resume = Some("ses-1".into());
+        let (handle, mut events, task) = spawn(c);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        handle.interrupt();
+        let ended = timeout(Duration::from_secs(3), events.recv()).await;
+        let Ok(Some(Event::Error(error))) = ended else {
+            panic!("{hangs}: {ended:?}");
+        };
+        assert_eq!(error, "Connection cancelled", "{hangs}");
+        self::ended(task).await;
+    }
+}
+#[tokio::test]
+async fn opencode_2_asks_before_it_removes_a_worktree_the_workspace_held_at_the_start() {
+    let dir = opencode_version_workspace("octet-opencode-2-worktrees", "2.7.0");
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-C",
+            ])
+            .arg(dir.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{done:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "a"]);
+    git(&["worktree", "add", "-q", ".worktrees/x y", "-b", "x"]);
+    git(&["worktree", "add", "-q", "1"]);
+    let outside = octet_testkit::TempDir::new("octet-opencode-2-outside");
+    git(&["worktree", "add", "-q", outside.path().to_str().unwrap()]);
+    // A session that starts in ask may switch to accept-edits.
+    for mode in [Mode::Ask, Mode::AcceptEdits] {
+        let echo = opencode_params_in(&dir, mode).await;
+        let content = echo["env"]["OPENCODE_CONFIG_CONTENT"].as_str().unwrap();
+        let content: serde_json::Value = serde_json::from_str(content).unwrap();
+        let edit = &content["agent"]["octet-accept-edits"]["permission"]["edit"];
+        for inside in [".worktrees/x y", "1"] {
+            let folder = dir.path().join(inside);
+            assert_eq!(edit[folder.to_str().unwrap()], "ask", "{edit}");
+        }
+        assert!(!edit.to_string().contains("opencode-2-outside"), "{edit}");
+        assert_eq!(edit[format!("{}/*", dir.path().display())], "allow");
+    }
+}
+#[tokio::test]
+async fn an_opencode_started_as_1_x_is_stopped_when_another_connection_has_read_the_update() {
+    // The other connection's reading is not this one's.
+    let dir = octet_testkit::TempDir::new("octet-opencode-two-connections");
+    std::fs::create_dir_all(dir.path()).unwrap();
+    let at = |name: &str| dir.path().join(name);
+    let frame = serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {"agentInfo": {"version": "2.7.0"}}});
+    std::fs::write(at("version"), "1.18.25").unwrap();
+    let vendor = octet_testkit::write_script(
+        dir.path(),
+        "vendor",
+        &format!(
+            "case \"$1\" in --version) cat version; exit 0;; debug) exit 1;; esac\n\
+             touch started\nwhile [ ! -e go ]; do sleep 0.05; done\n\
+             read line\necho '{frame}'\nexec sleep 30\n"
+        ),
+    );
+    let config = Config::new(Engine::OPENCODE, vendor, dir.path());
+    let (_handle, mut events, task) = spawn(config.clone());
+    for _ in 0..1000 {
+        if at("started").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    std::fs::write(at("version"), "2.7.0").unwrap();
+    let (_other, mut others, other) = spawn(config);
+    let error = expect_error(&mut others).await;
+    assert!(error.contains("could not check"), "{error}");
+    ended(other).await;
+    std::fs::write(at("go"), "").unwrap();
+    assert_eq!(
+        expect_error(&mut events).await,
+        "opencode changed to 2.7.0 while Octet started it as a 1.x; connect again"
+    );
+    ended(task).await;
+}
+#[tokio::test]
+async fn opencode_2_does_not_start_plugin_free() {
+    // `OPENCODE_PURE` is gone, and nothing else keeps a plugin's code from
+    // running.
+    for (load, hooks, flags) in [
+        (false, true, "--no-plugins"),
+        (true, false, "--no-plugin-hooks"),
+        (false, false, "--no-plugins and --no-plugin-hooks"),
+    ] {
+        let dir = opencode_version_workspace("octet-opencode-2-plugins", "2.7.0");
+        let mut c = opencode();
+        c.cwd = dir.path().to_path_buf();
+        c.plugins = octet_engine::live::Plugins { load, hooks };
+        let (_handle, mut events, task) = spawn(c.clone());
+        assert_eq!(
+            expect_error(&mut events).await,
+            format!(
+                "opencode 2 has no way to start without its plugins' code, and this opencode is a 2.x \
+                 or does not tell its version; start without {flags}"
+            )
+        );
+        ended(task).await;
+        // The model list is still read: it sends no prompt.
+        probe(c.clone(), PROBE_LIMIT).await.unwrap();
+        // 1.x starts plugin-free.
+        std::fs::write(dir.path().join("fixture-version"), "1.18.25").unwrap();
+        let (handle, mut events, task) = spawn(c);
+        wait_for(&mut events, |e| matches!(e, Event::Ready { .. })).await;
+        let (_, _, text) = turn_end(
+            &handle,
+            &mut events,
+            Command::Prompt(scenario::PARAMS.into()),
+        )
+        .await;
+        let echo: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(echo["env"]["OPENCODE_PURE"], "1");
+        stop(&handle, task).await;
+    }
+}
+#[tokio::test]
+async fn opencode_2s_default_effort_is_the_models_default_not_a_level() {
+    let dir = opencode_version_workspace("octet-opencode-2-effort", "2.7.0");
+    let (handle, mut events, task) = opencode_session_in(&dir, Mode::Ask, Limits::default()).await;
+    wait_for(&mut events, |e| matches!(e, Event::ModeChanged(_))).await;
+    let mut notice_of = async |command| {
+        handle.send(command).unwrap();
+        let notice = wait_for(&mut events, |e| matches!(e, Event::Notice(_))).await;
+        let Event::Notice(notice) = notice else {
+            unreachable!()
+        };
+        notice
+    };
+    let model = "opencode's model opencode/fixture-free";
+    assert_eq!(
+        notice_of(Command::DescribeEffort).await,
+        format!(
+            "Reasoning effort: the model's default. {model} takes low, high or max. Use /effort \
+             <level> or /effort default."
+        )
+    );
+    assert_eq!(
+        notice_of(Command::SetEffort(Some("default".into()))).await,
+        format!("{model} takes effort low, high or max")
+    );
+    assert_eq!(
+        notice_of(Command::SetEffort(Some("high".into()))).await,
+        "Reasoning effort: high (from now on)"
+    );
+    assert_eq!(
+        notice_of(Command::SetEffort(None)).await,
+        "Reasoning effort: vendor default (from now on)"
+    );
+    let (_, _, text) = turn_end(
+        &handle,
+        &mut events,
+        Command::Prompt(scenario::PARAMS.into()),
+    )
+    .await;
+    let echo: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(echo["efforts"], serde_json::json!(["high", "default"]));
+    stop(&handle, task).await;
+}
+#[tokio::test]
+async fn an_opencode_2_probe_deletes_its_session_over_the_protocol() {
+    // The CLI's `session delete` reaches into opencode 2's background
+    // service; it is for a 2.x that cannot delete over the protocol.
+    for (cannot, deleted, kept) in [
+        (false, "acp-deleted-fixture-ses", "deleted-fixture-ses"),
+        (true, "deleted-fixture-ses", "acp-deleted-fixture-ses"),
+    ] {
+        let dir = opencode_version_workspace("octet-opencode-2-probe", "2.7.0");
+        if cannot {
+            std::fs::write(dir.path().join("no-session-delete"), "").unwrap();
+        }
+        let mut c = opencode();
+        c.cwd = dir.path().to_path_buf();
+        probe(c, PROBE_LIMIT).await.unwrap();
+        timeout(Duration::from_secs(5), async {
+            while !dir.path().join(deleted).exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no {deleted}"));
+        assert!(!dir.path().join(kept).exists(), "{kept}");
+    }
+}
+#[tokio::test]
+async fn an_opencode_2_probe_that_gives_up_deletes_its_session_over_the_protocol() {
+    use serde_json::json;
+    // It opens the session and lists no commands; the probe gives up first.
+    let frames = [
+        json!({"jsonrpc": "2.0", "id": 1, "result": {"agentInfo": {"version": "2.7.0"},
+            "agentCapabilities": {"sessionCapabilities": {"delete": {}}}}}),
+        json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "s1", "configOptions": []}}),
+    ];
+    let mut body = String::from(
+        "if [ \"$1\" = --version ]; then echo opencode v2.7.0; exit 0; fi\n\
+         if [ \"$1\" = session ]; then touch cli-delete; exit 0; fi\n",
+    );
+    for frame in &frames {
+        let _ = write!(body, "read line\necho '{frame}'\n");
+    }
+    body.push_str("read line\necho \"$line\" > last\necho '{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{}}'\nexec sleep 30\n");
+    let dir = octet_testkit::TempDir::new("octet-opencode-2-gives-up");
+    let vendor = octet_testkit::write_script(dir.path(), "vendor", &body);
+    // Its first start can take seconds while macOS scans it.
+    std::process::Command::new(&vendor)
+        .arg("--version")
+        .status()
+        .unwrap();
+    let config = Config::new(Engine::OPENCODE, vendor, dir.path());
+    probe(config, Duration::from_millis(1500))
+        .await
+        .unwrap_err();
+    let last = std::fs::read_to_string(dir.path().join("last")).unwrap();
+    let last: serde_json::Value = serde_json::from_str(&last).unwrap();
+    assert_eq!(last["method"], "session/delete");
+    assert_eq!(last["params"], json!({"sessionId": "s1"}));
+    assert!(!dir.path().join("cli-delete").exists());
+}
+#[tokio::test]
+async fn octet_sets_an_opencode_model_only_when_one_was_chosen() {
+    // On 2.x a model set over the protocol becomes the one opencode's next
+    // session starts with.
+    let dir = opencode_version_workspace("octet-opencode-2-model", "2.7.0");
+    let set = dir.path().join("next-default-model");
+    let mut c = opencode();
+    c.cwd = dir.path().to_path_buf();
+    // Connecting, also to an old session, with no model chosen.
+    for resume in [None, Some("ses-old".to_owned())] {
+        c.resume = resume;
+        let (handle, mut events, task) = spawn(c.clone());
+        wait_for(&mut events, |e| matches!(e, Event::Ready { .. })).await;
+        stop(&handle, task).await;
+        assert!(!set.exists());
+    }
+    c.resume = None;
+    // Reading the model list, whatever model the session uses.
+    c.model = Some("openai/gpt-fixture".into());
+    probe(c.clone(), PROBE_LIMIT).await.unwrap();
+    assert!(!set.exists());
+    // The user's choice is set, once it differs from the current one.
+    let (handle, mut events, task) = spawn(c);
+    wait_for(&mut events, |e| matches!(e, Event::Ready { .. })).await;
+    stop(&handle, task).await;
+    assert_eq!(std::fs::read_to_string(&set).unwrap(), "openai/gpt-fixture");
 }

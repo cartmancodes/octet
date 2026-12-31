@@ -132,11 +132,11 @@ pub(crate) fn plan(
             }
         }
         Exit::Mode(mode) => {
-            let note = full_access_notice(mode, config.engine, ended.session);
-            config.mode = mode;
             if resume.is_some() {
                 config.resume = resume;
             }
+            let note = mode_notice(ended.mode, mode, config.engine, config.resume.is_some());
+            config.mode = mode;
             kept(config, Some("mode switch"), vec![note])
         }
         Exit::Effort(level) => {
@@ -372,19 +372,22 @@ pub(crate) fn reconnect_notice(resumed: bool, previous: &Path) -> String {
     )
 }
 
-/// Says whether a full-access change resumes the vendor session or starts over.
-pub(crate) fn full_access_notice(mode: Mode, engine: Engine, session: &str) -> String {
+/// Says that the mode goes from `from` to `mode` by a reconnect, and whether
+/// that `resumes` the vendor session or starts over.
+pub(crate) fn mode_notice(from: Mode, mode: Mode, engine: Engine, resumes: bool) -> String {
     let change = if mode == Mode::FullAccess {
         "Full access: the agent can run any command and edit any file without asking.".to_owned()
-    } else {
+    } else if from == Mode::FullAccess {
         format!("Leaving full access for {}.", mode.label())
+    } else {
+        format!("Mode → {}.", mode.label())
     };
     let next = if engine.offline() {
         "Restarting the offline demo…"
-    } else if session.is_empty() {
-        "Starting a new session (no session ID yet)…"
-    } else {
+    } else if resumes {
         "Reconnecting to the same session…"
+    } else {
+        "Starting a new session (no session ID yet)…"
     };
     format!("{change} {next}")
 }
@@ -440,6 +443,27 @@ mod tests {
         let next = plan_for(exit, &config, "").config;
         assert_eq!(next.resume.as_deref(), Some("ses-1"));
         assert_eq!(next.model.as_deref(), Some("opencode/glm-5.3-flash-free"));
+    }
+
+    #[test]
+    fn another_mode_after_a_resume_that_did_not_open_says_it_resumes() {
+        // An opencode 2.x session refused in `ask`, before it was named.
+        let mut config = Config::new(Engine::OPENCODE, "opencode", "/tmp");
+        config.resume = Some("ses-1".into());
+        let plan = plan_for(Exit::Mode(Mode::Auto), &config, "");
+        assert_eq!(plan.config.resume.as_deref(), Some("ses-1"));
+        assert_eq!(
+            plan.notes,
+            ["Mode → auto. Reconnecting to the same session…"]
+        );
+        // With nothing to resume it does start over.
+        config.resume = None;
+        let plan = plan_for(Exit::Mode(Mode::Auto), &config, "");
+        assert_eq!(plan.config.resume, None);
+        assert_eq!(
+            plan.notes,
+            ["Mode → auto. Starting a new session (no session ID yet)…"]
+        );
     }
 
     #[test]

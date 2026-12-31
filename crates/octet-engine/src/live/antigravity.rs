@@ -41,7 +41,12 @@ pub use trust::{
 /// `surfaced` path; through `--rpc`, a subagent's command was denied and
 /// allowed in `ask` and denied in `accept-edits`, its edit was denied in
 /// `ask`, and in `accept-edits` its edit ran unasked, as that mode allows.
-pub const ANTIGRAVITY_VERIFIED_VERSIONS: &[&str] = &["1.5.5", "1.5.21"];
+///
+/// 1.6.6, checked on 2026-12-30 and 2026-12-31 with one sample each: the
+/// same ten scenarios passed (`subagent` once, by `surfaced`), and the same
+/// five subagent cases went the same way through `--rpc`. Not seen on it: the
+/// notice of a quota that has run out.
+pub const ANTIGRAVITY_VERIFIED_VERSIONS: &[&str] = &["1.5.5", "1.5.21", "1.6.6"];
 
 /// Antigravity's row in the provider table.
 pub(super) const PROVIDER: Provider = Provider {
@@ -1330,8 +1335,13 @@ mod tests {
     fn a_checked_version_says_nothing() {
         assert_eq!(version_notice(Some("1.5.5")), None);
         assert_eq!(version_notice(Some("1.5.21")), None);
+        assert_eq!(version_notice(Some("1.6.6")), None);
+        // Only the versions listed: not their neighbours or longer forms.
+        for unchecked in ["1.6.5", "1.6.7", "1.6.60", "1.6", "1.5.22"] {
+            assert!(version_notice(Some(unchecked)).is_some(), "{unchecked}");
+        }
         assert!(version_notice(None).unwrap().starts_with(
-            "Octet has not been checked against Antigravity unknown (checked: 1.5.5, 1.5.21)"
+            "Octet has not been checked against Antigravity unknown (checked: 1.5.5, 1.5.21, 1.6.6)"
         ));
     }
 

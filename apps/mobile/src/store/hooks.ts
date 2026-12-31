@@ -7,7 +7,7 @@ import type { HubState } from "../client/HubClient";
 import { clearParsed } from "../markdown/blocks";
 import { EMPTY_VIEW, type PendingApproval, type SessionState, type SessionView, type TurnEnd } from "../model/session";
 import type { Entry } from "../model/transcript";
-import type { CatalogInfo } from "../protocol";
+import type { CatalogInfo, ModelInfo } from "../protocol";
 import type { SessionHead } from "../conversationWords";
 import { forgetDraftsOf } from "../drafts";
 import { hideToastOf } from "../toast";
@@ -112,6 +112,9 @@ export function bindHooks(store: OctetStore) {
           return catalogs;
         }),
       ),
+    /** The models Mac `mac` says a new session may be started with; undefined while it has said
+     * none (an older hub never does). The same array until they change. */
+    useStartModels: (mac?: string): readonly ModelInfo[] | undefined => useStore(store, (s) => (mac === undefined ? undefined : s.models.get(mac))),
     /** The link to `mac`. */
     useLinkState: (mac: string): HubState => useStore(store, (s) => s.hubs.get(mac) ?? "offline"),
     /** Whether Mac `mac`'s link has ended an attempt of its run (see `OctetState.tried`). */
@@ -168,6 +171,7 @@ export const {
   useApprovals,
   useCatalog,
   useCatalogs,
+  useStartModels,
   useLinkState,
   useTried,
   useConnecting,

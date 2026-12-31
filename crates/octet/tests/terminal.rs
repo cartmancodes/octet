@@ -4,6 +4,7 @@
     clippy::unwrap_used,
     reason = "test code: an unwrap that fails is the test failing"
 )]
+use octet_testkit::scenario;
 use std::{
     fs::{self, File},
     io::{Read, Write},
@@ -570,6 +571,96 @@ fn goals_continue_complete_and_reload_for_both_providers_in_every_mode() {
     }
 }
 
+/// Denies each approval as it comes, until the goal is as `wanted`.
+fn deny_until(p: &mut Pty, wanted: impl Fn(&serde_json::Value) -> bool) {
+    loop {
+        p.wait(|p| {
+            p.goal().is_some_and(|g| wanted(&g)) || p.count("approval") > p.count("approval_closed")
+        });
+        if p.goal().is_some_and(|g| wanted(&g)) {
+            return;
+        }
+        let closed = p.count("approval_closed");
+        // The journal has the request before the screen does.
+        p.wait(|p| p.screen_shows("Permission required"));
+        std::thread::sleep(APPROVAL_ARM);
+        p.send(b"d");
+        p.wait(|p| p.count("approval_closed") > closed);
+    }
+}
+
+/// `/goal <objective>` on the fake `engine` until its goal pauses, each approval being denied:
+/// how many turns it took. The journal holds `tools` tool records at the pause, all but the
+/// running ones with the phase `ended`.
+fn turns_until_paused(engine: &str, objective: &str, tools: usize, ended: &str) -> u64 {
+    let binary = provider_fixture();
+    let mut p = Pty::spawn_with(&["--engine", engine, "--binary", binary.to_str().unwrap()]);
+    p.wait(|p| p.count("ready") == 1);
+    p.send(format!("/goal {objective}\r").as_bytes());
+    deny_until(&mut p, |g| g["status"] == "paused");
+    p.wait(|p| p.screen_shows("Goal paused: no progress for 3 turns in a row"));
+    let turns = p.goal().unwrap()["turns"].as_u64().unwrap();
+    assert_eq!(p.count("tool"), tools);
+    for record in p.records().iter().filter(|r| r["type"] == "tool") {
+        let phase = &record["data"]["phase"];
+        assert!(phase == "running" || phase == ended, "{record}");
+    }
+    // Paused, it can be resumed, and gets three more turns.
+    p.send(b"/goal resume\r");
+    deny_until(&mut p, |g| {
+        g["turns"] == turns + 3 && g["status"] == "paused"
+    });
+    assert_eq!(p.count("started") as u64, turns + 3);
+    p.quit();
+    p.finish();
+    turns
+}
+
+#[test]
+fn a_codex_goal_that_makes_no_progress_pauses_by_itself() {
+    assert_eq!(turns_until_paused("codex", scenario::GOAL_STALL, 0, ""), 3);
+}
+
+#[test]
+fn a_claude_goal_that_makes_no_progress_pauses_by_itself() {
+    assert_eq!(turns_until_paused("claude", scenario::GOAL_STALL, 0, ""), 3);
+}
+
+#[test]
+fn a_command_that_ran_in_the_second_turn_restarts_the_goals_count() {
+    // It failed, but it ran.
+    assert_eq!(
+        turns_until_paused("codex", scenario::GOAL_STALL_TOOL, 1, "failed"),
+        5
+    );
+}
+
+#[test]
+fn a_request_octet_declined_does_not_restart_the_goals_count() {
+    assert_eq!(
+        turns_until_paused("codex", scenario::GOAL_STALL_DECLINED, 15, "failed"),
+        3
+    );
+}
+
+#[test]
+fn a_rejected_call_the_vendor_ends_as_completed_does_not_restart_the_goals_count() {
+    // The journal keeps the phase the vendor reported.
+    assert_eq!(
+        turns_until_paused("opencode", scenario::GOAL_STALL_REJECTED, 6, "done"),
+        3
+    );
+}
+
+#[test]
+fn codex_items_the_transcript_does_not_show_restart_the_goals_count() {
+    // One in each of turns 2 to 5, and no tool record for any.
+    assert_eq!(
+        turns_until_paused("codex", scenario::GOAL_STALL_UNSHOWN, 0, ""),
+        8
+    );
+}
+
 #[test]
 fn goals_pause_cancel_resume_audit_and_stop_on_failure_for_both_providers() {
     let binary = provider_fixture();
@@ -823,6 +914,80 @@ fn reconnect_keeps_the_visible_conversation() {
             .windows(20)
             .any(|w| w == b"remember-this-prompt")
     });
+    p.quit();
+    p.finish();
+}
+
+#[test]
+fn a_reconnect_and_a_fork_check_an_opencode_2_session_again() {
+    let work = octet_testkit::TempDir::new("octet-pty-opencode-2");
+    fs::create_dir_all(work.path()).unwrap();
+    let at = |name: &str| work.path().join(name);
+    fs::write(at("fixture-version"), "2.7.0").unwrap();
+    for command in ["/reconnect", "/fork"] {
+        let _ = fs::remove_file(at("api-calls"));
+        let child = octet_testkit::protocol_child();
+        let mut p = Pty::spawn_with(&[
+            "--engine",
+            "opencode",
+            "--binary",
+            child.to_str().unwrap(),
+            "--cwd",
+            work.path().to_str().unwrap(),
+        ]);
+        p.wait(|p| p.screen_shows("● ready"));
+        p.send(b"hello\r");
+        p.wait(|p| p.count("finished") == 1);
+        p.wait(|p| p.output.windows(9).any(|w| w == b"completed"));
+        assert!(!at("api-calls").exists(), "a new session was read");
+        // Meanwhile something gave the session permissions.
+        let rules = r#"[{"action":"*","resource":"*","effect":"allow"}]"#;
+        fs::write(at("fixture-session-permissions.json"), rules).unwrap();
+        p.send(format!("{command}\r").as_bytes());
+        p.wait(|p| p.screen_shows("permissions of its own"));
+        assert_eq!(p.count("ready"), 1, "{command}");
+        let read = fs::read_to_string(at("api-calls")).unwrap();
+        assert_eq!(read, "fixture-ses\n", "{command}");
+        fs::remove_file(at("fixture-session-permissions.json")).unwrap();
+        p.quit();
+        p.finish();
+    }
+}
+
+#[test]
+fn shift_tab_comes_back_from_auto_on_opencode_2_by_a_reconnect() {
+    let work = octet_testkit::TempDir::new("octet-pty-opencode-2-tab");
+    fs::create_dir_all(work.path()).unwrap();
+    fs::write(work.path().join("fixture-version"), "2.7.0").unwrap();
+    let child = octet_testkit::protocol_child();
+    let mut p = Pty::spawn_with(&[
+        "--engine",
+        "opencode",
+        "--binary",
+        child.to_str().unwrap(),
+        "--cwd",
+        work.path().to_str().unwrap(),
+    ]);
+    let last = |p: &Pty, mode: &str| {
+        let records = p.records();
+        records
+            .iter()
+            .rfind(|r| r["type"] == "mode")
+            .is_some_and(|r| r["data"] == mode)
+    };
+    p.wait(|p| p.screen_shows("● ready") && last(p, "ask"));
+    for mode in ["accept-edits", "auto"] {
+        p.send(b"\x1b[Z");
+        p.wait(|p| last(p, mode));
+        p.settle();
+    }
+    assert!(!work.path().join("api-calls").exists());
+    p.send(b"\x1b[Z");
+    p.wait(|p| p.count("ready") == 2 && p.screen_shows("Mode → ask"));
+    p.wait(|p| p.screen_shows("● ready"));
+    // The same session, checked again as it started.
+    let read = fs::read_to_string(work.path().join("api-calls")).unwrap();
+    assert_eq!(read, "fixture-ses\n");
     p.quit();
     p.finish();
 }
